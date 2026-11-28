@@ -1,0 +1,162 @@
+#![allow(dead_code)]
+#[path = "../src/animation/mod.rs"]
+mod animation;
+#[path = "../src/layout/mod.rs"]
+mod layout;
+use animation::{Animation, AnimationCurve};
+use layout::{LayoutTree, WindowGeometry};
+use std::time::{Duration, Instant};
+
+fn area() -> WindowGeometry {
+    WindowGeometry {
+        x: 10.0,
+        y: 10.0,
+        width: 1900.0,
+        height: 1060.0,
+    }
+}
+
+#[test]
+fn ordinary_layouts_stay_within_available_area() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    for count in 1..=8 {
+        tree.insert();
+        let positions = tree.arrange(area());
+        assert_eq!(positions.len(), count);
+        for p in positions {
+            assert!(p.width > 0.0 && p.height > 0.0);
+            assert!(p.x >= 10.0 && p.y >= 10.0);
+            assert!(p.x + p.width <= 1910.0 && p.y + p.height <= 1070.0);
+        }
+    }
+}
+
+#[test]
+fn insert_and_remove_keep_leaf_count_consistent() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    for _ in 0..8 {
+        tree.insert();
+    }
+    for count in (1..=8).rev() {
+        assert_eq!(tree.arrange(area()).len(), count);
+        tree.remove(count / 2);
+    }
+    assert_eq!(tree.len(), 0);
+    assert!(tree.arrange(area()).is_empty());
+}
+
+#[test]
+fn zero_duration_animation_returns_endpoint() {
+    let anim = Animation::new(3.0, 7.0, Duration::ZERO, AnimationCurve::Linear);
+    assert_eq!(anim.value(), 7.0);
+    assert!(anim.is_finished());
+}
+
+#[test]
+fn linear_animation_matches_elapsed_fraction() {
+    let anim = Animation {
+        start: 0.0,
+        end: 1.0,
+        started_at: Instant::now() - Duration::from_secs(1),
+        duration: Duration::from_secs(100),
+        curve: AnimationCurve::Linear,
+    };
+    let expected = anim.started_at.elapsed().as_secs_f64() / 100.0;
+    assert!((anim.value() - expected).abs() < 0.00001);
+}
+
+#[test]
+fn adding_windows_never_produces_negative_geometry() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    for count in 1..=40 {
+        tree.insert();
+        for (slot, p) in tree.arrange(area()).iter().enumerate() {
+            assert!(
+                p.width > 0.0 && p.height > 0.0,
+                "count={count}, slot={slot}, geometry={p:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn diagonal_css_bezier_is_identity() {
+    // x(u) == y(u), including the valid CSS control points (0,0,0,0).
+    let anim = Animation {
+        start: 0.0,
+        end: 1.0,
+        started_at: Instant::now() - Duration::from_secs(1),
+        duration: Duration::from_secs(100),
+        curve: AnimationCurve::CubicBezier {
+            x1: 0.0,
+            y1: 0.0,
+            x2: 0.0,
+            y2: 0.0,
+        },
+    };
+    let expected = anim.started_at.elapsed().as_secs_f64() / 100.0;
+    let actual = anim.value();
+    assert!(
+        (actual - expected).abs() < 0.00001,
+        "expected={expected}, actual={actual}"
+    );
+}
+
+#[test]
+fn underdamped_spring_matches_zero_initial_velocity_step_response() {
+    let anim = Animation {
+        start: 0.0,
+        end: 1.0,
+        started_at: Instant::now() - Duration::from_millis(20),
+        duration: Duration::from_secs(1),
+        curve: AnimationCurve::Spring {
+            stiffness: 400.0,
+            damping: 30.0,
+            mass: 1.0,
+        },
+    };
+    let t = anim.started_at.elapsed().as_secs_f64();
+    let omega: f64 = 20.0;
+    let zeta: f64 = 0.75;
+    let omega_d = omega * (1.0 - zeta * zeta).sqrt();
+    let expected = 1.0
+        - (-zeta * omega * t).exp()
+            * ((omega_d * t).cos() + zeta * omega / omega_d * (omega_d * t).sin());
+    let actual = anim.value();
+    assert!(
+        (actual - expected).abs() < 0.002,
+        "expected={expected}, actual={actual}"
+    );
+}
+
+#[test]
+fn tiny_layouts_keep_positive_sizes_and_bounds() {
+    for extent in [1.0, 2.0, 5.0, 20.0] {
+        let area = WindowGeometry {
+            x: 0.0,
+            y: 0.0,
+            width: extent,
+            height: extent,
+        };
+        let mut tree = LayoutTree::new(f64::NAN, 100.0);
+        for _ in 0..64 {
+            tree.insert();
+        }
+        for geo in tree.arrange(area) {
+            assert!(geo.width >= 1.0 && geo.height >= 1.0);
+            assert!(geo.x + geo.width <= extent && geo.y + geo.height <= extent);
+        }
+    }
+}
+
+#[test]
+fn resize_changes_persistent_tree() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    tree.insert();
+    tree.insert();
+    let before = tree.arrange(area());
+    tree.set_split_ratio(0.7);
+    let after = tree.arrange(area());
+    assert!(after[0].width > before[0].width);
+    assert!(after[1].width < before[1].width);
+}

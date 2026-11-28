@@ -33,15 +33,16 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 
-# 数学/动画
-glam = "0.33"
-
 # 光标
 xcursor = "0.3"
 
 # PAM 认证 (锁屏密码验证) — 用 pam-sys 直接 FFI, 不要 bindgen/clang
 pam-sys = "0.5"
 libc = "0.2"
+
+[dev-dependencies]
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client"] }
 
 [profile.release]
 lto = true

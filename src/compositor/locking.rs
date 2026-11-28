@@ -1,0 +1,74 @@
+//! Internal lock boundary. External session-lock remains unpublished until its
+//! surface ownership, input routing and presented-frame contract are implemented.
+
+use super::LingxiState;
+
+impl LingxiState {
+    pub fn begin_internal_lock(&mut self) {
+        if self.locked {
+            return;
+        }
+        self.locked = true;
+        self.end_drag();
+        self.ime_popup = None;
+        crate::auth::erase_password(&mut self.password_input);
+        self.password_error = None;
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.unset_grab(self);
+        }
+        self.set_keyboard_focus_with_selection(None, smithay::utils::SERIAL_COUNTER.next_serial());
+        self.clear_pointer_focus();
+        // Keep Space's window positions; the locked scene hides every ordinary
+        // surface and input is intercepted before client delivery.
+        self.mark_dirty();
+    }
+
+    pub fn submit_password(&mut self) {
+        if !self.locked || self.auth_pending.is_some() {
+            return;
+        }
+        let mut password = std::mem::take(&mut self.password_input);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        match std::thread::Builder::new()
+            .name("lingxi-pam".into())
+            .spawn(move || {
+                let result = crate::auth::verify_password(&password);
+                crate::auth::erase_password(&mut password);
+                let _ = sender.send(result);
+            }) {
+            Ok(_) => self.auth_pending = Some(receiver),
+            Err(error) => {
+                self.password_error = Some(format!("Authentication unavailable: {error}"))
+            }
+        }
+        self.mark_dirty();
+    }
+
+    pub fn poll_authentication(&mut self) {
+        let result = self
+            .auth_pending
+            .as_ref()
+            .map(|receiver| receiver.try_recv());
+        let result = match result {
+            Some(Ok(result)) => result,
+            Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
+                Err("Authentication unavailable".into())
+            }
+            _ => return,
+        };
+        self.auth_pending = None;
+        if !self.locked {
+            return;
+        }
+        crate::auth::erase_password(&mut self.password_input);
+        match result {
+            Ok(()) => {
+                self.locked = false;
+                self.password_error = None;
+                self.restore_workspace_focus();
+            }
+            Err(_) => self.password_error = Some("Authentication failed".into()),
+        }
+        self.mark_dirty();
+    }
+}

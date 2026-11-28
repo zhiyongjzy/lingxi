@@ -11,14 +11,12 @@ use smithay::{
         allocator::Fourcc,
         renderer::{
             element::{
+                AsRenderElements, Id, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 solid::SolidColorRenderElement,
-                surface::{render_elements_from_surface_tree, WaylandSurfaceRenderElement},
-                AsRenderElements, Id, Kind,
+                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
             },
-            gles::{
-                element::PixelShaderElement, GlesRenderer, Uniform,
-            },
+            gles::{GlesRenderer, Uniform, element::PixelShaderElement},
         },
     },
     desktop::layer_map_for_output,
@@ -48,7 +46,7 @@ pub fn create_cursor_data(cursor_size: u32) -> CursorData {
 
 /// 从系统 xcursor 主题加载默认指针
 fn load_xcursor_theme(cursor_size: u32) -> Option<CursorData> {
-    use xcursor::{parser, CursorTheme};
+    use xcursor::{CursorTheme, parser};
 
     let theme_name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "Adwaita".into());
     let theme = CursorTheme::load(&theme_name);
@@ -112,11 +110,24 @@ fn create_fallback_cursor() -> CursorData {
                     pixel[3] = 0;
                 }
                 let arrow: &[(i32, &[(i32, i32)])] = &[
-                    (0, &[(0, 0)]), (1, &[(0, 1)]), (2, &[(0, 2)]), (3, &[(0, 3)]),
-                    (4, &[(0, 4)]), (5, &[(0, 5)]), (6, &[(0, 6)]), (7, &[(0, 7)]),
-                    (8, &[(0, 8)]), (9, &[(0, 9)]), (10, &[(0, 10)]), (11, &[(0, 11)]),
-                    (12, &[(0, 5)]), (13, &[(0, 4), (5, 6)]), (14, &[(0, 3), (6, 7)]),
-                    (15, &[(0, 2), (7, 8)]), (16, &[(0, 1), (8, 9)]), (17, &[(0, 0), (9, 10)]),
+                    (0, &[(0, 0)]),
+                    (1, &[(0, 1)]),
+                    (2, &[(0, 2)]),
+                    (3, &[(0, 3)]),
+                    (4, &[(0, 4)]),
+                    (5, &[(0, 5)]),
+                    (6, &[(0, 6)]),
+                    (7, &[(0, 7)]),
+                    (8, &[(0, 8)]),
+                    (9, &[(0, 9)]),
+                    (10, &[(0, 10)]),
+                    (11, &[(0, 11)]),
+                    (12, &[(0, 5)]),
+                    (13, &[(0, 4), (5, 6)]),
+                    (14, &[(0, 3), (6, 7)]),
+                    (15, &[(0, 2), (7, 8)]),
+                    (16, &[(0, 1), (8, 9)]),
+                    (17, &[(0, 0), (9, 10)]),
                 ];
                 for &(y, spans) in arrow {
                     for &(xs, xe) in spans {
@@ -136,7 +147,11 @@ fn create_fallback_cursor() -> CursorData {
             .unwrap();
     }
 
-    CursorData { buffer, hotspot_x: 0, hotspot_y: 0 }
+    CursorData {
+        buffer,
+        hotspot_x: 0,
+        hotspot_y: 0,
+    }
 }
 
 /// 构建完整渲染场景 (绘制顺序: 越靠前越在上层)
@@ -172,9 +187,12 @@ pub fn build_scene(
         let box_y = (oh - box_h) / 2;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             Id::new(),
-            Rectangle::new(SmithayPoint::from((box_x, box_y)), Size::from((box_w, box_h))),
+            Rectangle::new(
+                SmithayPoint::from((box_x, box_y)),
+                Size::from((box_w, box_h)),
+            ),
             0usize,
-            [0.345, 0.357, 0.439, 1.0],  // #585b70 Catppuccin overlay0
+            [0.345, 0.357, 0.439, 1.0], // #585b70 Catppuccin overlay0
             Kind::Unspecified,
         )));
 
@@ -186,16 +204,19 @@ pub fn build_scene(
         let hint_y = box_y - 30;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             Id::new(),
-            Rectangle::new(SmithayPoint::from((hint_x, hint_y)), Size::from((hint_w, hint_h))),
+            Rectangle::new(
+                SmithayPoint::from((hint_x, hint_y)),
+                Size::from((hint_w, hint_h)),
+            ),
             0usize,
-            [0.537, 0.706, 0.980, 1.0],  // #89b4fa Catppuccin blue
+            [0.537, 0.706, 0.980, 1.0], // #89b4fa Catppuccin blue
             Kind::Unspecified,
         )));
 
         // 4. 密码圆点 (每输入 1 个字符画 1 个白色圆点)
         let dot_size = 14;
         let dot_gap = 10;
-        let pw_len = state.password_input.len().min(20);
+        let pw_len = state.password_input.chars().count().min(20);
         let dots_total_w = pw_len as i32 * (dot_size + dot_gap);
         let dots_start_x = (ow - dots_total_w) / 2;
         let dots_y = box_y + (box_h - dot_size) / 2;
@@ -203,9 +224,12 @@ pub fn build_scene(
             let dx = dots_start_x + i as i32 * (dot_size + dot_gap);
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
                 Id::new(),
-                Rectangle::new(SmithayPoint::from((dx, dots_y)), Size::from((dot_size, dot_size))),
+                Rectangle::new(
+                    SmithayPoint::from((dx, dots_y)),
+                    Size::from((dot_size, dot_size)),
+                ),
                 0usize,
-                [1.0, 1.0, 1.0, 1.0],  // 纯白
+                [1.0, 1.0, 1.0, 1.0], // 纯白
                 Kind::Unspecified,
             )));
         }
@@ -218,9 +242,12 @@ pub fn build_scene(
             let err_y = box_y + box_h + 15;
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
                 Id::new(),
-                Rectangle::new(SmithayPoint::from((err_x, err_y)), Size::from((err_w, err_h))),
+                Rectangle::new(
+                    SmithayPoint::from((err_x, err_y)),
+                    Size::from((err_w, err_h)),
+                ),
                 0usize,
-                [0.953, 0.545, 0.659, 1.0],  // #f38ba8 red
+                [0.953, 0.545, 0.659, 1.0], // #f38ba8 red
                 Kind::Unspecified,
             )));
         }
@@ -230,7 +257,7 @@ pub fn build_scene(
             Id::new(),
             Rectangle::new(SmithayPoint::from((0, 0)), Size::from((ow, oh))),
             0usize,
-            [0.118, 0.118, 0.180, 1.0],  // #1e1e2e Catppuccin base
+            [0.118, 0.118, 0.180, 1.0], // #1e1e2e Catppuccin base
             Kind::Unspecified,
         )));
 
@@ -268,8 +295,9 @@ pub fn build_scene(
             let cursor_height = popup.text_input_rectangle().size.h;
             let render_loc: SmithayPoint<i32, Physical> = (
                 pos.x,
-                pos.y + cursor_height + 4,  // 候选词框放在光标下方
-            ).into();
+                pos.y + cursor_height + 4, // 候选词框放在光标下方
+            )
+                .into();
             let popup_elements = render_elements_from_surface_tree(
                 renderer,
                 popup.wl_surface(),
@@ -298,30 +326,9 @@ pub fn build_scene(
         state.config.decoration.shadow_offset_y,
     );
 
-    // 渲染顺序 (Painter's algorithm, 后画的盖先画的):
-    //   1. 平铺 (底层, 最早画)
-    //   2. 浮动 (中层, 按 z_order 正序)
-    //   3. 全屏 (最上层, 最后画) — 覆盖所有 layer / 装饰
-    let mut ordered: Vec<&smithay::desktop::Window> = Vec::new();
+    let ordered = state.visible_windows();
 
-    for w in state.space.elements() {
-        if !state.is_floating(w) && state.fullscreen_window.as_ref() != Some(w) {
-            ordered.push(w);
-        }
-    }
-
-    for w in state.floating_z_ordered() {
-        if state.fullscreen_window.as_ref() != Some(w) {
-            ordered.push(w);
-        }
-    }
-
-    // 全屏最后画 — 覆盖 waybar / 装饰
-    if let Some(fs) = state.fullscreen_window.as_ref() {
-        ordered.push(fs);
-    }
-
-    for (draw_idx, window) in ordered.into_iter().enumerate() {
+    for (draw_idx, window) in ordered.iter().enumerate() {
         let loc = state.space.element_location(window).unwrap_or_default();
         let geo = window.geometry();
         // loc 是可见内容位置; buffer 需画在 render_loc = loc - geo.loc
@@ -331,7 +338,7 @@ pub fn build_scene(
         let win_y = loc.y;
         // 全屏窗口: 优先用 compositor 自己的 target size (animations.target),
         // 避免渲染时还用 client 旧 geometry() 导致看起来没全屏
-        let is_fs = state.fullscreen_window.as_ref() == Some(window);
+        let is_fs = state.visible_fullscreen() == Some(window);
         let (win_w, win_h) = if is_fs {
             if let Some(target) = state.animations.get_target(window) {
                 (target.width as i32, target.height as i32)
@@ -343,7 +350,12 @@ pub fn build_scene(
         };
         tracing::trace!(
             "[scene] draw_idx={} pos=({},{}) size={}x{} fullscreen={}",
-            draw_idx, win_x, win_y, win_w, win_h, is_fs
+            draw_idx,
+            win_x,
+            win_y,
+            win_w,
+            win_h,
+            is_fs
         );
 
         let window_elements = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
@@ -387,7 +399,10 @@ pub fn build_scene(
         if shadow_enabled && win_w > 0 && win_h > 0 {
             if let Some(sh) = shaders.as_ref() {
                 let area = Rectangle::new(
-                    SmithayPoint::<i32, Logical>::from((win_x - shadow_range, win_y - shadow_range)),
+                    SmithayPoint::<i32, Logical>::from((
+                        win_x - shadow_range,
+                        win_y - shadow_range,
+                    )),
                     Size::from((win_w + 2 * shadow_range, win_h + 2 * shadow_range)),
                 );
                 let shadow = PixelShaderElement::new(
@@ -399,7 +414,10 @@ pub fn build_scene(
                         Uniform::new("shadow_size", (win_w as f32, win_h as f32)),
                         Uniform::new(
                             "shadow_offset",
-                            (shadow_range as f32 + shadow_off.0, shadow_range as f32 + shadow_off.1),
+                            (
+                                shadow_range as f32 + shadow_off.0,
+                                shadow_range as f32 + shadow_off.1,
+                            ),
                         ),
                         Uniform::new("radius", rounding),
                         Uniform::new("blur", shadow_range as f32),
@@ -460,21 +478,30 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             Id::new(),
-            Rectangle::new(SmithayPoint::from((x, y + h - thickness)), Size::from((w, thickness))),
+            Rectangle::new(
+                SmithayPoint::from((x, y + h - thickness)),
+                Size::from((w, thickness)),
+            ),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             Id::new(),
-            Rectangle::new(SmithayPoint::from((x, y + thickness)), Size::from((thickness, h - 2 * thickness))),
+            Rectangle::new(
+                SmithayPoint::from((x, y + thickness)),
+                Size::from((thickness, h - 2 * thickness)),
+            ),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             Id::new(),
-            Rectangle::new(SmithayPoint::from((x + w - thickness, y + thickness)), Size::from((thickness, h - 2 * thickness))),
+            Rectangle::new(
+                SmithayPoint::from((x + w - thickness, y + thickness)),
+                Size::from((thickness, h - 2 * thickness)),
+            ),
             0usize,
             color,
             Kind::Unspecified,
@@ -509,13 +536,20 @@ fn push_layer_surfaces(
                     Scale::from(1.0f64),
                     1.0,
                 );
-            elements.extend(surface_elements.into_iter().map(LingxiRenderElement::Surface));
+            elements.extend(
+                surface_elements
+                    .into_iter()
+                    .map(LingxiRenderElement::Surface),
+            );
         }
     }
 }
 
 /// 发送 frame callback 给所有窗口和 layer surface
 pub fn send_frames(state: &LingxiState, output: &Output) {
+    if state.locked {
+        return;
+    }
     let time = state.start_time.elapsed();
     for window in state.space.elements() {
         window.send_frame(output, time, Some(Duration::from_millis(16)), |_, _| None);

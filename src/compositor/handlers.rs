@@ -1,14 +1,15 @@
 //! Smithay 协议 handler 实现
 
 use smithay::{
-    delegate_compositor, delegate_cursor_shape, delegate_data_device, delegate_input_method_manager,
-    delegate_layer_shell, delegate_output, delegate_primary_selection, delegate_seat, delegate_session_lock, delegate_shm,
+    delegate_compositor, delegate_cursor_shape, delegate_data_device,
+    delegate_input_method_manager, delegate_layer_shell, delegate_output,
+    delegate_primary_selection, delegate_seat, delegate_session_lock, delegate_shm,
     delegate_text_input_manager, delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{LayerSurface as DesktopLayerSurface, Window, layer_map_for_output},
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
-        protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
         Client,
+        protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
     },
     utils::{Logical, Rectangle, Serial},
     wayland::{
@@ -16,17 +17,15 @@ use smithay::{
         compositor::{CompositorClientState, CompositorHandler, CompositorState},
         output::OutputHandler,
         selection::{
+            SelectionHandler,
             data_device::{
                 ClientDndGrabHandler, DataDeviceHandler, DataDeviceState, ServerDndGrabHandler,
             },
-            SelectionHandler,
         },
+        shell::wlr_layer::{Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState},
         shell::xdg::{
-            PopupSurface as XdgPopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
-            decoration::XdgDecorationHandler,
-        },
-        shell::wlr_layer::{
-            Layer, LayerSurface, WlrLayerShellHandler, WlrLayerShellState,
+            PopupSurface as XdgPopupSurface, PositionerState, ToplevelSurface, XdgShellHandler,
+            XdgShellState, decoration::XdgDecorationHandler,
         },
         shm::{ShmHandler, ShmState},
         tablet_manager::TabletSeatHandler,
@@ -54,23 +53,27 @@ impl CompositorHandler for LingxiState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        // 首次带 buffer 的 commit → 进平铺 (Wayland map 状态). 必须在 on_commit_buffer_handler
-        // 之前检查 — 该 handler 会 take() 消费 SurfaceAttributes.buffer, 之后读永远是 None.
-        // wl-clipboard 等只读 selection 的客户端建 toplevel 但从不 attach buffer, 故永不进平铺 (不闪).
-        if !self.mapped_surfaces.contains(surface) {
-            if let Some(window) = self.by_surface.get(surface).cloned() {
-                let has_buffer = smithay::wayland::compositor::with_states(surface, |states| {
-                    states
-                        .cached_state
-                        .get::<smithay::wayland::compositor::SurfaceAttributes>()
-                        .current()
-                        .buffer
-                        .is_some()
-                });
-                if has_buffer {
-                    self.mapped_surfaces.insert(surface.clone());
-                    self.map_new_window(&window);
+        // BufferAssignment::Removed is an unmap, not a new buffer. Read before
+        // on_commit_buffer_handler consumes the assignment.
+        if let Some(window) = self.by_surface.get(surface).cloned() {
+            use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
+            let assignment = with_states(surface, |states| {
+                match states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .buffer
+                    .as_ref()
+                {
+                    Some(BufferAssignment::NewBuffer(_)) => 1,
+                    Some(BufferAssignment::Removed) => -1,
+                    None => 0,
                 }
+            });
+            if assignment == -1 && self.mapped_surfaces.contains(surface) {
+                self.unmap_window(&window);
+            } else if assignment == 1 && self.mapped_surfaces.insert(surface.clone()) {
+                self.map_new_window(&window);
             }
         }
 
@@ -84,15 +87,14 @@ impl CompositorHandler for LingxiState {
 
         if let Some(window) = &committed_window {
             window.on_commit();
-        }
-
-        // 全屏过渡: 等待 client ack (commit = 配对的 ack 表示 client 已接受 configure)
-        if let Some(win) = &committed_window {
-            if self.fullscreen_window.as_ref() == Some(win) {
-                if matches!(self.fs_phase, crate::compositor::FullscreenPhase::Pending { .. }) {
-                    tracing::info!("全屏 client ack, 转为 Active");
-                    self.fs_phase = crate::compositor::FullscreenPhase::Active;
-                    self.needs_render = true;
+            if self.visible_fullscreen() == Some(window) {
+                let full = self.output_full_area();
+                if self
+                    .animations
+                    .get_target(window)
+                    .is_some_and(|r| r.width != full.width || r.height != full.height)
+                {
+                    self.relayout();
                 }
             }
         }
@@ -102,7 +104,9 @@ impl CompositorHandler for LingxiState {
         // (new_layer_surface 时不判断, 因创建时 interactivity 恒为 None.)
         {
             use smithay::wayland::compositor::with_states;
-            use smithay::wayland::shell::wlr_layer::{KeyboardInteractivity, LayerSurfaceCachedState};
+            use smithay::wayland::shell::wlr_layer::{
+                KeyboardInteractivity, LayerSurfaceCachedState,
+            };
             // 读 client 提交的 cached state (LayerSurfaceCachedState.keyboard_interactivity),
             // 而非 LayerSurfaceAttributes.current (那是 server 端 state, 只有 size).
             let interactivity = with_states(surface, |states| {
@@ -138,8 +142,9 @@ impl XdgShellHandler for LingxiState {
 
         // 注册到当前 workspace + surface 索引 (但不进平铺 — 等首次带 buffer commit)
         let active = self.active_workspace;
-        self.workspaces[active].push(window.clone());
-        self.by_surface.insert(surface.wl_surface().clone(), window.clone());
+        self.workspaces[active].windows.push(window.clone());
+        self.by_surface
+            .insert(surface.wl_surface().clone(), window.clone());
 
         // 发初始 configure (不指定 size, client 自选; 真正 tiled size 在 map_new_window 时发)
         if let Some(toplevel) = window.toplevel() {
@@ -147,14 +152,33 @@ impl XdgShellHandler for LingxiState {
         }
 
         // 焦点和渲染推迟到 map_new_window (首次带 buffer commit)。
-        // wl-clipboard 等瞬态客户端从不 commit buffer，故永不抢焦点、不触发重绘。
+        // Unbuffered toplevels do not receive ordinary focus.
         tracing::info!("新 toplevel 创建 (待首次 buffer commit 后进平铺)");
+    }
+
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+    ) {
+        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+            self.set_fullscreen(&window, true);
+        }
+    }
+
+    fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+            self.set_fullscreen(&window, false);
+        }
     }
 
     fn new_popup(&mut self, surface: XdgPopupSurface, _positioner: PositionerState) {
         // 让 PopupManager 接管这个 popup — 之后 Window::render_elements/surface_under
         // 会自动把它渲染/参与命中检测。必须调,否则 popup 永远进不了 popup tree
-        if let Err(e) = self.popup_manager.track_popup(smithay::desktop::PopupKind::Xdg(surface.clone())) {
+        if let Err(e) = self
+            .popup_manager
+            .track_popup(smithay::desktop::PopupKind::Xdg(surface.clone()))
+        {
             tracing::warn!("track_popup 失败: {:?}", e);
             return;
         }
@@ -164,7 +188,12 @@ impl XdgShellHandler for LingxiState {
         self.needs_render = true;
     }
 
-    fn reposition_request(&mut self, surface: XdgPopupSurface, _positioner: PositionerState, token: u32) {
+    fn reposition_request(
+        &mut self,
+        surface: XdgPopupSurface,
+        _positioner: PositionerState,
+        token: u32,
+    ) {
         // 客户端要求重定位 (带 token) — 调 send_repositioned 让客户端知道新位置
         // 这里直接用原 positioner 重发,简单实现;Hyprland 会在此处做约束/翻转
         surface.send_repositioned(token);
@@ -173,6 +202,9 @@ impl XdgShellHandler for LingxiState {
     }
 
     fn grab(&mut self, surface: XdgPopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
+        if self.locked {
+            return;
+        }
         // popup 请求指针 grab — 当指针离开 popup 区域,客户端会收到 popup_done
         // Smithay 的 PopupManager.grab_popup 会处理 keyboard focus + 串行号管理
         // 找到 popup 的根 surface (toplevel)
@@ -194,54 +226,13 @@ impl XdgShellHandler for LingxiState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        let window = self.by_surface.get(surface.wl_surface()).cloned();
-        if let Some(window) = window {
-            let wl = surface.wl_surface().clone();
-            let was_mapped = self.mapped_surfaces.contains(&wl);
-            let was_floating = self.floating.contains(&window);
-            let was_focused = self
-                .seat
-                .get_keyboard()
-                .and_then(|kb| kb.current_focus())
-                .map(|f| &f == surface.wl_surface())
-                .unwrap_or(false);
-
-            // tree: 仅曾 map 且非浮动 → 删叶 (必须在 retain 之前算槽位)
-            if was_mapped && !was_floating {
-                if let Some(slot) = self.tiled_slot_of(&window) {
-                    self.layout_trees[self.active_workspace].remove(slot);
-                }
+        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+            if self.is_mapped(&window) {
+                self.unmap_window(&window);
             }
-
             self.by_surface.remove(surface.wl_surface());
-            self.mapped_surfaces.remove(&wl);
             for ws in &mut self.workspaces {
-                ws.retain(|w| w != &window);
-            }
-            if self.fullscreen_window.as_ref() == Some(&window) {
-                self.fullscreen_window = None;
-            }
-            self.floating.remove(&window);
-            self.animations.remove_window(&window);
-
-            if was_mapped {
-                self.space.unmap_elem(&window);
-                self.relayout();
-                tracing::info!("窗口已关闭 (重新平铺)");
-            } else {
-                // 从未 map 的瞬态 toplevel (如 wl-clipboard): 不在树/space, 不触发重排
-                tracing::info!("瞬态 toplevel 销毁 (未进平铺, 不重排)");
-            }
-
-            // 若销毁的窗口持有焦点且曾 map, 恢复焦点到当前工作区首个窗口
-            if was_focused && was_mapped {
-                let active = self.active_workspace;
-                let focus_target = self.workspaces[active]
-                    .first()
-                    .and_then(|w| w.toplevel())
-                    .map(|t| t.wl_surface().clone());
-                let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                self.set_keyboard_focus_with_selection(focus_target, serial);
+                ws.windows.retain(|w| w != &window);
             }
         }
         // 清理 popup manager 里的死资源
@@ -311,9 +302,10 @@ impl WlrLayerShellHandler for LingxiState {
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             let mut map = layer_map_for_output(&output);
             // Find the layer that matches this surface by comparing wl_surface
-            let to_remove: Option<DesktopLayerSurface> = map.layers().find(|ls| {
-                ls.wl_surface() == surface.wl_surface()
-            }).cloned();
+            let to_remove: Option<DesktopLayerSurface> = map
+                .layers()
+                .find(|ls| ls.wl_surface() == surface.wl_surface())
+                .cloned();
             if let Some(desktop_ls) = to_remove {
                 map.unmap_layer(&desktop_ls);
             }
@@ -327,13 +319,7 @@ impl WlrLayerShellHandler for LingxiState {
             .map(|f| &f == surface.wl_surface())
             .unwrap_or(false);
         if was_focused {
-            let active = self.active_workspace;
-            let focus_target = self.workspaces[active]
-                .first()
-                .and_then(|w| w.toplevel())
-                .map(|t| t.wl_surface().clone());
-            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-            self.set_keyboard_focus_with_selection(focus_target, serial);
+            self.restore_workspace_focus();
         }
 
         self.needs_render = true;
@@ -397,7 +383,9 @@ delegate_data_device!(LingxiState);
 
 use smithay::wayland::selection::primary_selection::PrimarySelectionHandler;
 impl PrimarySelectionHandler for LingxiState {
-    fn primary_selection_state(&self) -> &smithay::wayland::selection::primary_selection::PrimarySelectionState {
+    fn primary_selection_state(
+        &self,
+    ) -> &smithay::wayland::selection::primary_selection::PrimarySelectionState {
         &self.primary_selection_state
     }
 }
@@ -411,18 +399,24 @@ delegate_output!(LingxiState);
 
 // ========== DMA-BUF ==========
 
-use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 use smithay::backend::allocator::dmabuf::Dmabuf;
 use smithay::delegate_dmabuf;
+use smithay::wayland::dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier};
 
 impl DmabufHandler for LingxiState {
     fn dmabuf_state(&mut self) -> &mut DmabufState {
         &mut self.dmabuf_state
     }
 
-    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, _dmabuf: Dmabuf, notifier: ImportNotifier) {
-        // 直接接受 — 实际 import 在渲染时由 GlesRenderer 处理
-        let _ = notifier.successful::<Self>();
+    fn dmabuf_imported(
+        &mut self,
+        _global: &DmabufGlobal,
+        dmabuf: Dmabuf,
+        notifier: ImportNotifier,
+    ) {
+        // The backend owns the renderer; defer acknowledgement until it validates
+        // this exact buffer instead of promising success from format metadata.
+        self.pending_dmabufs.push((dmabuf, notifier));
     }
 }
 
@@ -516,19 +510,10 @@ use smithay::delegate_virtual_keyboard_manager;
 
 delegate_virtual_keyboard_manager!(LingxiState);
 
-// ========== Session Lock (ext-session-lock-v1) ==========
-//
-// swaylock / hyprlock 用这个协议锁屏:
-// 1. client 发 lock → server 调 lock() 回调
-// 2. server 把所有正常 surface 隐藏,只显示 client 创建的 LockSurface
-// 3. 输入全部给 lock surface,其他 client 看不见
-// 4. unlock 时清理
+// External session-lock is not published. Only the internal authentication path
+// may end an internal lock; callbacks remain fail-closed even if called directly.
 
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
-// 锁屏 SessionLockHandler 实现
-// lingxi 0.1 自实现锁屏 UI (取代 waylock — 外观朴素)
-// 流程: lock() 隐藏所有窗口 + 清空密码缓冲 + 立即 confirmation.lock()
-//  client (暂无) 不实际触发, 我们通过内部 Action::Lock 路径走
 use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLocker};
 
 impl SessionLockHandler for LingxiState {
@@ -536,61 +521,16 @@ impl SessionLockHandler for LingxiState {
         &mut self.session_lock_state
     }
 
-    fn lock(&mut self, confirmation: SessionLocker) {
-        tracing::info!("🔒 会话锁定请求 (lingxi 自绘 UI)");
-        // 1. 隐藏所有 workspace 窗口 (锁屏后看不到原内容)
-        for w in self.space.elements().cloned().collect::<Vec<_>>() {
-            self.space.unmap_elem(&w);
-        }
-        // 2. 隐藏 ime_popup
-        self.ime_popup = None;
-        // 3. 标记锁屏态 + 清空密码输入
-        self.locked = true;
-        self.password_input.clear();
-        self.password_error = None;
-        // 4. 调 confirmation.lock() 发 "locked" 事件
-        //    (协议规定必须先渲染 cleared frame 再调,但我们无 client, 立即调即可)
-        confirmation.lock();
-        self.needs_render = true;
-        tracing::info!("✅ 进入锁屏态,等待用户输入密码");
+    fn lock(&mut self, _confirmation: SessionLocker) {
+        // Dropping the locker rejects it. This incomplete protocol is filtered
+        // out of the registry and cannot unlock Lingxi's internal lock.
     }
 
     fn unlock(&mut self) {
-        tracing::info!("🔓 解锁请求");
-        // 1. 清理
-        self.lock_surfaces.clear();
-        self.locked = false;
-        self.password_input.clear();
-        self.password_error = None;
-        // 2. 重新 map 当前 workspace 的所有窗口
-        let active = self.active_workspace;
-        let ws_windows = self.workspaces[active].clone();
-        for w in &ws_windows {
-            self.space.map_element(w.clone(), (0, 0), true);
-        }
-        // 3. 重新布局
-        if !ws_windows.is_empty() {
-            self.relayout();
-        }
-        // 4. 恢复键盘焦点到当前活动窗口
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        let focus_target = ws_windows
-            .first()
-            .and_then(|w| w.toplevel())
-            .map(|t| t.wl_surface().clone());
-        if let Some(surface) = focus_target {
-            self.set_keyboard_focus_with_selection(Some(surface), serial);
-        } else {
-            self.set_keyboard_focus_with_selection(None, serial);
-        }
-        self.needs_render = true;
-        tracing::info!("✅ 屏幕已解锁, 恢复 workspace {}", active + 1);
+        // Never accept protocol unlocks for an internal PAM lock.
     }
 
-    fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {
-        // 暂无 client 调 lock() (lingxi 0.1 自实现 UI), 这里空实现
-        // 保留 trait impl 因为协议已 delegate
-    }
+    fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
 }
 
 delegate_session_lock!(LingxiState);

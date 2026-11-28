@@ -11,18 +11,14 @@ use smithay::{
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, GbmBufferedSurface},
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
-        renderer::{
-            damage::OutputDamageTracker,
-            gles::GlesRenderer,
-            Bind,
-        },
-        session::{libseat::LibSeatSession, Event as SessionEvent, Session},
+        renderer::{Bind, damage::OutputDamageTracker, gles::GlesRenderer},
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{self, UdevBackend, UdevEvent},
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
     reexports::{
         calloop::EventLoop,
-        drm::control::{connector, crtc, ModeTypeFlags},
+        drm::control::{ModeTypeFlags, connector, crtc},
         input::Libinput,
         rustix::fs::OFlags,
         wayland_server::Display,
@@ -50,6 +46,8 @@ pub struct DrmData {
     pub shaders: Option<LingxiShaders>,
     pub surfaces: Vec<OutputSurface>,
     pub cursor: CursorData,
+    pub libinput: Libinput,
+    pub session_active: bool,
 }
 
 /// 光标数据 (复用共享 scene 模块的定义)
@@ -91,12 +89,38 @@ pub fn run(config: crate::config::LingxiConfig) {
     info!("libseat session 已创建 (seat: {})", session.seat());
 
     loop_handle
-        .insert_source(session_notifier, |event, _, _data| match event {
+        .insert_source(session_notifier, |event, _, data| match event {
             SessionEvent::PauseSession => {
                 info!("会话暂停 (VT 切换)");
+                data.session_active = false;
+                data.state.end_drag();
+                data.state.clear_pointer_focus();
+                data.libinput.suspend();
+                data.drm_device.pause();
             }
             SessionEvent::ActivateSession => {
                 info!("会话恢复");
+                match data.drm_device.activate(false) {
+                    Ok(()) => {
+                        let mut restored = true;
+                        for surface in &mut data.surfaces {
+                            if let Err(error) = surface.surface.surface().reset_state() {
+                                error!("DRM surface restore failed: {error}");
+                                restored = false;
+                            }
+                            surface.surface.reset_buffers();
+                            surface.damage_tracker =
+                                OutputDamageTracker::from_output(&surface.output);
+                        }
+                        if let Err(error) = data.libinput.resume() {
+                            error!("libinput resume failed: {error:?}");
+                            restored = false;
+                        }
+                        data.session_active = restored;
+                        data.state.mark_dirty();
+                    }
+                    Err(error) => error!("DRM activation failed: {error}"),
+                }
             }
         })
         .expect("Failed to register session notifier");
@@ -123,12 +147,14 @@ pub fn run(config: crate::config::LingxiConfig) {
     eprintln!("[DRM] 主 GPU: {:?}", primary_gpu_path);
     info!("主 GPU: {:?}", primary_gpu_path);
 
-    let gpu_node = DrmNode::from_path(&primary_gpu_path)
-        .expect("Failed to create DRM node");
+    let gpu_node = DrmNode::from_path(&primary_gpu_path).expect("Failed to create DRM node");
 
     // 5. 打开 GPU
     let gpu_fd = session
-        .open(&primary_gpu_path, OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY)
+        .open(
+            &primary_gpu_path,
+            OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY,
+        )
         .expect("Failed to open GPU device");
     let device_fd = DrmDeviceFd::new(DeviceFd::from(gpu_fd));
     eprintln!("[DRM] GPU fd 已打开");
@@ -156,21 +182,21 @@ pub fn run(config: crate::config::LingxiConfig) {
 
     info!("GPU 初始化完成: DRM + GBM + EGL + GLES");
 
-    // 注册 linux-dmabuf 协议 (让 GPU 客户端能分配 buffer)
-    let dmabuf_formats = renderer.egl_context().dmabuf_render_formats().clone();
-    let dmabuf_global = state.dmabuf_state.create_global::<LingxiState>(
-        &display.handle(),
-        dmabuf_formats,
+    let formats = renderer.egl_context().dmabuf_render_formats().clone();
+    state.dmabuf_global = Some(
+        state
+            .dmabuf_state
+            .create_global::<LingxiState>(&display.handle(), formats),
     );
-    state.dmabuf_global = Some(dmabuf_global);
-    eprintln!("[DRM] linux-dmabuf 协议已注册");
 
     // 6. 扫描连接器，创建输出表面
     let mut surfaces = Vec::new();
     {
         use smithay::reexports::drm::control::Device;
 
-        let res = drm_device.resource_handles().expect("Failed to get DRM resources");
+        let res = drm_device
+            .resource_handles()
+            .expect("Failed to get DRM resources");
 
         for &conn in res.connectors() {
             let connector_info = match drm_device.get_connector(conn, true) {
@@ -221,7 +247,8 @@ pub fn run(config: crate::config::LingxiConfig) {
                     size: (
                         connector_info.size().unwrap_or((0, 0)).0 as i32,
                         connector_info.size().unwrap_or((0, 0)).1 as i32,
-                    ).into(),
+                    )
+                        .into(),
                     subpixel: Subpixel::Unknown,
                     make: "lingxi".to_string(),
                     model: "DRM".to_string(),
@@ -325,7 +352,9 @@ pub fn run(config: crate::config::LingxiConfig) {
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
     loop_handle
         .insert_source(libinput_backend, |event, _, data| {
-            data.state.handle_input(event);
+            if data.session_active {
+                data.state.handle_input(event);
+            }
         })
         .expect("Failed to register libinput");
 
@@ -346,11 +375,11 @@ pub fn run(config: crate::config::LingxiConfig) {
         .expect("Failed to register udev");
 
     // 9. Wayland socket
-    let listening_socket = ListeningSocketSource::new_auto()
-        .expect("Failed to create listening socket");
+    let listening_socket =
+        ListeningSocketSource::new_auto().expect("Failed to create listening socket");
     let socket_name = listening_socket.socket_name().to_os_string();
     info!("Wayland socket: {:?}", socket_name);
-    unsafe { std::env::set_var("WAYLAND_DISPLAY", &socket_name); }
+    state.wayland_socket = Some(socket_name.clone());
 
     loop_handle
         .insert_source(listening_socket, |client_stream, _, data| {
@@ -367,7 +396,7 @@ pub fn run(config: crate::config::LingxiConfig) {
         .expect("Failed to register socket");
 
     // 10. 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
-    spawn_autostart();
+    spawn_autostart(&mut state);
 
     // 不用 Timer，直接在主循环里渲染
     eprintln!("[DRM] 进入主循环");
@@ -387,18 +416,26 @@ pub fn run(config: crate::config::LingxiConfig) {
         shaders,
         surfaces,
         cursor,
+        libinput: libinput_context,
+        session_active: true,
     };
 
     // 初次渲染 + 立即 frame_submitted (首帧是 modeset，没有 VBlank 事件)
     eprintln!("[DRM] 初次渲染...");
-    render_all(&mut data.renderer, &data.shaders, &mut data.surfaces, &data.state, &data.cursor);
+    render_all(
+        &mut data.renderer,
+        &data.shaders,
+        &mut data.surfaces,
+        &data.state,
+        &data.cursor,
+    );
     for surface in &mut data.surfaces {
         let _ = surface.surface.frame_submitted();
     }
     eprintln!("[DRM] 初次渲染完成，进入事件循环");
 
     let mut frame_count: u64 = 0;
-    loop {
+    while !data.state.shutdown_requested {
         // 1. Dispatch Wayland clients (出错不 panic, 避免单客户端打垮合成器)
         if let Err(e) = data.display.dispatch_clients(&mut data.state) {
             tracing::error!("dispatch_clients failed: {e}");
@@ -408,7 +445,10 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
 
         // 2. 驱动 calloop (处理 libinput、DRM vblank、socket accept 等)
-        if event_loop.dispatch(Some(Duration::from_millis(16)), &mut data).is_err() {
+        if event_loop
+            .dispatch(Some(Duration::from_millis(16)), &mut data)
+            .is_err()
+        {
             break;
         }
 
@@ -416,22 +456,40 @@ pub fn run(config: crate::config::LingxiConfig) {
         data.state.pre_render_tick();
 
         // 4. 按需渲染 (脏标记或动画进行中才重绘)
-        if data.state.should_render() {
+        if data.session_active {
+            data.state.validate_dmabuf_imports(&mut data.renderer);
+        }
+        if data.session_active && data.state.should_render() {
             let render_start = std::time::Instant::now();
-            render_all(&mut data.renderer, &data.shaders, &mut data.surfaces, &data.state, &data.cursor);
+            let rendered = render_all(
+                &mut data.renderer,
+                &data.shaders,
+                &mut data.surfaces,
+                &data.state,
+                &data.cursor,
+            );
             let render_ms = render_start.elapsed().as_millis() as u64;
-            data.state.needs_render = false;
+            data.state.needs_render = !rendered;
 
             frame_count += 1;
             // 调试: 渲染 > 5ms 就 warn, 找出卡顿
             if render_ms > 5 {
-                tracing::warn!("[perf] render {}ms (windows={}, has_anim={})",
-                    render_ms, data.state.space.elements().count(), data.state.animations.has_active_animations());
+                tracing::warn!(
+                    "[perf] render {}ms (windows={}, has_anim={})",
+                    render_ms,
+                    data.state.space.elements().count(),
+                    data.state.animations.has_active_animations()
+                );
             }
             if frame_count <= 10 || frame_count % 300 == 0 {
                 let win_count = data.state.space.elements().count();
-                tracing::info!("[loop] frame={} windows={} workspace={} render_ms={}",
-                    frame_count, win_count, data.state.active_workspace + 1, render_ms);
+                tracing::info!(
+                    "[loop] frame={} windows={} workspace={} render_ms={}",
+                    frame_count,
+                    win_count,
+                    data.state.active_workspace + 1,
+                    render_ms
+                );
             }
         }
     }
@@ -446,16 +504,22 @@ fn render_all(
     surfaces: &mut Vec<OutputSurface>,
     state: &LingxiState,
     cursor: &CursorData,
-) {
+) -> bool {
+    let mut success = true;
     for surface in surfaces.iter_mut() {
         let start = std::time::Instant::now();
-        render_surface(renderer, shaders, surface, state, cursor);
+        success &= render_surface(renderer, shaders, surface, state, cursor);
         let ms = start.elapsed().as_millis() as u64;
         if ms > 5 {
-            tracing::warn!("[perf] render_surface {}ms (windows={})", ms, state.space.elements().count());
+            tracing::warn!(
+                "[perf] render_surface {}ms (windows={})",
+                ms,
+                state.space.elements().count()
+            );
         }
         tracing::debug!("[render] surface done in {}ms", ms);
     }
+    success
 }
 
 /// 渲染单个输出到 GBM surface 并提交 page flip
@@ -465,12 +529,12 @@ fn render_surface(
     surface: &mut OutputSurface,
     state: &LingxiState,
     cursor: &CursorData,
-) {
+) -> bool {
     // 1. 获取下一个缓冲区 (含真实 age 用于 damage 跟踪)
     let (mut dmabuf, age) = match surface.surface.next_buffer() {
         Ok(b) => b,
         Err(_e) => {
-            return;
+            return false;
         }
     };
 
@@ -479,23 +543,14 @@ fn render_surface(
         Ok(fb) => fb,
         Err(e) => {
             tracing::warn!("renderer bind 失败: {}", e);
-            return;
+            return false;
         }
     };
 
     // 3. 构建渲染场景 (共享逻辑: 光标 + layer + 边框 + 圆角窗口 + 投影)
-    let elements = scene::build_scene(
-        renderer,
-        shaders,
-        state,
-        &surface.output,
-        Some(cursor),
-    );
+    let elements = scene::build_scene(renderer, shaders, state, &surface.output, Some(cursor));
 
     // 4. 用真实 age 渲染 — damage tracker 只重绘变化区域
-    // 锁屏渲染已撤 (smithay 0.7 锁屏支持残缺, 留待 lingxi 0.2+ 重做)
-    // state.locked 字段保留, 未来启用
-    let _ = state.locked;
     let render_result = surface.damage_tracker.render_output(
         renderer,
         &mut framebuffer,
@@ -524,7 +579,10 @@ fn render_surface(
                             }
                         }
                         Err(e) => {
-                            tracing::warn!("🔒 queue_buffer 失败: {}", e);
+                            tracing::warn!("queue_buffer failed: {e}");
+                            surface.damage_tracker =
+                                OutputDamageTracker::from_output(&surface.output);
+                            return false;
                         }
                     }
                 }
@@ -534,47 +592,43 @@ fn render_surface(
             }
         }
         Err(e) => {
-            tracing::warn!("render_output 失败: {}", e);
+            tracing::warn!("render_output failed: {e}");
+            surface.damage_tracker = OutputDamageTracker::from_output(&surface.output);
+            return false;
         }
     }
 
     // 5. 发送 frame callback 给所有窗口和 layer surfaces
     scene::send_frames(state, &surface.output);
+    true
 }
 
 /// 启动 autostart 脚本 (壁纸 / 状态栏 / 通知等后台服务)
 /// 异步执行, 不阻塞主循环。脚本位于 ~/.config/lingxi/autostart.sh
-pub fn spawn_autostart_pub() {
-    spawn_autostart();
-}
-
-fn spawn_autostart() {
-    use std::process::{Command, Stdio};
-
-    let script = format!(
-        "{}/.config/lingxi/autostart.sh",
-        std::env::var("HOME").unwrap_or_else(|_| "/root".into())
-    );
-
-    if !std::path::Path::new(&script).exists() {
-        tracing::info!(
-            "autostart 脚本不存在: {} (跳过, 可手动创建启用壁纸/状态栏)",
-            script
-        );
+pub fn spawn_autostart(state: &mut LingxiState) {
+    if state.config.no_autostart {
         return;
     }
-
-    tracing::info!("🚀 启动 autostart: {}", script);
-    match Command::new(&script)
-        // 把 WAYLAND_DISPLAY 透传给子脚本 (脚本已经能看到)
-        // 加 LINGXI_AUTOSTART=1 标记, 防止脚本在非 lingxi 环境被误触发
+    let Some(home_dir) = std::env::var_os("HOME") else {
+        return;
+    };
+    let script = std::path::PathBuf::from(home_dir).join(".config/lingxi/autostart.sh");
+    if !script.is_file() {
+        return;
+    }
+    let Some(socket) = &state.wayland_socket else {
+        return;
+    };
+    match std::process::Command::new(&script)
         .env("LINGXI_AUTOSTART", "1")
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .env("WAYLAND_DISPLAY", socket)
+        .env_remove("DISPLAY")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
     {
-        Ok(child) => tracing::info!("autostart 已启动 (pid={})", child.id()),
-        Err(e) => tracing::error!("启动 autostart 失败: {}", e),
+        Ok(child) => state.children.push(child),
+        Err(error) => tracing::warn!("autostart failed: {error}"),
     }
 }

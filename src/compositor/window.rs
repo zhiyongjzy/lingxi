@@ -33,6 +33,7 @@ pub struct WindowAnimation {
     pub height: Option<Animation>,
     pub current: AnimatedRect,
     pub target: AnimatedRect,
+    pub position_dirty: bool,
 }
 
 impl WindowAnimation {
@@ -40,18 +41,29 @@ impl WindowAnimation {
     pub fn animate_to(&mut self, target: AnimatedRect, curve: AnimationCurve, duration: Duration) {
         let old = self.current;
         self.target = target;
-
-        if (old.x - target.x).abs() > 1.0 {
-            self.x = Some(Animation::new(old.x, target.x, duration, curve.clone()));
-        }
-        if (old.y - target.y).abs() > 1.0 {
-            self.y = Some(Animation::new(old.y, target.y, duration, curve.clone()));
-        }
-        if (old.width - target.width).abs() > 1.0 {
-            self.width = Some(Animation::new(old.width, target.width, duration, curve.clone()));
-        }
-        if (old.height - target.height).abs() > 1.0 {
-            self.height = Some(Animation::new(old.height, target.height, duration, curve));
+        self.position_dirty = true;
+        for (current, animation, from, to) in [
+            (&mut self.current.x, &mut self.x, old.x, target.x),
+            (&mut self.current.y, &mut self.y, old.y, target.y),
+            (
+                &mut self.current.width,
+                &mut self.width,
+                old.width,
+                target.width,
+            ),
+            (
+                &mut self.current.height,
+                &mut self.height,
+                old.height,
+                target.height,
+            ),
+        ] {
+            if duration.is_zero() || (from - to).abs() <= 1.0 {
+                *current = to;
+                *animation = None;
+            } else {
+                *animation = Some(Animation::new(from, to, duration, curve.clone()));
+            }
         }
     }
 
@@ -142,6 +154,7 @@ impl AnimationManager {
             height: None,
             current: initial,
             target,
+            position_dirty: true,
         };
         anim.animate_to(target, self.curve.clone(), self.duration);
         self.animations.insert(window, anim);
@@ -155,7 +168,19 @@ impl AnimationManager {
     /// 更新所有窗口的目标位置 (layout 变化时调用)
     pub fn retarget(&mut self, targets: &[(Window, AnimatedRect)]) {
         for (window, target) in targets {
-            if let Some(anim) = self.animations.get_mut(window) {
+            let anim = self
+                .animations
+                .entry(window.clone())
+                .or_insert_with(|| WindowAnimation {
+                    x: None,
+                    y: None,
+                    width: None,
+                    height: None,
+                    current: *target,
+                    target: *target,
+                    position_dirty: true,
+                });
+            {
                 if (anim.target.x - target.x).abs() > 1.0
                     || (anim.target.y - target.y).abs() > 1.0
                     || (anim.target.width - target.width).abs() > 1.0
@@ -175,10 +200,11 @@ impl AnimationManager {
         let mut any_finished = false;
         for (window, anim) in &mut self.animations {
             let was_animating = anim.is_animating();
-            if !was_animating {
+            if !was_animating && !anim.position_dirty {
                 continue; // 跳过未在动画的窗口, 避免每帧 clone+map 全部窗口 (review #22)
             }
             anim.tick();
+            anim.position_dirty = false;
             if !anim.is_animating() {
                 any_finished = true;
             }
@@ -190,7 +216,9 @@ impl AnimationManager {
 
     /// 是否有任何动画在播放
     pub fn has_active_animations(&self) -> bool {
-        self.animations.values().any(|a| a.is_animating())
+        self.animations
+            .values()
+            .any(|a| a.is_animating() || a.position_dirty)
     }
 
     /// 获取窗口当前动画位置
@@ -226,3 +254,57 @@ impl AnimationManager {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn stationary() -> WindowAnimation {
+        let rect = AnimatedRect {
+            x: 20.0,
+            y: 30.0,
+            width: 400.0,
+            height: 300.0,
+        };
+        WindowAnimation {
+            x: None,
+            y: None,
+            width: None,
+            height: None,
+            current: rect,
+            target: rect,
+            position_dirty: false,
+        }
+    }
+    #[test]
+    fn reversing_to_current_value_cancels_old_animation() {
+        let mut animation = stationary();
+        let original = animation.current;
+        animation.animate_to(
+            AnimatedRect {
+                x: 500.0,
+                ..original
+            },
+            AnimationCurve::Linear,
+            Duration::from_secs(1),
+        );
+        assert!(animation.x.is_some());
+        animation.animate_to(original, AnimationCurve::Linear, Duration::from_secs(1));
+        assert!(animation.x.is_none());
+        animation.tick();
+        assert_eq!(animation.current.x, original.x);
+    }
+    #[test]
+    fn disabled_animation_applies_geometry_immediately() {
+        let mut animation = stationary();
+        let target = AnimatedRect {
+            x: 70.0,
+            y: 80.0,
+            width: 700.0,
+            height: 500.0,
+        };
+        animation.animate_to(target, AnimationCurve::Linear, Duration::ZERO);
+        assert!(!animation.is_animating());
+        assert_eq!(animation.current.x, 70.0);
+        assert_eq!(animation.current.width, 700.0);
+        assert!(animation.position_dirty);
+    }
+}

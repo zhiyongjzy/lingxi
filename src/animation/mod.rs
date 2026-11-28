@@ -20,7 +20,11 @@ pub enum AnimationCurve {
     /// 三阶贝塞尔 (Hyprland 风格)
     CubicBezier { x1: f64, y1: f64, x2: f64, y2: f64 },
     /// 弹簧物理 (更自然的回弹)
-    Spring { stiffness: f64, damping: f64, mass: f64 },
+    Spring {
+        stiffness: f64,
+        damping: f64,
+        mass: f64,
+    },
     /// 线性
     Linear,
 }
@@ -49,9 +53,11 @@ impl Animation {
             AnimationCurve::CubicBezier { x1, y1, x2, y2 } => {
                 cubic_bezier_sample(t, *x1, *y1, *x2, *y2)
             }
-            AnimationCurve::Spring { stiffness, damping, mass } => {
-                spring_sample(t, *stiffness, *damping, *mass)
-            }
+            AnimationCurve::Spring {
+                stiffness,
+                damping,
+                mass,
+            } => spring_sample(t, *stiffness, *damping, *mass),
         };
 
         self.start + (self.end - self.start) * progress
@@ -67,15 +73,32 @@ impl Animation {
 
 /// 三阶贝塞尔曲线采样 (CSS cubic-bezier 兼容)
 fn cubic_bezier_sample(t: f64, x1: f64, y1: f64, x2: f64, y2: f64) -> f64 {
-    // 用牛顿法求解 x(t) = target_x 对应的 t 参数，再求 y(t)
+    let t = t.clamp(0.0, 1.0);
+    // Newton iteration is fast for ordinary curves. A bracketed fallback handles
+    // flat derivatives without ever evaluating outside the curve's domain.
     let mut guess = t;
     for _ in 0..8 {
         let x = bezier_component(guess, x1, x2) - t;
+        if x.abs() < 1e-9 {
+            return bezier_component(guess, y1, y2);
+        }
         let dx = bezier_derivative(guess, x1, x2);
         if dx.abs() < 1e-7 {
             break;
         }
         guess -= x / dx;
+        if !(0.0..=1.0).contains(&guess) {
+            break;
+        }
+    }
+    let (mut lo, mut hi) = (0.0, 1.0);
+    for _ in 0..40 {
+        guess = (lo + hi) / 2.0;
+        if bezier_component(guess, x1, x2) < t {
+            lo = guess;
+        } else {
+            hi = guess;
+        }
     }
     bezier_component(guess, y1, y2)
 }
@@ -93,13 +116,23 @@ fn bezier_derivative(t: f64, p1: f64, p2: f64) -> f64 {
 
 /// 弹簧物理采样 (阻尼谐振)
 fn spring_sample(t: f64, stiffness: f64, damping: f64, mass: f64) -> f64 {
+    if !stiffness.is_finite()
+        || !damping.is_finite()
+        || !mass.is_finite()
+        || stiffness <= 0.0
+        || damping < 0.0
+        || mass <= 0.0
+    {
+        return t;
+    }
     let omega = (stiffness / mass).sqrt();
     let zeta = damping / (2.0 * (stiffness * mass).sqrt());
 
     if zeta < 1.0 {
         // 欠阻尼 (有回弹)
         let omega_d = omega * (1.0 - zeta * zeta).sqrt();
-        1.0 - (-zeta * omega * t).exp() * ((zeta * omega * t / omega_d).sin() + (omega_d * t).cos())
+        1.0 - (-zeta * omega * t).exp()
+            * ((omega_d * t).cos() + zeta * omega / omega_d * (omega_d * t).sin())
     } else if zeta == 1.0 {
         // 临界阻尼 (重根) — 专用公式, 避免过阻尼分支除以 (r1-r2)=0 产生 NaN
         1.0 - (1.0 + omega * t) * (-omega * t).exp()
@@ -119,8 +152,8 @@ pub mod presets {
     /// 相当于 ~200ms 到达 95% 然后轻微回弹 (Hyprland 风格)
     pub fn default_window() -> AnimationCurve {
         AnimationCurve::Spring {
-            stiffness: 400.0,  // 刚度 — 越大越快到位
-            damping: 30.0,     // 阻尼 — 越大越不振荡
+            stiffness: 400.0, // 刚度 — 越大越快到位
+            damping: 30.0,    // 阻尼 — 越大越不振荡
             mass: 1.0,
         }
     }
@@ -138,7 +171,7 @@ pub mod presets {
     pub fn bouncy() -> AnimationCurve {
         AnimationCurve::Spring {
             stiffness: 300.0,
-            damping: 15.0,  // 阻尼小 → 明显回弹
+            damping: 15.0, // 阻尼小 → 明显回弹
             mass: 1.0,
         }
     }
@@ -147,7 +180,7 @@ pub mod presets {
     pub fn smooth() -> AnimationCurve {
         AnimationCurve::Spring {
             stiffness: 500.0,
-            damping: 40.0,  // 高阻尼 → 临界阻尼,无回弹
+            damping: 40.0, // 高阻尼 → 临界阻尼,无回弹
             mass: 1.0,
         }
     }

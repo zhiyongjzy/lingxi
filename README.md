@@ -11,7 +11,12 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 - 🪟 动态平铺 (dwindle + master-stack)
 - 🎨 视觉特效 (模糊/圆角/阴影)
 - 🦀 纯 Rust，内存安全
-- ⚡ 基于 Smithay，协议完备
+- ⚡ 基于 Smithay，自主实现窗口管理和交互策略
+
+当前仍是开发中的合成器。使用 Smithay 不等于协议和桌面功能已经完备。
+本分支先修复窗口生命周期、工作区焦点、布局边界、动画采样、锁屏输入和
+后端循环，参见 [N100 试用与验证记录](N100-TESTING.md) 与
+[后续路线](STABILIZATION.md)。不包含从 niri 复制的实现。
 
 ## 架构
 
@@ -40,14 +45,30 @@ src/
 ## 开发
 
 ```bash
-# 在现有 Wayland 会话中以窗口模式运行 (开发用)
-RUST_LOG=lingxi=debug cargo run
+# 在已有桌面中嵌套运行，使用隔离配置，不启动个人桌面服务
+cargo run --locked -- --winit --config test-config.toml --no-autostart
 
-# 在远程 Arch 机器测试 (TTY 模式)
-cargo build --release
-scp target/release/lingxi jzy@192.168.66.66:~/
-# 在 TTY 中: ./lingxi
+# 回归测试；不接管桌面
+cargo test --locked
+
+# N100 GPU 离屏测试；需要访问 /dev/dri/renderD128
+cargo test --locked n100_offscreen_gpu -- --ignored --nocapture
+
+# 构建试用版本
+cargo build --locked --release
 ```
+
+N100 的独立测试仓库是 `/home/jzy/code/lingxi-stabilize-20261128`。
+原仓库 `/home/jzy/code/lingxi` 保持原样。
+
+浮动窗口使用 **Super + 鼠标左键** 拖动；普通点击用于应用自身的选择和操作。
+退出合成器使用 **Super + Shift + Q**。
+
+内置锁屏的认证使用系统现有的 `login` PAM 策略，运行在后台线程。
+目前尚未验证实际密码认证、VT 切换和挂起恢复的完整安全行为，不能据此
+认定它可保护公司会话。`ext-session-lock`、虚拟键盘、input-method-v2 暂不
+发布；因此 swaylock/hyprlock、fcitx5 的相应集成尚不可用。
+DMA-BUF 只在渲染器成功导入后接受。
 
 ## 配置
 
@@ -65,12 +86,11 @@ window_open_ms = 200
 workspace_switch_ms = 300
 
 [layout]
-default_layout = "dwindle"
 split_ratio = 0.5
 
 [decoration]
 rounding = 10
-blur_enabled = true
+blur_enabled = false # 模糊 shader 尚未接入场景
 blur_size = 8
 shadow_enabled = true
 ```

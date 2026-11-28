@@ -14,12 +14,14 @@ pub struct LingxiConfig {
     pub decoration: DecorationConfig,
     #[serde(default)]
     pub binds: Vec<KeyBind>,
+    #[serde(skip)]
+    pub no_autostart: bool,
 }
 
 #[derive(Debug, Deserialize, Clone)]
 pub struct KeyBind {
-    pub keys: String,       // e.g. "Super+Shift+1"
-    pub action: String,     // "exec", "close", "quit", "workspace", "movetoworkspace", "focus", "swap"
+    pub keys: String,        // e.g. "Super+Shift+1"
+    pub action: String, // "exec", "close", "quit", "workspace", "movetoworkspace", "focus", "swap"
     pub arg: Option<String>, // command to exec, workspace number, etc.
 }
 
@@ -41,8 +43,8 @@ impl Default for GeneralConfig {
             gaps_inner: 5,
             gaps_outer: 10,
             cursor_size: 24,
-            active_border_color: [0.0, 0.9, 0.8, 1.0],    // 青色
-            inactive_border_color: [0.3, 0.3, 0.3, 1.0],   // 灰色
+            active_border_color: [0.0, 0.9, 0.8, 1.0], // 青色
+            inactive_border_color: [0.3, 0.3, 0.3, 1.0], // 灰色
         }
     }
 }
@@ -75,9 +77,7 @@ pub struct LayoutConfig {
 
 impl Default for LayoutConfig {
     fn default() -> Self {
-        Self {
-            split_ratio: 0.5,
-        }
+        Self { split_ratio: 0.5 }
     }
 }
 
@@ -120,6 +120,7 @@ impl Default for LingxiConfig {
             layout: LayoutConfig::default(),
             decoration: DecorationConfig::default(),
             binds: default_binds(),
+            no_autostart: false,
         }
     }
 }
@@ -127,34 +128,146 @@ impl Default for LingxiConfig {
 /// Default keybinds when no config file exists
 fn default_binds() -> Vec<KeyBind> {
     vec![
-        KeyBind { keys: "Super+Return".into(), action: "exec".into(), arg: Some("alacritty".into()) },
-        KeyBind { keys: "Super+Q".into(), action: "close".into(), arg: None },
-        KeyBind { keys: "Super+Shift+Q".into(), action: "quit".into(), arg: None },
-        KeyBind { keys: "Super+D".into(), action: "exec".into(), arg: Some("fuzzel".into()) },
-        KeyBind { keys: "Super+J".into(), action: "focus".into(), arg: Some("next".into()) },
-        KeyBind { keys: "Super+K".into(), action: "focus".into(), arg: Some("prev".into()) },
-        KeyBind { keys: "Super+H".into(), action: "focus".into(), arg: Some("prev".into()) },
-        KeyBind { keys: "Super+Shift+J".into(), action: "swap".into(), arg: Some("next".into()) },
-        KeyBind { keys: "Super+Shift+K".into(), action: "swap".into(), arg: Some("prev".into()) },
-        KeyBind { keys: "Super+Shift+H".into(), action: "swap".into(), arg: Some("prev".into()) },
-        KeyBind { keys: "Super+Shift+L".into(), action: "swap".into(), arg: Some("next".into()) },
-        KeyBind { keys: "Super+F".into(), action: "fullscreen".into(), arg: None },
-        KeyBind { keys: "Super+V".into(), action: "floating".into(), arg: None },
-        KeyBind { keys: "Super+Ctrl+L".into(), action: "resize".into(), arg: Some("0.05".into()) },
-        KeyBind { keys: "Super+Ctrl+H".into(), action: "resize".into(), arg: Some("-0.05".into()) },
-        KeyBind { keys: "Super+1".into(), action: "workspace".into(), arg: Some("1".into()) },
-        KeyBind { keys: "Super+2".into(), action: "workspace".into(), arg: Some("2".into()) },
-        KeyBind { keys: "Super+3".into(), action: "workspace".into(), arg: Some("3".into()) },
-        KeyBind { keys: "Super+4".into(), action: "workspace".into(), arg: Some("4".into()) },
-        KeyBind { keys: "Super+5".into(), action: "workspace".into(), arg: Some("5".into()) },
-        KeyBind { keys: "Super+Shift+1".into(), action: "movetoworkspace".into(), arg: Some("1".into()) },
-        KeyBind { keys: "Super+Shift+2".into(), action: "movetoworkspace".into(), arg: Some("2".into()) },
-        KeyBind { keys: "Super+Shift+3".into(), action: "movetoworkspace".into(), arg: Some("3".into()) },
-        KeyBind { keys: "Super+Shift+4".into(), action: "movetoworkspace".into(), arg: Some("4".into()) },
-        KeyBind { keys: "Super+Shift+5".into(), action: "movetoworkspace".into(), arg: Some("5".into()) },
-        KeyBind { keys: "Alt+Tab".into(), action: "focus".into(), arg: Some("next".into()) },
-        KeyBind { keys: "Alt+Shift+Tab".into(), action: "focus".into(), arg: Some("prev".into()) },
-        KeyBind { keys: "Super+Escape".into(), action: "lock".into(), arg: None },
+        KeyBind {
+            keys: "Super+Return".into(),
+            action: "exec".into(),
+            arg: Some("alacritty".into()),
+        },
+        KeyBind {
+            keys: "Super+Q".into(),
+            action: "close".into(),
+            arg: None,
+        },
+        KeyBind {
+            keys: "Super+Shift+Q".into(),
+            action: "quit".into(),
+            arg: None,
+        },
+        KeyBind {
+            keys: "Super+D".into(),
+            action: "exec".into(),
+            arg: Some("fuzzel".into()),
+        },
+        KeyBind {
+            keys: "Super+J".into(),
+            action: "focus".into(),
+            arg: Some("next".into()),
+        },
+        KeyBind {
+            keys: "Super+K".into(),
+            action: "focus".into(),
+            arg: Some("prev".into()),
+        },
+        KeyBind {
+            keys: "Super+H".into(),
+            action: "focus".into(),
+            arg: Some("prev".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+J".into(),
+            action: "swap".into(),
+            arg: Some("next".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+K".into(),
+            action: "swap".into(),
+            arg: Some("prev".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+H".into(),
+            action: "swap".into(),
+            arg: Some("prev".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+L".into(),
+            action: "swap".into(),
+            arg: Some("next".into()),
+        },
+        KeyBind {
+            keys: "Super+F".into(),
+            action: "fullscreen".into(),
+            arg: None,
+        },
+        KeyBind {
+            keys: "Super+V".into(),
+            action: "floating".into(),
+            arg: None,
+        },
+        KeyBind {
+            keys: "Super+Ctrl+L".into(),
+            action: "resize".into(),
+            arg: Some("0.05".into()),
+        },
+        KeyBind {
+            keys: "Super+Ctrl+H".into(),
+            action: "resize".into(),
+            arg: Some("-0.05".into()),
+        },
+        KeyBind {
+            keys: "Super+1".into(),
+            action: "workspace".into(),
+            arg: Some("1".into()),
+        },
+        KeyBind {
+            keys: "Super+2".into(),
+            action: "workspace".into(),
+            arg: Some("2".into()),
+        },
+        KeyBind {
+            keys: "Super+3".into(),
+            action: "workspace".into(),
+            arg: Some("3".into()),
+        },
+        KeyBind {
+            keys: "Super+4".into(),
+            action: "workspace".into(),
+            arg: Some("4".into()),
+        },
+        KeyBind {
+            keys: "Super+5".into(),
+            action: "workspace".into(),
+            arg: Some("5".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+1".into(),
+            action: "movetoworkspace".into(),
+            arg: Some("1".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+2".into(),
+            action: "movetoworkspace".into(),
+            arg: Some("2".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+3".into(),
+            action: "movetoworkspace".into(),
+            arg: Some("3".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+4".into(),
+            action: "movetoworkspace".into(),
+            arg: Some("4".into()),
+        },
+        KeyBind {
+            keys: "Super+Shift+5".into(),
+            action: "movetoworkspace".into(),
+            arg: Some("5".into()),
+        },
+        KeyBind {
+            keys: "Alt+Tab".into(),
+            action: "focus".into(),
+            arg: Some("next".into()),
+        },
+        KeyBind {
+            keys: "Alt+Shift+Tab".into(),
+            action: "focus".into(),
+            arg: Some("prev".into()),
+        },
+        KeyBind {
+            keys: "Super+Escape".into(),
+            action: "lock".into(),
+            arg: None,
+        },
     ]
 }
 
@@ -188,7 +301,13 @@ impl ParsedKeyBind {
         }
 
         let keysym = key_name_to_keysym(key_part)?;
-        Some(Self { logo, shift, ctrl, alt, keysym })
+        Some(Self {
+            logo,
+            shift,
+            ctrl,
+            alt,
+            keysym,
+        })
     }
 }
 
@@ -240,24 +359,30 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
 
 impl LingxiConfig {
     pub fn load() -> Self {
-        let config_path = dirs_config_path();
-        match std::fs::read_to_string(&config_path) {
-            Ok(content) => {
-                let mut config: Self = match toml::from_str(&content) {
-                    Ok(c) => c,
-                    Err(e) => {
-                        tracing::warn!("配置解析失败, 回退默认值: {e}");
-                        Self::default()
-                    }
-                };
-                // If no binds in config file, use defaults
-                if config.binds.is_empty() {
-                    config.binds = default_binds();
-                }
-                config
-            }
-            Err(_) => Self::default(),
+        Self::load_path(std::path::Path::new(&dirs_config_path())).unwrap_or_else(|error| {
+            tracing::warn!("{error}; using defaults");
+            Self::default()
+        })
+    }
+
+    pub fn load_path(path: &std::path::Path) -> Result<Self, String> {
+        let content =
+            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Self::parse(&content)
+    }
+
+    pub fn parse(content: &str) -> Result<Self, String> {
+        let mut config: Self =
+            toml::from_str(content).map_err(|e| format!("Invalid config: {e}"))?;
+        if !config.layout.split_ratio.is_finite()
+            || !(0.1..=0.9).contains(&config.layout.split_ratio)
+        {
+            return Err("layout.split_ratio must be between 0.1 and 0.9".into());
         }
+        if config.binds.is_empty() {
+            config.binds = default_binds();
+        }
+        Ok(config)
     }
 
     /// Get parsed keybinds
@@ -275,4 +400,16 @@ impl LingxiConfig {
 fn dirs_config_path() -> String {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     format!("{home}/.config/lingxi/lingxi.toml")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn invalid_layout_ratio_is_rejected() {
+        for value in ["nan", "inf", "0.0", "1.0"] {
+            assert!(LingxiConfig::parse(&format!("[layout]\nsplit_ratio = {value}")).is_err());
+        }
+        assert!(LingxiConfig::parse("[layout]\nsplit_ratio = 0.5").is_ok());
+    }
 }

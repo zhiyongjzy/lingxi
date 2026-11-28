@@ -7,10 +7,10 @@
 use smithay::{
     backend::renderer::{
         element::{
-            surface::WaylandSurfaceRenderElement, Element, Id, Kind, RenderElement,
-            UnderlyingStorage,
+            Element, Id, Kind, RenderElement, UnderlyingStorage,
+            surface::WaylandSurfaceRenderElement,
         },
-        gles::{element::PixelShaderElement, GlesRenderer, GlesTexProgram, Uniform},
+        gles::{GlesRenderer, GlesTexProgram, Uniform, element::PixelShaderElement},
         utils::{CommitCounter, DamageSet, OpaqueRegions},
     },
     utils::{Buffer as BufferCoords, Physical, Point, Rectangle, Scale, Transform},
@@ -62,7 +62,11 @@ impl Element for RoundedWindowElement {
         self.inner.transform()
     }
 
-    fn damage_since(&self, scale: Scale<f64>, commit: Option<CommitCounter>) -> DamageSet<i32, Physical> {
+    fn damage_since(
+        &self,
+        scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
         self.inner.damage_since(scale, commit)
     }
 

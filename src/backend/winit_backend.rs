@@ -5,10 +5,7 @@ use std::time::Duration;
 
 use smithay::{
     backend::{
-        renderer::{
-            damage::OutputDamageTracker,
-            gles::GlesRenderer,
-        },
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
@@ -71,16 +68,16 @@ pub fn run(config: crate::config::LingxiConfig) {
     output.create_global::<LingxiState>(&display.handle());
     state.space.map_output(&output, (0, 0));
 
-    // 注册 linux-dmabuf 协议
-    {
-        let renderer = backend.renderer();
-        let dmabuf_formats = renderer.egl_context().dmabuf_render_formats().clone();
-        let dmabuf_global = state.dmabuf_state.create_global::<LingxiState>(
-            &display.handle(),
-            dmabuf_formats,
-        );
-        state.dmabuf_global = Some(dmabuf_global);
-    }
+    let formats = backend
+        .renderer()
+        .egl_context()
+        .dmabuf_render_formats()
+        .clone();
+    state.dmabuf_global = Some(
+        state
+            .dmabuf_state
+            .create_global::<LingxiState>(&display.handle(), formats),
+    );
 
     info!("✅ Winit 后端已初始化 ({}x{})", win_size.w, win_size.h);
 
@@ -96,10 +93,11 @@ pub fn run(config: crate::config::LingxiConfig) {
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
     // 注册 Wayland socket
-    let listening_socket = ListeningSocketSource::new_auto()
-        .expect("Failed to create listening socket");
+    let listening_socket =
+        ListeningSocketSource::new_auto().expect("Failed to create listening socket");
     let socket_name = listening_socket.socket_name().to_os_string();
     info!("🔌 Wayland socket: {:?}", socket_name);
+    state.wayland_socket = Some(socket_name.clone());
 
     event_loop
         .handle()
@@ -117,18 +115,15 @@ pub fn run(config: crate::config::LingxiConfig) {
         .expect("Failed to register listening socket");
 
     info!("🚀 进入主事件循环 (winit 模式)...");
-    info!(
-        "💡 运行: WAYLAND_DISPLAY={:?} cosmic-term",
-        socket_name
-    );
+    info!("💡 运行: WAYLAND_DISPLAY={:?} cosmic-term", socket_name);
 
     // 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
-    crate::backend::drm_backend::spawn_autostart_pub();
+    crate::backend::drm_backend::spawn_autostart(&mut state);
 
     let mut data = WinitData { state, display };
     let mut running = true;
 
-    while running {
+    while running && !data.state.shutdown_requested {
         let mut input_events = Vec::new();
 
         let status = winit_event_loop.dispatch_new_events(|event| match event {
@@ -138,12 +133,15 @@ pub fn run(config: crate::config::LingxiConfig) {
                     refresh: 60_000,
                 };
                 output.change_current_state(Some(new_mode), None, None, None);
+                data.state.relayout();
+                data.state.mark_dirty();
+                damage_tracker = OutputDamageTracker::from_output(&output);
             }
             WinitEvent::Input(event) => {
                 input_events.push(event);
             }
             WinitEvent::Focus(_) => {}
-            WinitEvent::Redraw => {}
+            WinitEvent::Redraw => data.state.mark_dirty(),
             WinitEvent::CloseRequested => {
                 info!("收到关闭请求，退出");
                 running = false;
@@ -162,6 +160,7 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
 
         // 共享: 刷新 space / 清 popup / arrange layer / 推进动画 (架构 F)
+        data.state.validate_dmabuf_imports(backend.renderer());
         data.state.pre_render_tick();
 
         // 按需渲染 (脏标记或动画进行中才重绘)
@@ -175,27 +174,33 @@ pub fn run(config: crate::config::LingxiConfig) {
                     }
                 };
 
-                let elements = scene::build_scene(
-                    renderer,
-                    &shaders,
-                    &data.state,
-                    &output,
-                    Some(&cursor),
-                );
+                let elements =
+                    scene::build_scene(renderer, &shaders, &data.state, &output, Some(&cursor));
 
                 damage_tracker
-                    .render_output(renderer, &mut framebuffer, 0, &elements, [0.1, 0.1, 0.1, 1.0])
+                    .render_output(
+                        renderer,
+                        &mut framebuffer,
+                        0,
+                        &elements,
+                        [0.1, 0.1, 0.1, 1.0],
+                    )
                     .is_ok()
             };
-            if render_ok {
-                if let Err(e) = backend.submit(None) {
-                    warn!("submit 失败: {}", e);
-                }
+            let submitted = render_ok
+                && match backend.submit(None) {
+                    Ok(()) => true,
+                    Err(error) => {
+                        warn!("submit failed: {error}");
+                        false
+                    }
+                };
+            data.state.needs_render = !submitted;
+            if submitted {
+                scene::send_frames(&data.state, &output);
+            } else {
+                damage_tracker = OutputDamageTracker::from_output(&output);
             }
-            data.state.needs_render = false;
-
-            // 发送 frame callback
-            scene::send_frames(&data.state, &output);
         }
 
         // Dispatch clients (出错不 panic, 避免单客户端打垮合成器)
@@ -206,7 +211,14 @@ pub fn run(config: crate::config::LingxiConfig) {
             tracing::error!("flush_clients failed: {e}");
         }
 
-        if let Err(e) = event_loop.dispatch(Some(Duration::from_millis(1)), &mut data) {
+        if let Err(e) = event_loop.dispatch(
+            Some(Duration::from_millis(if data.state.should_render() {
+                1
+            } else {
+                16
+            })),
+            &mut data,
+        ) {
             tracing::error!("event loop dispatch failed: {e}");
         }
     }

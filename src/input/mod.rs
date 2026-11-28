@@ -2,22 +2,17 @@
 
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent,
-        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
-        PointerMotionEvent,
+        AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     desktop::{WindowSurfaceType, layer_map_for_output},
     input::{
         keyboard::{FilterResult, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, MotionEvent},
     },
-    reexports::wayland_server::{
-        protocol::wl_surface::WlSurface, Resource,
-    },
+    reexports::wayland_server::{Resource, protocol::wl_surface::WlSurface},
     utils::{Logical, Point, SERIAL_COUNTER},
-    wayland::{
-        shell::wlr_layer::Layer,
-    },
+    wayland::shell::wlr_layer::Layer,
 };
 
 use crate::compositor::LingxiState;
@@ -54,6 +49,17 @@ impl LingxiState {
         surface: Option<WlSurface>,
         serial: smithay::utils::Serial,
     ) {
+        let surface = if self.locked { None } else { surface };
+        if let Some(window) = surface
+            .as_ref()
+            .and_then(|s| self.by_surface.get(s))
+            .cloned()
+        {
+            if !self.is_visible(&window) {
+                return;
+            }
+            self.workspaces[self.active_workspace].last_focus = Some(window);
+        }
         // 拆借为借用: 顺序执行 keyboard.set_focus, set_data_device_focus, set_primary_focus
         // 用 DisplayHandle clone (cheap) 避免 self 同时被多借
         let dh = self.display_handle.clone();
@@ -64,20 +70,47 @@ impl LingxiState {
         // 2. 通知 data_device (CLIPBOARD) focus — 跨应用复制粘贴必需
         //    Resource::client() 从 WlSurface 反查它所属的 Client
         let client = surface.as_ref().and_then(|s| s.client());
-        smithay::wayland::selection::data_device::set_data_device_focus::<Self>(&dh, &self.seat, client.clone());
+        smithay::wayland::selection::data_device::set_data_device_focus::<Self>(
+            &dh,
+            &self.seat,
+            client.clone(),
+        );
         // 3. 通知 primary_selection (鼠标中键粘贴)
-        smithay::wayland::selection::primary_selection::set_primary_focus::<Self>(&dh, &self.seat, client);
+        smithay::wayland::selection::primary_selection::set_primary_focus::<Self>(
+            &dh, &self.seat, client,
+        );
     }
 
     /// 处理来自后端的输入事件
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         // 任何输入都可能改变画面 (光标移动/焦点/动作) → 标记重绘
         self.needs_render = true;
+        if self.locked {
+            match event {
+                InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
+                InputEvent::PointerButton { event } => {
+                    // The pointer has no client focus while locked, but releases
+                    // must still clear its internal pressed-button state.
+                    if let Some(pointer) = self.seat.get_pointer() {
+                        pointer.button(
+                            self,
+                            &ButtonEvent {
+                                serial: SERIAL_COUNTER.next_serial(),
+                                time: Event::time_msec(&event),
+                                button: event.button_code(),
+                                state: event.state(),
+                            },
+                        );
+                        pointer.frame(self);
+                    }
+                }
+                _ => {}
+            }
+            return;
+        }
         match event {
             InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
-            InputEvent::PointerMotion { event } => {
-                self.handle_pointer_motion_relative::<B>(event)
-            }
+            InputEvent::PointerMotion { event } => self.handle_pointer_motion_relative::<B>(event),
             InputEvent::PointerMotionAbsolute { event } => {
                 self.handle_pointer_motion_absolute::<B>(event)
             }
@@ -94,77 +127,37 @@ impl LingxiState {
         let keycode = event.key_code();
         let press_state = event.state();
 
-        // 锁屏时: 拦截所有键盘事件,不 forward 给 client
-        // 密码积累 + 回车验证 + Backspace 删除
         if self.locked {
-            if press_state != smithay::backend::input::KeyState::Pressed {
-                return;
-            }
-            // 用 input_intercept 拿 keysym (不 forward 给 client)
             if let Some(keyboard) = self.seat.get_keyboard() {
-                let (raw_sym, _) = keyboard.input_intercept::<u32, _>(
-                    self, keycode, press_state,
-                    |_state, _mods, keysym| {
-                        keysym.modified_sym().raw()
-                    },
+                // Both press and release update XKB; neither reaches an app.
+                let (sym, _) = keyboard.input_intercept::<_, _>(
+                    self,
+                    keycode,
+                    press_state,
+                    |_state, _mods, keysym| keysym.modified_sym(),
                 );
-                {
-                    let raw_sym = raw_sym;
-                    match raw_sym {
-                        0xff0d => {
-                            // Enter: 验证密码
-                            let pw = self.password_input.clone();
-                            match crate::auth::verify_password(&pw) {
-                                Ok(()) => {
-                                    tracing::info!("🔓 密码正确, 解锁");
-                                    self.locked = false;
-                                    self.password_input.clear();
-                                    self.password_error = None;
-                                    // 恢复窗口
-                                    let active = self.active_workspace;
-                                    let ws = self.workspaces[active].clone();
-                                    for w in &ws {
-                                        self.space.map_element(w.clone(), (0, 0), true);
-                                    }
-                                    if !ws.is_empty() {
-                                        self.relayout();
-                                    }
-                                    // 恢复键盘焦点 (与协议解锁路径一致, 否则解锁后焦点为 None)
-                                    let focus_target = ws
-                                        .first()
-                                        .and_then(|w| w.toplevel())
-                                        .map(|t| t.wl_surface().clone());
-                                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                                    self.set_keyboard_focus_with_selection(focus_target, serial);
-                                }
-                                Err(e) => {
-                                    tracing::warn!("🔒 密码错误: {}", e);
-                                    self.password_input.clear();
-                                    self.password_error = Some("Password incorrect".into());
-                                }
-                            }
-                        }
+                if press_state == KeyState::Pressed && self.auth_pending.is_none() {
+                    match sym.raw() {
+                        0xff0d => self.submit_password(),
                         0xff08 => {
-                            // Backspace: 删除最后一个字符
                             self.password_input.pop();
                         }
                         0xff1b => {
-                            // Escape: 清空密码
-                            self.password_input.clear();
+                            crate::auth::erase_password(&mut self.password_input);
                             self.password_error = None;
                         }
-                        sym if sym >= 0x20 && sym <= 0x7e => {
-                            // 可打印 ASCII 字符
-                            let ch = sym as u8 as char;
-                            self.password_input.push(ch);
-                            self.password_error = None;
-                            tracing::debug!("🔒 pw char: '{}' (sym=0x{:x}), total_len={}", ch, sym, self.password_input.len());
+                        _ => {
+                            if let Some(ch) = sym.key_char().filter(|ch| !ch.is_control()) {
+                                if self.password_input.len() < 4096 {
+                                    self.password_input.push(ch);
+                                }
+                                self.password_error = None;
+                            }
                         }
-                        _ => {}
                     }
                 }
             }
-            self.needs_render = true;
+            self.mark_dirty();
             return;
         }
 
@@ -183,7 +176,7 @@ impl LingxiState {
             press_state,
             serial,
             time,
-            |_state, modifiers, keysym| {
+            |state, modifiers, keysym| {
                 if press_state != KeyState::Pressed {
                     return FilterResult::Forward;
                 }
@@ -191,7 +184,12 @@ impl LingxiState {
                 let sym = keysym.modified_sym();
                 tracing::debug!(
                     "按键: keycode={:?}, sym=0x{:x}, logo={}, shift={}, ctrl={}, alt={}",
-                    keycode, sym.raw(), modifiers.logo, modifiers.shift, modifiers.ctrl, modifiers.alt
+                    keycode,
+                    sym.raw(),
+                    modifiers.logo,
+                    modifiers.shift,
+                    modifiers.ctrl,
+                    modifiers.alt
                 );
 
                 // 音量/亮度键: 拦截并调 swayosd-client 弹 OSD
@@ -208,13 +206,7 @@ impl LingxiState {
                 };
                 if let Some(arg) = osd_arg {
                     // 调 swayosd-client 弹 OSD (不 forward 给 client,避免 Firefox 也响应)
-                    std::process::Command::new("swayosd-client")
-                        .args(arg.split_whitespace())
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                        .ok();
+                    state.spawn_command(&format!("swayosd-client {arg}"));
                     tracing::info!("OSD 触发: {}", arg);
                     return FilterResult::Intercept(Action::OsdHandled);
                 }
@@ -224,10 +216,10 @@ impl LingxiState {
                     // Super+Shift+方向键: 移动浮动窗口 50px
                     let raw = sym.raw();
                     let (dx, dy) = match raw {
-                        0xff51 => (-50.0,   0.0), // Left
-                        0xff53 => ( 50.0,   0.0), // Right
-                        0xff52 => (  0.0, -50.0), // Up
-                        0xff54 => (  0.0,  50.0), // Down
+                        0xff51 => (-50.0, 0.0), // Left
+                        0xff53 => (50.0, 0.0),  // Right
+                        0xff52 => (0.0, -50.0), // Up
+                        0xff54 => (0.0, 50.0),  // Down
                         _ => (0.0, 0.0),
                     };
                     if dx != 0.0 || dy != 0.0 {
@@ -235,7 +227,8 @@ impl LingxiState {
                     }
                 }
 
-                if let Some(action) = check_configurable_keybind(modifiers, &keysym, &parsed_binds) {
+                if let Some(action) = check_configurable_keybind(modifiers, &keysym, &parsed_binds)
+                {
                     tracing::info!("匹配快捷键: {:?}", action);
                     FilterResult::Intercept(action)
                 } else {
@@ -263,6 +256,7 @@ impl LingxiState {
             }
             Action::Quit => {
                 tracing::info!("Super+Shift+Q: 退出合成器");
+                self.shutdown_requested = true;
                 self.loop_signal.stop();
             }
             Action::FocusNext => self.cycle_focus(true),
@@ -281,7 +275,8 @@ impl LingxiState {
                 self.move_floating_focused(dx, dy);
             }
             Action::ResizeRatio(delta) => {
-                self.layout.split_ratio = (self.layout.split_ratio + delta).clamp(0.1, 0.9);
+                let layout = &mut self.workspaces[self.active_workspace].layout;
+                layout.set_split_ratio(layout.split_ratio() + delta);
                 self.relayout();
             }
             Action::Workspace(n) => {
@@ -292,14 +287,7 @@ impl LingxiState {
             }
             Action::Lock => {
                 tracing::info!("🔒 Super+Esc: 进入锁屏");
-                self.locked = true;
-                self.password_input.clear();
-                self.password_error = None;
-                // 隐藏所有窗口
-                for w in self.space.elements().cloned().collect::<Vec<_>>() {
-                    self.space.unmap_elem(&w);
-                }
-                self.needs_render = true;
+                self.begin_internal_lock();
             }
             // OsdHandled: 音量/亮度键已在 filter 中处理 (调了 swayosd-client)
             // 这里不需要做任何事
@@ -307,33 +295,46 @@ impl LingxiState {
         }
     }
 
-    /// 启动命令
-    fn spawn_command(&self, cmd: &str) {
-        use std::process::{Command, Stdio};
-        let xdg = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/1000".into());
-        let wayland_display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
-        tracing::info!("启动命令: {} (WAYLAND_DISPLAY={}, XDG_RUNTIME_DIR={})", cmd, wayland_display, xdg);
-
-        // 用 sh -c 执行, 支持引号参数 / 管道 (review #17)
+    /// Spawn into this compositor's socket without mutating the parent environment.
+    pub fn spawn_command(&mut self, cmd: &str) {
         if cmd.trim().is_empty() {
             return;
         }
-
-        match Command::new("sh")
-            .arg("-c")
-            .arg(cmd)
-            .env("XDG_RUNTIME_DIR", &xdg)
-            .env("WAYLAND_DISPLAY", &wayland_display)
+        let Some(socket) = &self.wayland_socket else {
+            tracing::warn!("child launch attempted before socket setup");
+            return;
+        };
+        match std::process::Command::new("sh")
+            .args(["-c", cmd])
+            .env("WAYLAND_DISPLAY", socket)
             .env("GDK_BACKEND", "wayland")
             .env("QT_QPA_PLATFORM", "wayland")
             .env_remove("DISPLAY")
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
             .spawn()
         {
-            Ok(child) => tracing::info!("已启动 {} (pid={})", cmd, child.id()),
-            Err(e) => tracing::error!("启动命令失败: {} - {}", cmd, e),
+            Ok(child) => self.children.push(child),
+            Err(error) => tracing::warn!("child launch failed: {error}"),
+        }
+    }
+
+    pub fn clear_pointer_focus(&mut self) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            let serial = SERIAL_COUNTER.next_serial();
+            let time = self.start_time.elapsed().as_millis() as u32;
+            pointer.unset_grab(self, serial, time);
+            pointer.motion(
+                self,
+                None,
+                &MotionEvent {
+                    location: self.pointer_location,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
         }
     }
 
@@ -383,16 +384,17 @@ impl LingxiState {
         let next_idx = if forward {
             (current_idx + 1) % windows.len()
         } else {
-            if current_idx == 0 { windows.len() - 1 } else { current_idx - 1 }
+            if current_idx == 0 {
+                windows.len() - 1
+            } else {
+                current_idx - 1
+            }
         };
 
         let target = &windows[next_idx];
         let serial = SERIAL_COUNTER.next_serial();
         if let Some(toplevel) = target.toplevel() {
-            self.set_keyboard_focus_with_selection(
-                Some(toplevel.wl_surface().clone()),
-                serial,
-            );
+            self.set_keyboard_focus_with_selection(Some(toplevel.wl_surface().clone()), serial);
             // 注意: 平铺模式不 raise，否则会打乱 space.elements() 顺序导致循环索引错乱
             self.needs_render = true;
             tracing::debug!("焦点: {} -> {}", current_idx, next_idx);
@@ -416,6 +418,7 @@ impl LingxiState {
 
         // tiled 列表 (workspaces 顺序, 排除浮动) — 与布局树槽位对齐
         let tiled: Vec<_> = self.workspaces[active]
+            .windows
             .iter()
             .filter(|w| self.is_tiled_window(w))
             .cloned()
@@ -439,9 +442,17 @@ impl LingxiState {
         // 在 workspaces 里交换这两个窗口的位置 (relayout 按此顺序分配树几何, 交换生效)
         let win_a = tiled[t].clone();
         let win_b = tiled[s].clone();
-        let ia = self.workspaces[active].iter().position(|w| w == &win_a).unwrap();
-        let ib = self.workspaces[active].iter().position(|w| w == &win_b).unwrap();
-        self.workspaces[active].swap(ia, ib);
+        let ia = self.workspaces[active]
+            .windows
+            .iter()
+            .position(|w| w == &win_a)
+            .unwrap();
+        let ib = self.workspaces[active]
+            .windows
+            .iter()
+            .position(|w| w == &win_b)
+            .unwrap();
+        self.workspaces[active].windows.swap(ia, ib);
 
         self.relayout();
         tracing::info!("交换窗口: {} <-> {}", t, s);
@@ -471,6 +482,11 @@ impl LingxiState {
             None => return,
         };
 
+        self.pointer_location = pos;
+        if self.drag_window.is_some() {
+            self.update_drag();
+            return;
+        }
         pointer.motion(
             self,
             surface_under,
@@ -488,7 +504,10 @@ impl LingxiState {
     }
 
     /// 处理鼠标绝对移动 (winit 后端用绝对坐标)
-    fn handle_pointer_motion_absolute<B: InputBackend>(&mut self, event: B::PointerMotionAbsoluteEvent) {
+    fn handle_pointer_motion_absolute<B: InputBackend>(
+        &mut self,
+        event: B::PointerMotionAbsoluteEvent,
+    ) {
         let output = self.space.outputs().next().cloned();
         let output_geo = output
             .as_ref()
@@ -510,6 +529,11 @@ impl LingxiState {
             None => return,
         };
 
+        self.pointer_location = pos;
+        if self.drag_window.is_some() {
+            self.update_drag();
+            return;
+        }
         pointer.motion(
             self,
             surface_under,
@@ -536,28 +560,55 @@ impl LingxiState {
 
         if button == BTN_LEFT {
             if button_state == ButtonState::Pressed {
-                let under = self.space.element_under(self.pointer_location);
-                if let Some((window, _)) = under {
-                    let window = window.clone();
-                    // 点击聚焦 (平铺 + 浮动都改焦点)
-                    if let Some(toplevel) = window.toplevel() {
-                        self.set_keyboard_focus_with_selection(
-                            Some(toplevel.wl_surface().clone()),
-                            serial,
-                        );
+                let under = self.surface_under(self.pointer_location);
+                let focus = under.as_ref().map(|(s, _)| s.clone());
+                let accepts_keyboard = focus.as_ref().is_none_or(|surface| {
+                    for output in self.space.outputs() {
+                        let map = layer_map_for_output(output);
+                        if map.layers().any(|layer| layer.wl_surface() == surface) {
+                            use smithay::wayland::{
+                                compositor::with_states,
+                                shell::wlr_layer::{
+                                    KeyboardInteractivity, LayerSurfaceCachedState,
+                                },
+                            };
+                            return with_states(surface, |states| {
+                                states
+                                    .cached_state
+                                    .get::<LayerSurfaceCachedState>()
+                                    .current()
+                                    .keyboard_interactivity
+                                    != KeyboardInteractivity::None
+                            });
+                        }
                     }
-                    // 浮动窗口: 点击 raise 到最上层 + 开始拖拽 (review #15).
-                    // 平铺不 raise (会打乱 dwindle 顺序).
-                    if self.floating.contains(&window) {
+                    true
+                });
+                if accepts_keyboard {
+                    self.set_keyboard_focus_with_selection(focus, serial);
+                }
+                if let Some((surface, _)) = under {
+                    let window = self
+                        .visible_windows()
+                        .into_iter()
+                        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &surface));
+                    if let Some(window) = window.filter(|w| self.is_floating(w)) {
                         self.raise_window(&window);
-                        self.start_drag(&window);
+                        if self
+                            .seat
+                            .get_keyboard()
+                            .is_some_and(|k| k.modifier_state().logo)
+                        {
+                            self.start_drag(&window);
+                            return;
+                        }
                     }
-                } else {
-                    self.set_keyboard_focus_with_selection(None, serial);
                 }
             } else {
-                // 释放: 结束拖拽
-                self.end_drag();
+                if self.drag_window.is_some() {
+                    self.end_drag();
+                    return;
+                }
             }
         }
 
@@ -623,6 +674,9 @@ impl LingxiState {
 
     /// 找到坐标下的 WlSurface (checks layer surfaces first, then windows)
     fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+        if self.locked {
+            return None;
+        }
         // Check top/overlay layer surfaces first (they render above windows)
         if let Some(output) = self.space.outputs().next().cloned() {
             let layer_map = layer_map_for_output(&output);
@@ -640,19 +694,16 @@ impl LingxiState {
             }
         }
 
-        // Then check windows
-        if let Some(result) = self.space
-            .element_under(pos)
-            .and_then(|(window, window_loc)| {
-                let local = pos - window_loc.to_f64();
-                window
-                    .surface_under(local, WindowSurfaceType::ALL)
-                    .map(|(surface, surface_loc)| {
-                        (surface, (window_loc + surface_loc).to_f64())
-                    })
-            })
-        {
-            return Some(result);
+        // Windows follow the same top-to-bottom order as scene construction.
+        for window in self.visible_windows() {
+            let Some(window_loc) = self.space.element_location(&window) else {
+                continue;
+            };
+            if let Some((surface, loc)) =
+                window.surface_under(pos - window_loc.to_f64(), WindowSurfaceType::ALL)
+            {
+                return Some((surface, (window_loc + loc).to_f64()));
+            }
         }
 
         // Finally check bottom/background layer surfaces

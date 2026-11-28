@@ -1,0 +1,9 @@
+# Isolated N100 test configuration. Pass --no-autostart explicitly.
+[animations]
+enabled = false
+
+[decoration]
+blur_enabled = false
+
+[layout]
+split_ratio = 0.5
