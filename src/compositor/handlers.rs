@@ -146,13 +146,9 @@ impl XdgShellHandler for LingxiState {
             toplevel.send_configure();
         }
 
-        // 聚焦新 toplevel (selection 客户端如 wl-clipboard 靠 data_device 焦点读 selection,
-        // 故焦点在创建时即给, 不推迟到 map; 平铺才推迟)
-        let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-        self.set_keyboard_focus_with_selection(Some(surface.wl_surface().clone()), serial);
-
+        // 焦点和渲染推迟到 map_new_window (首次带 buffer commit)。
+        // wl-clipboard 等瞬态客户端从不 commit buffer，故永不抢焦点、不触发重绘。
         tracing::info!("新 toplevel 创建 (待首次 buffer commit 后进平铺)");
-        self.needs_render = true;
     }
 
     fn new_popup(&mut self, surface: XdgPopupSurface, _positioner: PositionerState) {
@@ -237,8 +233,8 @@ impl XdgShellHandler for LingxiState {
                 tracing::info!("瞬态 toplevel 销毁 (未进平铺, 不重排)");
             }
 
-            // 若销毁的窗口持有焦点 (wl-clipboard 等瞬态 toplevel 抢的), 恢复到当前工作区首个窗口
-            if was_focused {
+            // 若销毁的窗口持有焦点且曾 map, 恢复焦点到当前工作区首个窗口
+            if was_focused && was_mapped {
                 let active = self.active_workspace;
                 let focus_target = self.workspaces[active]
                     .first()

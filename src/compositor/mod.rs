@@ -469,6 +469,12 @@ impl LingxiState {
 
         tracing::info!("新窗口已 map (dwindle 平铺, {}个窗口, workspace {}, 目标尺寸: {}x{})",
             count, active + 1, geometries[new_idx].width as i32, geometries[new_idx].height as i32);
+
+        // 聚焦新 map 的窗口 (从 new_toplevel 移至此处，确保瞬态 toplevel 不抢焦点)
+        if let Some(toplevel) = window.toplevel() {
+            let serial = smithay::utils::SERIAL_COUNTER.next_serial();
+            self.set_keyboard_focus_with_selection(Some(toplevel.wl_surface().clone()), serial);
+        }
         self.needs_render = true;
     }
 
