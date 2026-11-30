@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前版本有 **57 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前版本有 **59 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 ## 架构
@@ -70,17 +70,17 @@ cargo build --locked --release
 python3 scripts/headless-smoke.py --seconds 30
 ```
 
-N100 的独立测试仓库是 `/home/jzy/code/lingxi-feibai-20261130`。
+N100 的独立测试仓库是 `/home/jzy/code/lingxi-hjkl-20261130`。
 原仓库 `/home/jzy/code/lingxi` 保持原样。
 
-新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + 方向键**；
+新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
 **Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后
 按 Enter 确认，Esc 或点击取消。**Super + F1** 查看帮助。
 
 浮动窗口使用 **Super + 鼠标左键** 拖动，**Super + 右键** 调整大小；普通点击交给应用。
 `--list-keybinds --config PATH` 在启动图形环境之前打印有效键位。
 
-内部锁屏默认关闭，Super+L 会提示未启用；仅在显式配置
+内部锁屏默认关闭，Super+Alt+L 会提示未启用；仅在显式配置
 `input.experimental_internal_lock = true` 后使用。内置锁屏的认证使用系统现有的 `login` PAM 策略，运行在后台线程。
 目前尚未验证实际密码认证、VT 切换和挂起恢复的完整安全行为，不能据此
 认定它可保护公司会话。`ext-session-lock` 仍不发布，因此 swaylock/hyprlock 尚不可用。

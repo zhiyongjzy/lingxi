@@ -87,7 +87,10 @@ impl InputMethodPolicy {
 
 impl LingxiState {
     pub(crate) fn input_method_active(&self) -> bool {
-        if self.locked || self.controls.mode != crate::input::controls::Mode::Normal {
+        if self.locked
+            || self.controls.ime_suspended_for_super
+            || self.controls.mode != crate::input::controls::Mode::Normal
+        {
             return false;
         }
         let mut active = false;
@@ -97,7 +100,10 @@ impl LingxiState {
         active
     }
     pub(crate) fn set_text_input_focus(&mut self, focused: Option<WlSurface>) {
-        let focused = if self.locked || self.controls.mode != crate::input::controls::Mode::Normal {
+        let focused = if self.locked
+            || self.controls.ime_suspended_for_super
+            || self.controls.mode != crate::input::controls::Mode::Normal
+        {
             None
         } else {
             focused
@@ -116,6 +122,10 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn refresh_input_method(&mut self) {
+        self.controls.ime_suspended_for_super = self
+            .seat
+            .get_keyboard()
+            .is_some_and(|keyboard| keyboard.modifier_state().logo);
         let focus = self
             .seat
             .get_keyboard()

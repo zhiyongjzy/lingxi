@@ -1385,7 +1385,9 @@ fn help_and_quit_cancel_active_drag_and_default_lock_does_not_claim_protection()
     assert!(h.state.controls.gesture.is_none() && h.state.drag_window.is_none());
     button(&mut h, 0x110, false);
     tap(&mut h, 1);
-    tap(&mut h, 38);
+    key(&mut h, 56, true);
+    tap(&mut h, 38); // Super+Alt+L is now the explicit lock reservation.
+    key(&mut h, 56, false);
     key(&mut h, 125, false);
     assert!(!h.state.locked);
     assert!(h.state.controls.notice.is_some());
@@ -1505,6 +1507,19 @@ fn trusted_virtual_keys_work_normally_but_are_blocked_by_modal_ui_and_lock() {
     h.request(Request::Create(true));
     h.request(Request::VirtualKeys(vec![(30, 1), (30, 0)]));
     assert!(h.events.lock().unwrap().keys.contains(&(30, true)));
+    key(&mut h, 125, true);
+    h.request(Request::VirtualKeys(vec![(36, 1), (36, 0)]));
+    assert!(
+        !h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .any(|(code, _)| *code == 36)
+    );
+    key(&mut h, 125, false);
+    h.request(Request::VirtualKeys(vec![(36, 1), (36, 0)]));
+    assert!(h.events.lock().unwrap().keys.contains(&(36, true)));
     h.state.execute_action(crate::input::Action::Quit);
     h.request(Request::VirtualKeys(vec![(48, 1), (48, 0)]));
     assert!(
@@ -1613,7 +1628,15 @@ fn feibai_native_composition_focus_forwarding_and_candidate_placement() {
             .unwrap_or(false)
     });
     type_nihao(&mut h);
-    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    spin_until(&mut h, |h| {
+        h.state.input_popup_location().is_some()
+            && h.events
+                .lock()
+                .unwrap()
+                .preedit
+                .iter()
+                .any(|text| !text.is_empty())
+    });
     let initial = h.state.input_popup_location().unwrap();
     assert!(
         h.events
@@ -1639,6 +1662,42 @@ fn feibai_native_composition_focus_forwarding_and_candidate_placement() {
     let moved = h.state.input_popup_location().unwrap();
     assert_eq!(moved.x - initial.x, 290);
     assert_eq!(moved.y - initial.y, 170);
+    // Default HJKL chords are consumed before Feibai's keyboard grab. Shift
+    // movement must not switch its language mode or turn the chord into text.
+    h.events.lock().unwrap().keys.clear();
+    let original_geo = h.state.floating_geo(&window).unwrap();
+    key(&mut h, 125, true);
+    for code in [35, 36, 37, 38] {
+        tap(&mut h, code);
+    }
+    key(&mut h, 42, true);
+    for code in [35, 36, 37, 38] {
+        tap(&mut h, code);
+    }
+    key(&mut h, 42, false);
+    key(&mut h, 125, false);
+    h.request(Request::Sync);
+    assert_eq!(h.state.floating_geo(&window).unwrap(), original_geo);
+    assert!(
+        !h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .any(|(code, _)| [35, 36, 37, 38].contains(code))
+    );
+    // Desktop commands finish the old preedit. On release the text input is
+    // re-entered; new composition must still use Chinese, not toggled English.
+    spin_until(&mut h, |h| {
+        h.state
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .with_grab(|_, g| g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>())
+            .unwrap_or(false)
+    });
+    type_nihao(&mut h);
+    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
     if let Ok(directory) = std::env::var("LINGXI_IME_SNAPSHOT_DIR") {
         capture_input_method_scene(&h, std::path::Path::new(&directory));
     }
@@ -1842,4 +1901,97 @@ fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
             "privileged bind must be rejected, not merely hidden"
         );
     }
+}
+
+#[test]
+fn hjkl_focus_and_all_four_moves_match_spatial_geometry_and_consume_releases() {
+    let mut h = Harness::new();
+    let left = h.request(Request::Create(true));
+    let top = h.request(Request::Create(true));
+    let bottom = h.request(Request::Create(true));
+    let initial = h.state.workspaces[0]
+        .layout
+        .arrange_keyed(h.state.usable_area());
+    h.events.lock().unwrap().keys.clear();
+    key(&mut h, 125, true);
+    tap(&mut h, 37);
+    assert_eq!(h.focus_id(), Some(top)); // K up
+    tap(&mut h, 35);
+    assert_eq!(h.focus_id(), Some(left)); // H left
+    tap(&mut h, 38);
+    assert_eq!(h.focus_id(), Some(top)); // L right, no locking
+    tap(&mut h, 36);
+    assert_eq!(h.focus_id(), Some(bottom)); // J down
+    assert!(!h.state.locked && h.state.controls.notice.is_none());
+    key(&mut h, 42, true);
+    for code in [37, 35, 38, 36] {
+        tap(&mut h, code);
+        assert_eq!(h.focus_id(), Some(bottom));
+    }
+    key(&mut h, 42, false);
+    assert_eq!(
+        h.state.workspaces[0]
+            .layout
+            .arrange_keyed(h.state.usable_area()),
+        initial
+    );
+    // Navigation is repeatable and stops when the key is released.
+    key(&mut h, 37, true);
+    h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);
+    h.state.pre_render_tick();
+    key(&mut h, 37, false);
+    key(&mut h, 125, false);
+    assert!(h.state.controls.repeat.is_none() && h.state.controls.consumed.is_empty());
+    h.request(Request::Sync);
+    assert!(
+        !h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .any(|(code, _)| [35, 36, 37, 38].contains(code))
+    );
+    // App/Zellij-style Ctrl+L and Alt+H remain available to the client.
+    let focus = h.focus_id();
+    key(&mut h, 29, true);
+    tap(&mut h, 38);
+    key(&mut h, 29, false);
+    key(&mut h, 56, true);
+    tap(&mut h, 35);
+    key(&mut h, 56, false);
+    h.request(Request::Sync);
+    assert_eq!(h.focus_id(), focus);
+    let log = h.events.lock().unwrap();
+    assert!(log.keys.contains(&(38, true)) && log.keys.contains(&(38, false)));
+    assert!(log.keys.contains(&(35, true)) && log.keys.contains(&(35, false)));
+}
+
+#[test]
+fn shifted_hjkl_floating_moves_repeat_and_custom_unbind_is_effective() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.state.toggle_floating();
+    h.state.pre_render_tick();
+    let window = h.window(id);
+    let before = h.state.floating_geo(&window).unwrap();
+    key(&mut h, 125, true);
+    key(&mut h, 42, true);
+    key(&mut h, 38, true);
+    h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);
+    h.state.pre_render_tick();
+    key(&mut h, 38, false);
+    key(&mut h, 42, false);
+    key(&mut h, 125, false);
+    let moved = h.state.floating_geo(&window).unwrap();
+    assert_eq!(moved.x, before.x + 100.0);
+    assert_eq!(moved.y, before.y);
+    assert!(h.state.controls.repeat.is_none());
+    let config = LingxiConfig::parse("[[binds]]\nkeys='Super+Shift+H'\naction='unbind'").unwrap();
+    h.state.keybinds = Arc::new(config.parsed_binds());
+    key(&mut h, 125, true);
+    key(&mut h, 42, true);
+    tap(&mut h, 35);
+    key(&mut h, 42, false);
+    key(&mut h, 125, false);
+    assert_eq!(h.state.floating_geo(&window).unwrap(), moved);
 }

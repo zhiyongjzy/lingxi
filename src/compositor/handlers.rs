@@ -536,7 +536,9 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
     ) {
         // A bound manager stays bound during lock and modal UI. Do not let late
         // virtual key/modifier requests reach the application behind those UIs.
-        if (state.locked || state.controls.mode != crate::input::controls::Mode::Normal)
+        if (state.locked
+            || state.controls.ime_suspended_for_super
+            || state.controls.mode != crate::input::controls::Mode::Normal)
             && matches!(
                 request,
                 zwp_virtual_keyboard_v1::Request::Key { .. }

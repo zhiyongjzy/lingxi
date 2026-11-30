@@ -6,8 +6,8 @@
 | 操作 | 按键 |
 | --- | --- |
 | 打开终端 / 应用启动器 | Super+Enter / Super+D |
-| 向左、右、上、下切焦点 | Super+方向键 |
-| 平铺窗口与该方向邻居交换；浮动窗口移动 50px | Super+Shift+方向键 |
+| 向左、下、上、右切焦点 | Super+H/J/K/L；方向键也可用 |
+| 平铺窗口与该方向邻居交换；浮动窗口移动 50px | Super+Shift+H/J/K/L 或方向键 |
 | 进入宽高调整模式 | Super+R |
 | 调整模式：宽度缩小 / 增大 | H / L，或 Left / Right |
 | 调整模式：高度缩小 / 增大 | K / J，或 Up / Down |
@@ -22,7 +22,7 @@
 | 退出会话 | Super+Shift+E，然后松开修饰键，重新按 Enter 确认 |
 | 取消退出 | Esc 或点击 |
 | 查看帮助 | Super+F1，方向键翻页，Enter/Esc/点击关闭 |
-| 锁屏预留 | Super+L；默认只提示未启用 |
+| 锁屏预留 | Super+Alt+L；默认只提示未启用 |
 
 调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
 关闭、启动应用和切换全屏/浮动只触发一次。
@@ -69,26 +69,31 @@ experimental_internal_lock = false
 
 内部锁屏尚未通过实际 PAM、VT 切换和挂起恢复验收，默认关闭。
 只有显式启用 `experimental_internal_lock` 才调用内部锁屏。
-Super+L 不作为普通方向键使用；自定义 HJKL 导航时应另外安排并验证锁屏键位。
+Super+L 现在用于向右切焦点，锁屏预留已迁到 Super+Alt+L。
 
 ## 从旧键位迁移
 
-默认 Super+H/J/K 导航改为方向键；Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
+早期 Super+H/J/K 按列表导航，现在 HJKL 与方向键都按屏幕空间方向导航。
+Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
 旧 `action="resize"` 比例参数会报错，请改成 `action="resize-mode"` 并删除 `arg`。
 旧默认 Super+Shift+Q 直接退出已移除；所有 `quit` 动作都打开确认界面。
-旧 Super+Escape 锁屏默认项改为 Super+L 预留。
+旧 Super+Escape、上一版 Super+L 的锁屏默认项改为 Super+Alt+L 预留。
+自定义配置中的绑定会覆盖默认：如果仍有 Super+L 的 lock 项，请把 keys 改成 Super+Alt+L。
 旧 `focus next/prev` 配置仍接受，但行为采用 MRU；旧 `swap next/prev` 仍可配置，
 默认移动方案使用空间方向。
 
-新版测试程序在 N100 的 `/home/jzy/code/lingxi-keybindings-20261130/target/release/lingxi`。
+新版测试程序在 N100 的 `/home/jzy/code/lingxi-hjkl-20261130/target/release/lingxi`。
 旧会话和旧目录保留。请自行结束旧会话，再从本地可用 TTY 启动新版：
 
 ```sh
-cd /home/jzy/code/lingxi-keybindings-20261130
-./target/release/lingxi --drm --config lingxi.example.toml --no-autostart
+cd /home/jzy/code/lingxi-hjkl-20261130
+./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
 ```
 
 建议先打开三个终端，检查上下/左右焦点、交换位置、宽高调整及 Alt+Tab，
 再测试普通复制粘贴和右键菜单，最后检查退出确认。
-旧版仍通过 Super+Shift+Q 退出；进入新版后使用 Super+Shift+E 确认退出。
+最早的稳定版通过 Super+Shift+Q 退出；上一输入法版与本版均使用 Super+Shift+E 确认退出。
 笔记本部署仍留待最终确认。
+
+桌面 Super 组合键期间会结束尚未提交的预编辑，并暂时解除输入法抓取；松开后
+重新激活文本输入，避免组合键的 Shift 被输入法误作中英切换。已提交文字不受影响。

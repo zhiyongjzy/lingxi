@@ -9,6 +9,32 @@ existing map-time focus edits and `.bak2` files intact. Development uses branch
 `codex/stabilize-n100-20261128` and a separate N100 checkout at
 `/home/jzy/code/lingxi-stabilize-20261128`.
 
+## HJKL defaults — 2026-11-30
+
+Branch `codex/hjkl-20261130`, isolated checkout `/home/jzy/code/lingxi-hjkl-20261130`,
+based on the complete native-IME revision. Default focus/move now supports HJKL and
+arrows together; Shift keeps its existing movement meaning. Lock reservation moves
+from Super+L to Super+Alt+L; internal locking remains disabled by default.
+
+All **59 tests pass**, including native Feibai/GPU verification. Clippy correctness
+and suspicious-use checks pass; advisory style warnings are retained.
+
+Regression tests cover all four letter directions, all four tiled swaps, floating
+movement and held-key repeat, consumed releases, custom unbind and application
+Ctrl+L/Alt+H delivery. Native Feibai testing also exercises desktop Super/Shift chords,
+then confirms Chinese composition resumes and commits `你好`. The keyboard router
+updates XKB before coordinating text input and forwarding, so the IM grab cannot
+interpret desktop Shift chords as a language toggle. Super chords end pending preedit;
+already committed text is retained. No Feibai source or user configuration changes.
+
+HJKL release binary: 9,547,304 bytes, SHA-256
+`3da7131a4b8fd4ac712398b6c2a2d841d5493f26c7f74077608e92bea27ee201`.
+CLI checks confirm both HJKL and arrow aliases, Super+Alt+L lock reservation, and
+valid default/native-Feibai configurations. Full validation logs are in
+`/tmp/lingxi-hjkl-validation-20261130`.
+Firefox and Alacritty also passed a 30-second release trial, with both clients mapped;
+artifacts are in `/tmp/lingxi-hjkl-release-smoke-20261130`.
+
 ## Native input method revision — 2026-11-30
 
 Branch `codex/feibai-20261130`, isolated checkout `/home/jzy/code/lingxi-feibai-20261130`.

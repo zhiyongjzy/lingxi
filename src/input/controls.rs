@@ -52,6 +52,7 @@ pub struct Controls {
     pub gesture: Option<Gesture>,
     pub notice: Option<(String, Instant)>,
     pub resize_status: String,
+    pub ime_suspended_for_super: bool,
 }
 
 use crate::{

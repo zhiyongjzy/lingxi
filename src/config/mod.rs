@@ -186,6 +186,10 @@ fn default_binds() -> Vec<KeyBind> {
         ("Right", "right"),
         ("Up", "up"),
         ("Down", "down"),
+        ("H", "left"),
+        ("J", "down"),
+        ("K", "up"),
+        ("L", "right"),
     ] {
         add(&format!("Super+{key}"), "focus", Some(dir));
         add(&format!("Super+Shift+{key}"), "move", Some(dir));
@@ -193,7 +197,7 @@ fn default_binds() -> Vec<KeyBind> {
     add("Super+R", "resize-mode", None);
     add("Super+F", "fullscreen", None);
     add("Super+V", "floating", None);
-    add("Super+L", "lock", None);
+    add("Super+Alt+L", "lock", None);
     add("Super+F1", "help", None);
     add("Alt+Tab", "mru", Some("next"));
     add("Alt+Shift+Tab", "mru", Some("prev"));

@@ -101,3 +101,8 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 文本焦点切换对旧实例发送 leave 并清理 active 状态。共享帧循环和输入路由会释放
 没有活跃文本输入时的输入法 grab；通过具体 grab 类型识别，不影响应用 grab。
 候选框从 parent-local 光标坐标转换到当前屏幕坐标，避开底边，并发送 frame callback。
+
+默认 HJKL 与方向键映射到相同的 Focus/Move 方向动作；Shift 表示移动，锁屏预留为
+Super+Alt+L。键盘路由先用 input_intercept 更新 XKB 与检查绑定，再协调文本输入焦点，
+最后 input_forward 转发未消费事件。Super 组合键期间暂时清空文本焦点、解除 IM grab，
+保证 Shift 不进入输入法的单键切换逻辑；松开后通过 text-input enter 重新激活。

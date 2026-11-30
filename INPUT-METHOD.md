@@ -26,13 +26,13 @@ trusted_executables = ["/home/jzy/code/feibai/target/release/feibai"]
 
 ## N100 试用
 
-独立新版目录：`/home/jzy/code/lingxi-feibai-20261130`。
+独立新版目录：`/home/jzy/code/lingxi-hjkl-20261130`。
 `lingxi.feibai-n100.toml` 已包含当前飞白二进制路径，其余配置沿用示例配置。
 
 自行结束旧会话后，从可用本地 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi-feibai-20261130
+cd /home/jzy/code/lingxi-hjkl-20261130
 ./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
 ```
 
@@ -63,7 +63,9 @@ XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-N XDG_CURRENT_DESKTOP=Lin
 
 切换窗口先发送旧文本输入的 leave，清理旧 active 实例，再进入新窗口。
 没有启用文本输入时只释放输入法的键盘 grab，保留应用菜单等其他类型的 grab。
-帮助、调整模式、退出确认和锁屏期间暂停文本输入；晚到的虚拟按键和修饰键请求
+桌面 Super 组合键会结束尚未提交的预编辑，并在松开后重新激活输入法；
+组合键不会被当作单独 Shift 的中英切换。帮助、调整模式、退出确认和锁屏期间
+也暂停文本输入；晚到的虚拟按键和修饰键请求
 不会传给这些界面背后的应用。飞白断开后，普通键盘输入继续工作。
 
 候选框坐标从文本光标的局部矩形转换到父 surface 当前的屏幕坐标，因此浮动移动

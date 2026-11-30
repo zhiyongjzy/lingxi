@@ -303,13 +303,11 @@ impl LingxiState {
             false
         };
         let parsed_binds = self.keybinds.clone();
-        let action = keyboard.input(
-            self,
-            keycode,
-            press_state,
-            serial,
-            time,
-            |state, mods, keysym| {
+        // Update XKB first, then suspend IM before forwarding the Super chord.
+        // The input method must not interpret its Shift as a language toggle.
+        let (result, mods_changed) =
+            keyboard.input_intercept(self, keycode, press_state, |state, mods, keysym| {
+                state.controls.ime_suspended_for_super = mods.logo;
                 if press_state == KeyState::Released {
                     if state
                         .controls
@@ -355,10 +353,13 @@ impl LingxiState {
                 } else {
                     FilterResult::Forward
                 }
-            },
-        );
-        if let Some(action) = action {
-            self.execute_action(action);
+            });
+        self.refresh_input_method();
+        match result {
+            FilterResult::Intercept(action) => self.execute_action(action),
+            FilterResult::Forward => {
+                keyboard.input_forward(self, keycode, press_state, serial, time, mods_changed)
+            }
         }
         if self.controls.switcher.is_some() && !keyboard.modifier_state().alt {
             self.finish_switcher();
