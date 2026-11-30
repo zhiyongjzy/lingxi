@@ -31,6 +31,8 @@ use crate::renderer::shaders::LingxiShaders;
 
 /// Stable identities let the damage tracker recognize unchanged decorations.
 pub struct SceneCache {
+    hud: std::cell::RefCell<Option<crate::renderer::hud::HudCache>>,
+    font: Option<crate::renderer::hud::Font>,
     lock_ids: [Id; 32],
     focus_ids: [Id; 12],
     shadows: std::cell::RefCell<std::collections::HashMap<smithay::desktop::Window, ShadowCache>>,
@@ -55,6 +57,8 @@ struct ShadowCache {
 impl SceneCache {
     pub fn new() -> Self {
         Self {
+            hud: std::cell::RefCell::new(None),
+            font: crate::renderer::hud::Font::load(),
             lock_ids: std::array::from_fn(|_| Id::new()),
             focus_ids: std::array::from_fn(|_| Id::new()),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -320,6 +324,42 @@ pub fn build_scene(
         ) {
             Ok(cursor_elem) => elements.push(LingxiRenderElement::Memory(cursor_elem)),
             Err(e) => tracing::warn!("Cursor render element 创建失败: {:?}", e),
+        }
+    }
+
+    // Overlay is above applications/layers and below the cursor. Stable cached
+    // memory buffers mean unchanged help/mode text does not damage every frame.
+    if let Some(lines) = state.hud_lines() {
+        let geo = state.space.output_geometry(output).unwrap_or_default();
+        let w = (geo.size.w - 24).clamp(64, 1000);
+        let h = ((lines.len() as i32 * 26) + 26).min(geo.size.h.max(1));
+        let mut cache = state.scene_cache.hud.borrow_mut();
+        if cache
+            .as_ref()
+            .is_none_or(|c| c.lines != lines || c.size != (w, h))
+        {
+            *cache = Some(crate::renderer::hud::render(
+                lines,
+                (w, h),
+                state.scene_cache.font.as_ref(),
+            ));
+        }
+        if let Some(cached) = cache.as_ref() {
+            let pos = (
+                (geo.loc.x + (geo.size.w - w) / 2) as f64,
+                (geo.loc.y + (geo.size.h - h) / 2) as f64,
+            );
+            if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                pos,
+                &cached.buffer,
+                None,
+                None,
+                None,
+                Kind::Unspecified,
+            ) {
+                elements.push(LingxiRenderElement::Memory(element));
+            }
         }
     }
 

@@ -39,3 +39,8 @@ followed by the remaining desktop features above. No laptop deployment is perfor
 No deployment, login-session registration, package installation or desktop changes
 on the company laptop. Only consider that after N100 testing and the user's explicit,
 careful final confirmation. Ubuntu 24.04 needs a compatible build, not an Arch binary.
+
+The 2026-11-30 shortcut revision is documented in KEYBINDINGS.md and N100-TESTING.md.
+It adds per-node split ratios, spatial navigation/movement, MRU switching, configurable
+mouse actions, repeat/release tracking, visible resize/help/quit UI and confirmed quitting.
+Internal locking is disabled by default pending physical acceptance.

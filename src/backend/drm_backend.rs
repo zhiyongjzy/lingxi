@@ -93,6 +93,7 @@ pub fn run(config: crate::config::LingxiConfig) {
             SessionEvent::PauseSession => {
                 info!("会话暂停 (VT 切换)");
                 data.session_active = false;
+                data.state.suspend_shortcuts();
                 data.state.end_drag();
                 data.state.clear_pointer_focus();
                 data.libinput.suspend();

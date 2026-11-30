@@ -27,6 +27,7 @@ pub struct TestKey {
     pub state: KeyState,
 }
 pub struct TestButton {
+    pub button: u32,
     pub state: ButtonState,
 }
 impl Event<TestBackend> for TestKey {
@@ -58,7 +59,7 @@ impl KeyboardKeyEvent<TestBackend> for TestKey {
 }
 impl PointerButtonEvent<TestBackend> for TestButton {
     fn button_code(&self) -> u32 {
-        0x110
+        self.button
     }
     fn state(&self) -> ButtonState {
         self.state
@@ -69,7 +70,7 @@ impl InputBackend for TestBackend {
     type KeyboardKeyEvent = TestKey;
     type PointerButtonEvent = TestButton;
     type PointerAxisEvent = UnusedEvent;
-    type PointerMotionEvent = UnusedEvent;
+    type PointerMotionEvent = TestMotion;
     type PointerMotionAbsoluteEvent = UnusedEvent;
     type GestureSwipeBeginEvent = UnusedEvent;
     type GestureSwipeUpdateEvent = UnusedEvent;
@@ -90,4 +91,38 @@ impl InputBackend for TestBackend {
     type TabletToolButtonEvent = UnusedEvent;
     type SwitchToggleEvent = UnusedEvent;
     type SpecialEvent = UnusedEvent;
+}
+
+/// Relative motion exercises the exact DRM input path without a physical seat.
+pub struct TestMotion {
+    pub dx: f64,
+    pub dy: f64,
+}
+impl Event<TestBackend> for TestMotion {
+    fn time(&self) -> u64 {
+        1000
+    }
+    fn device(&self) -> TestDevice {
+        TestDevice
+    }
+}
+impl PointerMotionEvent<TestBackend> for TestMotion {
+    fn delta_x(&self) -> f64 {
+        self.dx
+    }
+    fn delta_y(&self) -> f64 {
+        self.dy
+    }
+    fn delta_x_unaccel(&self) -> f64 {
+        self.dx
+    }
+    fn delta_y_unaccel(&self) -> f64 {
+        self.dy
+    }
+    fn delta(&self) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+        (self.dx, self.dy).into()
+    }
+    fn delta_unaccel(&self) -> smithay::utils::Point<f64, smithay::utils::Logical> {
+        self.delta()
+    }
 }

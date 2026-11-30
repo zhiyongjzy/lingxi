@@ -14,6 +14,10 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub decoration: DecorationConfig,
     #[serde(default)]
+    pub input: InputConfig,
+    #[serde(default)]
+    pub clear_default_binds: bool,
+    #[serde(default)]
     pub binds: Vec<KeyBind>,
     #[serde(skip)]
     pub no_autostart: bool,
@@ -25,6 +29,29 @@ pub struct KeyBind {
     pub keys: String,        // e.g. "Super+Shift+1"
     pub action: String, // "exec", "close", "quit", "workspace", "movetoworkspace", "focus", "swap"
     pub arg: Option<String>, // command to exec, workspace number, etc.
+}
+
+/// Input settings are independent of application key repeat.
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputConfig {
+    pub resize_step: u32,
+    pub move_step: u32,
+    pub repeat_delay_ms: u64,
+    pub repeat_rate: u32,
+    /// Internal PAM lock has not passed physical recovery acceptance.
+    pub experimental_internal_lock: bool,
+}
+impl Default for InputConfig {
+    fn default() -> Self {
+        Self {
+            resize_step: 10,
+            move_step: 50,
+            repeat_delay_ms: 350,
+            repeat_rate: 25,
+            experimental_internal_lock: false,
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -121,6 +148,8 @@ impl Default for LingxiConfig {
             animations: AnimationConfig::default(),
             layout: LayoutConfig::default(),
             decoration: DecorationConfig::default(),
+            input: InputConfig::default(),
+            clear_default_binds: false,
             binds: default_binds(),
             no_autostart: false,
         }
@@ -129,148 +158,55 @@ impl Default for LingxiConfig {
 
 /// Default keybinds when no config file exists
 fn default_binds() -> Vec<KeyBind> {
-    vec![
-        KeyBind {
-            keys: "Super+Return".into(),
-            action: "exec".into(),
-            arg: Some("alacritty".into()),
-        },
-        KeyBind {
-            keys: "Super+Q".into(),
-            action: "close".into(),
-            arg: None,
-        },
-        KeyBind {
-            keys: "Super+Shift+Q".into(),
-            action: "quit".into(),
-            arg: None,
-        },
-        KeyBind {
-            keys: "Super+D".into(),
-            action: "exec".into(),
-            arg: Some("fuzzel".into()),
-        },
-        KeyBind {
-            keys: "Super+J".into(),
-            action: "focus".into(),
-            arg: Some("next".into()),
-        },
-        KeyBind {
-            keys: "Super+K".into(),
-            action: "focus".into(),
-            arg: Some("prev".into()),
-        },
-        KeyBind {
-            keys: "Super+H".into(),
-            action: "focus".into(),
-            arg: Some("prev".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+J".into(),
-            action: "swap".into(),
-            arg: Some("next".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+K".into(),
-            action: "swap".into(),
-            arg: Some("prev".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+H".into(),
-            action: "swap".into(),
-            arg: Some("prev".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+L".into(),
-            action: "swap".into(),
-            arg: Some("next".into()),
-        },
-        KeyBind {
-            keys: "Super+F".into(),
-            action: "fullscreen".into(),
-            arg: None,
-        },
-        KeyBind {
-            keys: "Super+V".into(),
-            action: "floating".into(),
-            arg: None,
-        },
-        KeyBind {
-            keys: "Super+Ctrl+L".into(),
-            action: "resize".into(),
-            arg: Some("0.05".into()),
-        },
-        KeyBind {
-            keys: "Super+Ctrl+H".into(),
-            action: "resize".into(),
-            arg: Some("-0.05".into()),
-        },
-        KeyBind {
-            keys: "Super+1".into(),
-            action: "workspace".into(),
-            arg: Some("1".into()),
-        },
-        KeyBind {
-            keys: "Super+2".into(),
-            action: "workspace".into(),
-            arg: Some("2".into()),
-        },
-        KeyBind {
-            keys: "Super+3".into(),
-            action: "workspace".into(),
-            arg: Some("3".into()),
-        },
-        KeyBind {
-            keys: "Super+4".into(),
-            action: "workspace".into(),
-            arg: Some("4".into()),
-        },
-        KeyBind {
-            keys: "Super+5".into(),
-            action: "workspace".into(),
-            arg: Some("5".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+1".into(),
-            action: "movetoworkspace".into(),
-            arg: Some("1".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+2".into(),
-            action: "movetoworkspace".into(),
-            arg: Some("2".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+3".into(),
-            action: "movetoworkspace".into(),
-            arg: Some("3".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+4".into(),
-            action: "movetoworkspace".into(),
-            arg: Some("4".into()),
-        },
-        KeyBind {
-            keys: "Super+Shift+5".into(),
-            action: "movetoworkspace".into(),
-            arg: Some("5".into()),
-        },
-        KeyBind {
-            keys: "Alt+Tab".into(),
-            action: "focus".into(),
-            arg: Some("next".into()),
-        },
-        KeyBind {
-            keys: "Alt+Shift+Tab".into(),
-            action: "focus".into(),
-            arg: Some("prev".into()),
-        },
-        KeyBind {
-            keys: "Super+Escape".into(),
-            action: "lock".into(),
-            arg: None,
-        },
-    ]
+    let mut binds = Vec::new();
+    let mut add = |keys: &str, action: &str, arg: Option<&str>| {
+        binds.push(KeyBind {
+            keys: keys.into(),
+            action: action.into(),
+            arg: arg.map(str::to_owned),
+        })
+    };
+    add("Super+Return", "exec", Some("alacritty"));
+    add("Super+D", "exec", Some("fuzzel"));
+    add("Super+Q", "close", None);
+    add("Alt+F4", "close", None);
+    add("Super+Shift+E", "quit", None);
+    for (key, dir) in [
+        ("Left", "left"),
+        ("Right", "right"),
+        ("Up", "up"),
+        ("Down", "down"),
+    ] {
+        add(&format!("Super+{key}"), "focus", Some(dir));
+        add(&format!("Super+Shift+{key}"), "move", Some(dir));
+    }
+    add("Super+R", "resize-mode", None);
+    add("Super+F", "fullscreen", None);
+    add("Super+V", "floating", None);
+    add("Super+L", "lock", None);
+    add("Super+F1", "help", None);
+    add("Alt+Tab", "mru", Some("next"));
+    add("Alt+Shift+Tab", "mru", Some("prev"));
+    for n in 1..=5 {
+        add(&format!("Super+{n}"), "workspace", Some(&n.to_string()));
+        add(
+            &format!("Super+Shift+{n}"),
+            "movetoworkspace",
+            Some(&n.to_string()),
+        );
+    }
+    add("Super+MouseLeft", "pointer-move", None);
+    add("Super+MouseRight", "pointer-resize", None);
+    for (key, arg) in [
+        ("XF86AudioLowerVolume", "output-volume lower"),
+        ("XF86AudioRaiseVolume", "output-volume raise"),
+        ("XF86AudioMute", "output-volume mute-toggle"),
+        ("XF86MonBrightnessDown", "brightness lower"),
+        ("XF86MonBrightnessUp", "brightness raise"),
+    ] {
+        add(key, "exec", Some(&format!("swayosd-client {arg}")));
+    }
+    binds
 }
 
 /// Parse a keybind string like "Super+Shift+1" into (logo, shift, ctrl, alt, keysym)
@@ -320,6 +256,13 @@ impl ParsedKeyBind {
 /// Convert a key name to xkb keysym
 fn key_name_to_keysym(name: &str) -> Option<u32> {
     match name.to_lowercase().as_str() {
+        "mouseleft" => Some(0x20000110),
+        "mouseright" => Some(0x20000111),
+        "xf86audiolowervolume" => Some(0x1008ff11),
+        "xf86audioraisevolume" => Some(0x1008ff13),
+        "xf86audiomute" => Some(0x1008ff12),
+        "xf86monbrightnessdown" => Some(0x1008ff03),
+        "xf86monbrightnessup" => Some(0x1008ff02),
         "return" | "enter" => Some(0xff0d),
         "escape" | "esc" => Some(0xff1b),
         "tab" => Some(0xff09),
@@ -329,6 +272,8 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
         "up" => Some(0xff52),
         "right" => Some(0xff53),
         "down" => Some(0xff54),
+        "pageup" => Some(0xff55),
+        "pagedown" => Some(0xff56),
         "delete" => Some(0xffff),
         "home" => Some(0xff50),
         "end" => Some(0xff57),
@@ -387,14 +332,42 @@ impl LingxiConfig {
         {
             return Err("layout.split_ratio must be between 0.1 and 0.9".into());
         }
-        if config.binds.is_empty() {
-            config.binds = default_binds();
+        let custom = std::mem::take(&mut config.binds);
+        let mut effective = if config.clear_default_binds {
+            Vec::new()
+        } else {
+            default_binds()
+        };
+        let mut seen = Vec::new();
+        for bind in custom {
+            let parsed = ParsedKeyBind::parse(&bind.keys)
+                .ok_or_else(|| format!("Invalid key binding: {}", bind.keys))?;
+            if seen.contains(&parsed) {
+                return Err(format!("Duplicate custom binding: {}", bind.keys));
+            }
+            seen.push(parsed.clone());
+            effective.retain(|b| ParsedKeyBind::parse(&b.keys).as_ref() != Some(&parsed));
+            if bind.action == "unbind" {
+                if bind.arg.is_some() {
+                    return Err("unbind takes no argument".into());
+                }
+            } else {
+                effective.push(bind);
+            }
         }
+        config.binds = effective;
         config.validate()?;
         Ok(config)
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if !(1..=500).contains(&self.input.resize_step)
+            || !(1..=1000).contains(&self.input.move_step)
+            || !(100..=2000).contains(&self.input.repeat_delay_ms)
+            || !(1..=60).contains(&self.input.repeat_rate)
+        {
+            return Err("Invalid input step or repeat settings".into());
+        }
         let general = &self.general;
         if general.gaps_inner > 4096
             || general.gaps_outer > 4096
@@ -429,21 +402,9 @@ impl LingxiConfig {
             if seen.contains(&parsed) {
                 return Err(format!("Duplicate key binding: {}", bind.keys));
             }
-            seen.push(parsed);
-            let arg = bind.arg.as_deref();
-            let valid = match bind.action.as_str() {
-                "exec" => arg.is_some_and(|s| !s.trim().is_empty()),
-                "close" | "quit" | "lock" | "fullscreen" | "floating" => arg.is_none(),
-                "focus" | "swap" => arg.is_none_or(|s| ["next", "prev"].contains(&s)),
-                "resize" => arg.is_some_and(|s| {
-                    s.parse::<f64>()
-                        .is_ok_and(|v| v.is_finite() && v.abs() <= 1.0)
-                }),
-                "workspace" | "movetoworkspace" => {
-                    arg.is_some_and(|s| s.parse::<usize>().is_ok_and(|v| (1..=5).contains(&v)))
-                }
-                _ => false,
-            };
+            seen.push(parsed.clone());
+            let valid = crate::input::Action::parse(&bind.action, bind.arg.as_deref())
+                .is_some_and(|action| action.is_pointer() == (parsed.keysym >= 0x20000000));
             if !valid {
                 return Err(format!(
                     "Invalid action or argument for {}: {}",
@@ -455,12 +416,17 @@ impl LingxiConfig {
     }
 
     /// Get parsed keybinds
-    pub fn parsed_binds(&self) -> Vec<(ParsedKeyBind, String, Option<String>)> {
+    pub fn parsed_binds(&self) -> Vec<(ParsedKeyBind, crate::input::Action)> {
         self.binds
             .iter()
             .filter_map(|bind| {
-                ParsedKeyBind::parse(&bind.keys)
-                    .map(|parsed| (parsed, bind.action.clone(), bind.arg.clone()))
+                ParsedKeyBind::parse(&bind.keys).map(|parsed| {
+                    (
+                        parsed,
+                        crate::input::Action::parse(&bind.action, bind.arg.as_deref())
+                            .expect("validated binding"),
+                    )
+                })
             })
             .collect()
     }
@@ -474,6 +440,31 @@ fn dirs_config_path() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn custom_bindings_merge_override_unbind_and_can_clear_defaults() {
+        let c = LingxiConfig::parse("[[binds]]\nkeys='Super+Return'\naction='exec'\narg='foot'\n[[binds]]\nkeys='Super+Q'\naction='unbind'").unwrap();
+        assert!(
+            c.binds
+                .iter()
+                .any(|b| b.keys == "Super+Return" && b.arg.as_deref() == Some("foot"))
+        );
+        assert!(!c.binds.iter().any(|b| b.keys == "Super+Q"));
+        assert!(c.binds.iter().any(|b| b.keys == "Super+Left"));
+        assert!(
+            LingxiConfig::parse("clear_default_binds=true")
+                .unwrap()
+                .binds
+                .is_empty()
+        );
+        assert!(
+            LingxiConfig::parse("[[binds]]\nkeys='Super+Left'\naction='pointer-move'").is_err()
+        );
+        assert!(
+            LingxiConfig::parse("[[binds]]\nkeys='Super+MouseLeft'\naction='exec'\narg='foot'")
+                .is_err()
+        );
+        assert!(LingxiConfig::parse("[[binds]]\nkeys='Super+Q'\naction='close'\n[[binds]]\nkeys='Logo+q'\naction='close'").is_err());
+    }
     #[test]
     fn invalid_layout_ratio_is_rejected() {
         for value in ["nan", "inf", "0.0", "1.0"] {

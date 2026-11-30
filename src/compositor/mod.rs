@@ -98,6 +98,7 @@ pub struct LingxiState {
     pub loop_signal: LoopSignal,
 
     // === 输入状态 ===
+    pub controls: crate::input::controls::Controls,
     pub pointer_location: Point<f64, Logical>,
 
     /// 鼠标拖拽中的浮动窗口 (None = 未拖拽). review #15.
@@ -121,7 +122,7 @@ pub struct LingxiState {
     >,
     // === 灵犀特有 ===
     pub config: LingxiConfig,
-    pub keybinds: std::sync::Arc<Vec<(crate::config::ParsedKeyBind, String, Option<String>)>>,
+    pub keybinds: std::sync::Arc<Vec<(crate::config::ParsedKeyBind, crate::input::Action)>>,
     pub start_time: std::time::Instant,
 
     /// 脏标记: 为 true 时下一轮需要重绘 (commit/输入/布局变化时置位)
@@ -231,6 +232,7 @@ impl LingxiState {
             clock: Clock::new(),
             display_handle: dh,
             loop_signal,
+            controls: crate::input::controls::Controls::default(),
             pointer_location: Point::from((0.0, 0.0)),
             drag_window: None,
             drag_offset: (0.0, 0.0),
@@ -253,7 +255,7 @@ impl LingxiState {
 
     /// Respect the layer-shell exclusive-zone protocol, including left/right
     /// reservations. Ordinary anchored overlays do not shrink tiled windows.
-    fn usable_area(&self) -> WindowGeometry {
+    pub(crate) fn usable_area(&self) -> WindowGeometry {
         let gap = self.config.general.gaps_outer as i32;
         let area = self
             .space
@@ -647,6 +649,7 @@ impl LingxiState {
                 width,
                 height,
             };
+            let cur = self.constrain_floating(&focused, cur);
             self.workspaces[self.active_workspace]
                 .floating
                 .add(focused.clone(), cur);
@@ -685,10 +688,16 @@ impl LingxiState {
     /// Hyprland 参考: 拖动中只做位置更新，不触发布局重算。
     /// Pointer dragging is initiated explicitly with Super + left button.
     /// 立即更新浮动窗口几何, 不走动画。reconfigure=true 时重发尺寸 configure。
-    fn set_floating_geo(&mut self, window: &Window, geo: WindowGeometry, reconfigure: bool) {
+    pub(crate) fn set_floating_geo(
+        &mut self,
+        window: &Window,
+        geo: WindowGeometry,
+        reconfigure: bool,
+    ) {
         let Some(owner) = self.workspace_of(window) else {
             return;
         };
+        let geo = self.constrain_floating(window, geo);
         self.workspaces[owner].floating.set_geo(window, geo);
         // 直接落位 (移动/缩放需即时跟手)
         self.animations.remove_window(window);
@@ -772,6 +781,7 @@ impl LingxiState {
     /// winit 与 drm 两个后端主循环共用, 避免重复 (架构 F).
     /// 注: dispatch_clients/flush 与 event_loop.dispatch 的顺序两后端刻意不同, 不在此统一.
     pub fn pre_render_tick(&mut self) {
+        self.input_tick();
         self.poll_authentication();
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(None) => true,
@@ -885,6 +895,9 @@ impl LingxiState {
             target + 1
         );
 
+        self.cancel_pointer_gesture();
+        self.finish_switcher();
+        self.end_input_mode();
         self.end_drag();
         for window in self.space.elements().cloned().collect::<Vec<_>>() {
             self.animations.remove_window(&window);
@@ -960,8 +973,8 @@ impl LingxiState {
         let Some(mut geo) = self.floating_geo(&window) else {
             return;
         };
-        geo.width = (geo.width + dw).max(200.0);
-        geo.height = (geo.height + dh).max(150.0);
+        geo.width += dw;
+        geo.height += dh;
         self.set_floating_geo(&window, geo, true);
         self.mark_dirty();
     }
@@ -976,6 +989,9 @@ impl LingxiState {
             None => return,
         };
 
+        self.cancel_pointer_gesture();
+        self.finish_switcher();
+        self.end_input_mode();
         // Remove from current workspace
         let current = self.active_workspace;
         let Some(id) = self.window_id(&focused) else {

@@ -36,6 +36,10 @@ serde = { version = "1", features = ["derive"] }
 # 光标
 xcursor = "0.3"
 
+# Overlay text rasterization
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+ttf-parser = "0.21"
+
 # PAM 认证 (锁屏密码验证) — 用 pam-sys 直接 FFI, 不要 bindgen/clang
 pam-sys = "0.5"
 libc = "0.2"

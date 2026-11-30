@@ -18,27 +18,96 @@ use smithay::{
 use crate::compositor::LingxiState;
 use crate::config::ParsedKeyBind;
 
-/// 合成器动作 (keybind 触发)
+pub mod controls;
+use crate::layout::Direction;
+use controls::{Mode, Repeat};
+
 #[derive(Debug, Clone)]
-enum Action {
+pub enum Action {
     Exec(String),
     CloseWindow,
     Quit,
+    Focus(Direction),
+    Move(Direction),
     FocusNext,
     FocusPrev,
     SwapNext,
     SwapPrev,
     ToggleFullscreen,
     ToggleFloating,
-    /// i3 风格: 移动浮动窗口 (dx, dy 像素)
-    MoveFloating(f64, f64),
-    ResizeRatio(f64),
+    ResizeMode,
+    ResizeBy(f64, f64),
     Workspace(usize),
     MoveToWorkspace(usize),
-    /// 锁屏: lingxi 自绘 UI (壁纸 + 密码框 + PAM 认证)
     Lock,
-    /// 标记已处理 (用于音量/亮度键等 — 在 filter 阶段弹 OSD,不需要 execute)
-    OsdHandled,
+    Help,
+    PointerMove,
+    PointerResize,
+    EndMode,
+    ConfirmQuit,
+    HelpPage(i32),
+    Noop,
+}
+impl Action {
+    pub fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
+        let no_arg = |a| if arg.is_none() { Some(a) } else { None };
+        match name {
+            "exec" => arg
+                .filter(|s| !s.trim().is_empty())
+                .map(|s| Self::Exec(s.into())),
+            "close" => no_arg(Self::CloseWindow),
+            "quit" => no_arg(Self::Quit),
+            "lock" => no_arg(Self::Lock),
+            "fullscreen" => no_arg(Self::ToggleFullscreen),
+            "floating" => no_arg(Self::ToggleFloating),
+            "resize-mode" => no_arg(Self::ResizeMode),
+            "help" => no_arg(Self::Help),
+            "pointer-move" => no_arg(Self::PointerMove),
+            "pointer-resize" => no_arg(Self::PointerResize),
+            "focus" => match arg? {
+                "next" => Some(Self::FocusNext),
+                "prev" => Some(Self::FocusPrev),
+                dir => Direction::parse(dir).map(Self::Focus),
+            },
+            "mru" => match arg? {
+                "next" => Some(Self::FocusNext),
+                "prev" => Some(Self::FocusPrev),
+                _ => None,
+            },
+            "move" | "swap" => match arg? {
+                "next" => Some(Self::SwapNext),
+                "prev" => Some(Self::SwapPrev),
+                dir => Direction::parse(dir).map(Self::Move),
+            },
+            "workspace" | "movetoworkspace" => {
+                let n = arg?.parse::<usize>().ok()?;
+                if !(1..=5).contains(&n) {
+                    return None;
+                }
+                Some(if name == "workspace" {
+                    Self::Workspace(n - 1)
+                } else {
+                    Self::MoveToWorkspace(n - 1)
+                })
+            }
+            _ => None,
+        }
+    }
+    pub fn is_pointer(&self) -> bool {
+        matches!(self, Self::PointerMove | Self::PointerResize)
+    }
+    pub fn repeats(&self) -> bool {
+        matches!(
+            self,
+            Self::Focus(_)
+                | Self::FocusNext
+                | Self::FocusPrev
+                | Self::Move(_)
+                | Self::SwapNext
+                | Self::SwapPrev
+                | Self::ResizeBy(..)
+        )
+    }
 }
 
 impl LingxiState {
@@ -55,6 +124,34 @@ impl LingxiState {
                 return;
             }
             self.workspaces[self.active_workspace].last_focus = Some(window);
+        }
+        let id = surface
+            .as_ref()
+            .and_then(|s| self.by_surface.get(s))
+            .map(|r| r.id);
+        if self
+            .controls
+            .gesture
+            .as_ref()
+            .is_some_and(|g| Some(g.window) != id)
+        {
+            self.cancel_pointer_gesture();
+        }
+        if matches!(self.controls.mode,Mode::Resize(target) if Some(target) != id) {
+            self.end_input_mode();
+        }
+        if self
+            .controls
+            .switcher
+            .as_ref()
+            .is_some_and(|s| s.windows.get(s.index).copied() != id)
+        {
+            self.finish_switcher();
+        }
+        if self.controls.switcher.is_none() {
+            if let Some(id) = id {
+                self.touch_mru(id);
+            }
         }
         // 拆借为借用: 顺序执行 keyboard.set_focus, set_data_device_focus, set_primary_focus
         // 用 DisplayHandle clone (cheap) 避免 self 同时被多借
@@ -150,6 +247,13 @@ impl LingxiState {
         let press_state = event.state();
 
         if self.locked {
+            self.controls.repeat = None;
+            if press_state == KeyState::Pressed {
+                self.controls.pressed.insert(keycode);
+            } else {
+                self.controls.pressed.remove(&keycode);
+                self.controls.consumed.remove(&keycode);
+            }
             if let Some(keyboard) = self.seat.get_keyboard() {
                 // Both press and release update XKB; neither reaches an app.
                 let (sym, _) = keyboard.input_intercept::<_, _>(
@@ -188,133 +292,225 @@ impl LingxiState {
             None => return,
         };
 
-        // Pre-parse keybinds from config
+        let fresh = if press_state == KeyState::Pressed {
+            self.controls.pressed.insert(keycode)
+        } else {
+            self.controls.pressed.remove(&keycode);
+            false
+        };
         let parsed_binds = self.keybinds.clone();
-
-        // 用 filter 闭包检测快捷键
         let action = keyboard.input(
             self,
             keycode,
             press_state,
             serial,
             time,
-            |state, modifiers, keysym| {
-                if press_state != KeyState::Pressed {
-                    return FilterResult::Forward;
-                }
-
-                let sym = keysym.modified_sym();
-                tracing::debug!(
-                    "按键: keycode={:?}, sym=0x{:x}, logo={}, shift={}, ctrl={}, alt={}",
-                    keycode,
-                    sym.raw(),
-                    modifiers.logo,
-                    modifiers.shift,
-                    modifiers.ctrl,
-                    modifiers.alt
-                );
-
-                // 音量/亮度键: 拦截并调 swayosd-client 弹 OSD
-                // XF86AudioLowerVolume = 0x1008ff11, AudioMute = 0x1008ff12, AudioRaise = 0x1008ff13
-                // XF86MonBrightnessDown = 0x1008ff03, MonBrightnessUp = 0x1008ff02
-                let raw = sym.raw();
-                let osd_arg = match raw {
-                    0x1008ff11 => Some("output-volume lower"),
-                    0x1008ff13 => Some("output-volume raise"),
-                    0x1008ff12 => Some("output-volume mute-toggle"),
-                    0x1008ff03 => Some("brightness lower"),
-                    0x1008ff02 => Some("brightness raise"),
-                    _ => None,
-                };
-                if let Some(arg) = osd_arg {
-                    // 调 swayosd-client 弹 OSD (不 forward 给 client,避免 Firefox 也响应)
-                    state.spawn_command(&format!("swayosd-client {arg}"));
-                    tracing::info!("OSD 触发: {}", arg);
-                    return FilterResult::Intercept(Action::OsdHandled);
-                }
-
-                // i3 风格内置快捷键 (不依赖 keybind 配置)
-                if modifiers.logo && modifiers.shift && !modifiers.ctrl && !modifiers.alt {
-                    // Super+Shift+方向键: 移动浮动窗口 50px
-                    let raw = sym.raw();
-                    let (dx, dy) = match raw {
-                        0xff51 => (-50.0, 0.0), // Left
-                        0xff53 => (50.0, 0.0),  // Right
-                        0xff52 => (0.0, -50.0), // Up
-                        0xff54 => (0.0, 50.0),  // Down
-                        _ => (0.0, 0.0),
-                    };
-                    if dx != 0.0 || dy != 0.0 {
-                        return FilterResult::Intercept(Action::MoveFloating(dx, dy));
+            |state, mods, keysym| {
+                if press_state == KeyState::Released {
+                    if state
+                        .controls
+                        .repeat
+                        .as_ref()
+                        .is_some_and(|r| r.key == keycode)
+                    {
+                        state.controls.repeat = None;
                     }
+                    return if state.controls.consumed.remove(&keycode) {
+                        FilterResult::Intercept(Action::Noop)
+                    } else {
+                        FilterResult::Forward
+                    };
                 }
-
-                if let Some(action) = check_configurable_keybind(modifiers, &keysym, &parsed_binds)
-                {
-                    tracing::info!("匹配快捷键: {:?}", action);
-                    FilterResult::Intercept(action)
+                // Do not forward repeats of a consumed press or repeat destructive actions.
+                if !fresh && state.controls.consumed.contains(&keycode) {
+                    return FilterResult::Intercept(Action::Noop);
+                }
+                let action = state
+                    .modal_key(mods, &keysym)
+                    .or_else(|| check_configurable_keybind(mods, &keysym, &parsed_binds));
+                if let Some(action) = action {
+                    state.controls.consumed.insert(keycode);
+                    if fresh && action.repeats() {
+                        state.controls.repeat = Some(Repeat {
+                            key: keycode,
+                            action: action.clone(),
+                            modifiers: ParsedKeyBind {
+                                logo: mods.logo,
+                                shift: mods.shift,
+                                ctrl: mods.ctrl,
+                                alt: mods.alt,
+                                keysym: 0,
+                            },
+                            next: std::time::Instant::now()
+                                + std::time::Duration::from_millis(
+                                    state.config.input.repeat_delay_ms,
+                                ),
+                        });
+                    }
+                    FilterResult::Intercept(if fresh { action } else { Action::Noop })
                 } else {
                     FilterResult::Forward
                 }
             },
         );
-
-        // 执行被拦截的动作 (此时 filter 闭包已结束，可以 mut borrow self)
         if let Some(action) = action {
             self.execute_action(action);
         }
+        if self.controls.switcher.is_some() && !keyboard.modifier_state().alt {
+            self.finish_switcher();
+        }
+        if self
+            .controls
+            .repeat
+            .as_ref()
+            .is_some_and(|r| !modifiers_match(&r.modifiers, &keyboard.modifier_state()))
+        {
+            self.controls.repeat = None;
+        }
     }
 
-    /// 执行合成器动作
-    fn execute_action(&mut self, action: Action) {
+    fn modal_key(&self, mods: &ModifiersState, keysym: &KeysymHandle) -> Option<Action> {
+        let sym = keysym.raw_syms().first()?.raw();
+        // Modified shortcuts remain available in resize mode; Help/Quit own input.
+        match self.controls.mode {
+            Mode::Normal => {
+                if self.controls.gesture.is_some() && sym == 0xff1b {
+                    Some(Action::EndMode)
+                } else {
+                    None
+                }
+            }
+            Mode::Resize(_) => {
+                if mods.logo || mods.ctrl || mods.alt {
+                    return None;
+                }
+                if matches!(sym, 0xff0d | 0xff1b) {
+                    return Some(Action::EndMode);
+                }
+                let step =
+                    self.config.input.resize_step as f64 * if mods.shift { 5.0 } else { 1.0 };
+                let delta = match sym {
+                    0x68 | 0xff51 => (-step, 0.0),
+                    0x6c | 0xff53 => (step, 0.0),
+                    0x6b | 0xff52 => (0.0, -step),
+                    0x6a | 0xff54 => (0.0, step),
+                    _ => (0.0, 0.0),
+                };
+                Some(if delta == (0.0, 0.0) {
+                    Action::Noop
+                } else {
+                    Action::ResizeBy(delta.0, delta.1)
+                })
+            }
+            Mode::Quit => Some(
+                if !mods.logo && !mods.alt && !mods.ctrl && !mods.shift && sym == 0xff0d {
+                    Action::ConfirmQuit
+                } else if sym == 0xff1b {
+                    Action::EndMode
+                } else {
+                    Action::Noop
+                },
+            ),
+            Mode::Help(_) => Some(match sym {
+                0xff1b | 0xff0d | 0xffbe => Action::EndMode,
+                0xff53 | 0xff54 | 0xff56 => Action::HelpPage(1),
+                0xff51 | 0xff52 | 0xff55 => Action::HelpPage(-1),
+                _ => Action::Noop,
+            }),
+        }
+    }
+
+    pub(crate) fn execute_action(&mut self, action: Action) {
+        if !matches!(action, Action::FocusNext | Action::FocusPrev | Action::Noop) {
+            self.finish_switcher();
+        }
         match action {
-            Action::Exec(cmd) => {
-                tracing::info!("执行命令: {}", cmd);
-                self.spawn_command(&cmd);
-            }
-            Action::CloseWindow => {
-                tracing::info!("Super+Q: 关闭窗口");
-                self.close_focused_window();
-            }
+            Action::Exec(cmd) => self.spawn_command(&cmd),
+            Action::CloseWindow => self.close_focused_window(),
             Action::Quit => {
-                tracing::info!("Super+Shift+Q: 退出合成器");
-                self.shutdown_requested = true;
-                self.loop_signal.stop();
+                self.cancel_pointer_gesture();
+                self.finish_switcher();
+                self.end_input_mode();
+                self.controls.mode = Mode::Quit;
+                self.clear_pointer_focus();
             }
-            Action::FocusNext => self.cycle_focus(true),
-            Action::FocusPrev => self.cycle_focus(false),
+            Action::ConfirmQuit => {
+                if self.controls.mode == Mode::Quit {
+                    self.shutdown_requested = true;
+                    self.loop_signal.stop();
+                }
+            }
+            Action::EndMode => {
+                self.cancel_pointer_gesture();
+                self.end_input_mode();
+            }
+            Action::Focus(dir) => self.focus_direction(dir),
+            Action::Move(dir) => self.move_direction(dir),
+            Action::FocusNext => self.cycle_mru(true),
+            Action::FocusPrev => self.cycle_mru(false),
             Action::SwapNext => self.swap_focused(true),
             Action::SwapPrev => self.swap_focused(false),
             Action::ToggleFullscreen => {
-                tracing::info!("Super+F: 全屏切换");
+                self.cancel_pointer_gesture();
+                self.finish_switcher();
+                self.end_input_mode();
                 self.toggle_fullscreen();
             }
             Action::ToggleFloating => {
-                tracing::info!("Super+V: 浮动切换");
+                self.cancel_pointer_gesture();
+                self.finish_switcher();
+                self.end_input_mode();
                 self.toggle_floating();
             }
-            Action::MoveFloating(dx, dy) => {
-                self.move_floating_focused(dx, dy);
+            Action::ResizeMode => {
+                if let Some(id) = self.focused_window().and_then(|w| self.window_id(&w)) {
+                    if self.visible_fullscreen().is_none() {
+                        self.cancel_pointer_gesture();
+                        self.finish_switcher();
+                        self.end_input_mode();
+                        self.controls.mode = Mode::Resize(id);
+                        self.controls.resize_status.clear();
+                    }
+                }
             }
-            Action::ResizeRatio(delta) => {
-                let layout = &mut self.workspaces[self.active_workspace].layout;
-                layout.set_split_ratio(layout.split_ratio() + delta);
-                self.relayout();
-            }
+            Action::ResizeBy(dw, dh) => self.resize_focused(dw, dh),
             Action::Workspace(n) => {
+                self.end_input_mode();
                 self.switch_workspace(n);
             }
             Action::MoveToWorkspace(n) => {
+                self.end_input_mode();
                 self.move_to_workspace(n);
             }
             Action::Lock => {
-                tracing::info!("🔒 Super+Esc: 进入锁屏");
-                self.begin_internal_lock();
+                self.cancel_pointer_gesture();
+                self.finish_switcher();
+                self.end_input_mode();
+                if self.config.input.experimental_internal_lock {
+                    self.begin_internal_lock();
+                } else {
+                    self.show_notice(
+                        "Lock is not enabled. Experimental lock requires explicit configuration.",
+                    );
+                }
             }
-            // OsdHandled: 音量/亮度键已在 filter 中处理 (调了 swayosd-client)
-            // 这里不需要做任何事
-            Action::OsdHandled => {}
+            Action::Help => {
+                self.cancel_pointer_gesture();
+                self.finish_switcher();
+                self.end_input_mode();
+                self.controls.mode = Mode::Help(0);
+                self.clear_pointer_focus();
+            }
+            Action::HelpPage(delta) => {
+                if let Mode::Help(page) = self.controls.mode {
+                    let last = self.config.binds.len().saturating_sub(1) / 12;
+                    self.controls.mode =
+                        Mode::Help((page as i32 + delta).clamp(0, last as i32) as usize);
+                }
+            }
+            Action::PointerMove | Action::PointerResize | Action::Noop => {}
         }
+        self.mark_dirty();
     }
 
     /// Spawn into this compositor's socket without mutating the parent environment.
@@ -376,55 +572,6 @@ impl LingxiState {
                     toplevel.send_close();
                 }
             }
-        }
-    }
-
-    /// 循环切换焦点
-    fn cycle_focus(&mut self, forward: bool) {
-        let windows: Vec<_> = self.workspaces[self.active_workspace]
-            .windows
-            .iter()
-            .filter(|w| self.is_visible(w))
-            .cloned()
-            .collect();
-        if windows.is_empty() {
-            return;
-        }
-
-        let keyboard = match self.seat.get_keyboard() {
-            Some(kb) => kb,
-            None => return,
-        };
-        let focused = keyboard.current_focus();
-
-        let current_idx = focused
-            .as_ref()
-            .and_then(|surface| {
-                windows.iter().position(|w| {
-                    w.toplevel()
-                        .map(|t| *t.wl_surface() == *surface)
-                        .unwrap_or(false)
-                })
-            })
-            .unwrap_or(0);
-
-        let next_idx = if forward {
-            (current_idx + 1) % windows.len()
-        } else {
-            if current_idx == 0 {
-                windows.len() - 1
-            } else {
-                current_idx - 1
-            }
-        };
-
-        let target = &windows[next_idx];
-        let serial = SERIAL_COUNTER.next_serial();
-        if let Some(toplevel) = target.toplevel() {
-            self.set_keyboard_focus_with_selection(Some(toplevel.wl_surface().clone()), serial);
-            // 注意: 平铺模式不 raise，否则会打乱 space.elements() 顺序导致循环索引错乱
-            self.needs_render = true;
-            tracing::debug!("焦点: {} -> {}", current_idx, next_idx);
         }
     }
 
@@ -513,6 +660,13 @@ impl LingxiState {
         };
 
         self.pointer_location = pos;
+        if self.controls.gesture.is_some() {
+            self.update_pointer_gesture();
+            return;
+        }
+        if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
+            return;
+        }
         if self.drag_window.is_some() {
             self.update_drag();
             return;
@@ -560,6 +714,13 @@ impl LingxiState {
         };
 
         self.pointer_location = pos;
+        if self.controls.gesture.is_some() {
+            self.update_pointer_gesture();
+            return;
+        }
+        if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
+            return;
+        }
         if self.drag_window.is_some() {
             self.update_drag();
             return;
@@ -588,6 +749,48 @@ impl LingxiState {
         let button = event.button_code();
         let button_state = event.state();
 
+        if self.controls.consumed_buttons.contains(&button) {
+            if button_state == ButtonState::Released {
+                self.controls.consumed_buttons.remove(&button);
+                if self
+                    .controls
+                    .gesture
+                    .as_ref()
+                    .is_some_and(|g| g.button == button)
+                {
+                    self.finish_pointer_gesture();
+                }
+            }
+            return;
+        }
+        if button_state == ButtonState::Pressed {
+            self.finish_switcher();
+            if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
+                self.controls.consumed_buttons.insert(button);
+                self.end_input_mode(); // A click safely dismisses overlays; Enter confirms quit.
+                return;
+            }
+            if self.controls.gesture.is_some() {
+                self.controls.consumed_buttons.insert(button);
+                return;
+            }
+            self.end_input_mode();
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                let mods = keyboard.modifier_state();
+                let action = self
+                    .keybinds
+                    .iter()
+                    .find(|(bind, _)| {
+                        bind.keysym == (0x20000000 | button) && modifiers_match(bind, &mods)
+                    })
+                    .map(|(_, a)| a.clone());
+                if let Some(action) = action {
+                    self.controls.consumed_buttons.insert(button);
+                    self.start_pointer_gesture(action, button, serial);
+                    return;
+                }
+            }
+        }
         if button == BTN_LEFT {
             if button_state == ButtonState::Pressed {
                 let under = self.surface_under(self.pointer_location);
@@ -624,16 +827,6 @@ impl LingxiState {
                         .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &surface));
                     if let Some(window) = window.filter(|w| self.is_floating(w)) {
                         self.raise_window(&window);
-                        if self
-                            .seat
-                            .get_keyboard()
-                            .is_some_and(|k| k.modifier_state().logo)
-                        {
-                            self.start_drag(&window);
-                            if self.drag_window.is_some() {
-                                return;
-                            }
-                        }
                     }
                 }
             } else {
@@ -668,11 +861,15 @@ impl LingxiState {
     /// - Wheel (鼠标滚轮): amount() 多半为 0, 必须走 amount_v120() → wl_pointer.axis_value120
     ///   否则 Firefox 等客户端收不到离散滚动信号, 滚轮无反应 (拖滚动条仍可用, 走按键事件).
     fn handle_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
+        if self.controls.gesture.is_some()
+            || matches!(self.controls.mode, Mode::Quit | Mode::Help(_))
+        {
+            return;
+        }
         let pointer = match self.seat.get_pointer() {
             Some(ptr) => ptr,
             None => return,
         };
-
         let source = event.source();
         let mut frame = AxisFrame::new(Event::time_msec(&event)).source(source);
 
@@ -705,7 +902,10 @@ impl LingxiState {
     }
 
     /// 找到坐标下的 WlSurface (checks layer surfaces first, then windows)
-    fn surface_under(&self, pos: Point<f64, Logical>) -> Option<(WlSurface, Point<f64, Logical>)> {
+    pub(crate) fn surface_under(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(WlSurface, Point<f64, Logical>)> {
         if self.locked {
             return None;
         }
@@ -761,79 +961,22 @@ impl LingxiState {
 
 // ========== Configurable keybind matching ==========
 
+fn modifiers_match(bind: &ParsedKeyBind, mods: &ModifiersState) -> bool {
+    bind.logo == mods.logo
+        && bind.shift == mods.shift
+        && bind.ctrl == mods.ctrl
+        && bind.alt == mods.alt
+}
 fn check_configurable_keybind(
     modifiers: &ModifiersState,
     keysym: &KeysymHandle,
-    parsed_binds: &[(ParsedKeyBind, String, Option<String>)],
+    parsed_binds: &[(ParsedKeyBind, Action)],
 ) -> Option<Action> {
-    // 用未修饰的 raw_syms 匹配: Shift+1 的 raw sym 仍是 '1' (0x31),
-    // 能正确命中数字绑定. 旧实现用 modified_sym() 导致 Shift+1 变成 '!' (0x21),
-    // Super+Shift+数字 (movetoworkspace) 全部失效.
-    let syms = keysym.raw_syms();
-
-    for (bind, action, arg) in parsed_binds {
-        // Check modifiers match
-        if bind.logo != modifiers.logo {
-            continue;
-        }
-        if bind.shift != modifiers.shift {
-            continue;
-        }
-        if bind.ctrl != modifiers.ctrl {
-            continue;
-        }
-        if bind.alt != modifiers.alt {
-            continue;
-        }
-
-        // Check keysym match (raw, 未修饰 — 字母无需大小写回退, 数字也能匹配)
-        let bind_sym = bind.keysym;
-        if !syms.iter().any(|s| s.raw() == bind_sym) {
-            continue;
-        }
-
-        // Match! Convert action string to Action enum
-        return match action.as_str() {
-            "exec" => {
-                let cmd = arg.as_deref().unwrap_or("").to_string();
-                Some(Action::Exec(cmd))
-            }
-            "close" => Some(Action::CloseWindow),
-            "quit" => Some(Action::Quit),
-            "lock" => Some(Action::Lock),
-            "fullscreen" => Some(Action::ToggleFullscreen),
-            "floating" => Some(Action::ToggleFloating),
-            "resize" => {
-                let delta: f64 = arg.as_deref().unwrap_or("0.05").parse().unwrap_or(0.05);
-                Some(Action::ResizeRatio(delta))
-            }
-            "focus" => {
-                let dir = arg.as_deref().unwrap_or("next");
-                match dir {
-                    "next" => Some(Action::FocusNext),
-                    "prev" => Some(Action::FocusPrev),
-                    _ => Some(Action::FocusNext),
-                }
-            }
-            "swap" => {
-                let dir = arg.as_deref().unwrap_or("next");
-                match dir {
-                    "next" => Some(Action::SwapNext),
-                    "prev" => Some(Action::SwapPrev),
-                    _ => Some(Action::SwapNext),
-                }
-            }
-            "workspace" => {
-                let n: usize = arg.as_deref().unwrap_or("1").parse().unwrap_or(1);
-                Some(Action::Workspace(n.saturating_sub(1))) // Convert 1-based to 0-based
-            }
-            "movetoworkspace" => {
-                let n: usize = arg.as_deref().unwrap_or("1").parse().unwrap_or(1);
-                Some(Action::MoveToWorkspace(n.saturating_sub(1))) // Convert 1-based to 0-based
-            }
-            _ => None,
-        };
-    }
-
-    None
+    parsed_binds
+        .iter()
+        .find(|(bind, _)| {
+            modifiers_match(bind, modifiers)
+                && keysym.raw_syms().iter().any(|s| s.raw() == bind.keysym)
+        })
+        .map(|(_, action)| action.clone())
 }

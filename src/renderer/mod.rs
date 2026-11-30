@@ -44,3 +44,5 @@ impl Default for RenderEffects {
 // - Kawase blur (多 pass 降采样/升采样)
 // - SDF 圆角裁剪
 // - 高斯阴影
+
+pub mod hud;

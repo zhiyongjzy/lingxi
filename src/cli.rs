@@ -14,6 +14,7 @@ pub struct Options {
     pub config: Option<PathBuf>,
     pub no_autostart: bool,
     pub check_config: bool,
+    pub list_keybinds: bool,
     pub exit_after: Option<Duration>,
     pub snapshot: Option<PathBuf>,
     pub render_node: PathBuf,
@@ -26,6 +27,7 @@ pub enum Command {
 }
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
+       lingxi --list-keybinds [--config PATH]
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
 Headless uses a GPU render node and does not take over a monitor or TTY.";
 
@@ -35,6 +37,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         config: None,
         no_autostart: false,
         check_config: false,
+        list_keybinds: false,
         exit_after: None,
         snapshot: None,
         render_node: "/dev/dri/renderD128".into(),
@@ -58,6 +61,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             }
             "--config" => options.config = Some(take_value(&mut args, &arg)?.into()),
             "--no-autostart" => options.no_autostart = true,
+            "--list-keybinds" => options.list_keybinds = true,
             "--check-config" => options.check_config = true,
             "--snapshot" => {
                 options.snapshot = Some(take_value(&mut args, &arg)?.into());

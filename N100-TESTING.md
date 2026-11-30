@@ -9,7 +9,56 @@ existing map-time focus edits and `.bak2` files intact. Development uses branch
 `codex/stabilize-n100-20261128` and a separate N100 checkout at
 `/home/jzy/code/lingxi-stabilize-20261128`.
 
-## Verified
+## Default shortcut revision — 2026-11-30
+
+New branch: `codex/keybindings-20261130`, based on `bfaff44`.
+New isolated checkout: `/home/jzy/code/lingxi-keybindings-20261130`.
+The preceding isolated release and its running session remain intact; the original
+checkout is still untouched. No display-manager configuration or system packages changed.
+
+`cargo test --offline --locked -- --include-ignored`: **52 passed, 0 failed**.
+The new tests cover directional focus/swap, frozen MRU history and held-key repeat,
+local split resizing, right/bottom child signs and recursive minima, floating XDG
+min/max constraints, mouse resize/cancel and tiled drag/swap through production
+pointer routing, one-shot close with real client event capture, consumed releases,
+ordinary Ctrl+C and right-click delivery, configuration merge/override/unbind,
+quit confirmation requiring a fresh unmodified Enter, and seat-pause cleanup.
+
+The GPU test additionally renders resize, quit and help text, verifies readable pixels,
+checks unchanged overlays produce no damage and that dismissing the overlay restores
+the prior scene. UI captures are in `/tmp/lingxi-keybinding-ui-20261130`.
+Clippy correctness/suspicious checks and CLI configuration/list/version/error paths pass.
+Full logs are in `/tmp/lingxi-keybindings-validation-20261130`.
+
+Release binary: `/home/jzy/code/lingxi-keybindings-20261130/target/release/lingxi`,
+9,517,520 bytes. SHA-256:
+`a8388de2c258fe52784fe696e4cf1ea4c511a760101f984457f4158636db13fc`.
+
+Firefox and Alacritty also passed a 30-second isolated **release** trial. Both clients
+stayed mapped; 1,844 loops and 70 damaged frames were recorded, with sampled compositor
+RSS 118,780 KiB (about 116 MiB). These are short idle-trial observations, not a benchmark.
+The inspected screenshot and logs are in `/tmp/lingxi-keybindings-release-smoke-20261130`.
+An additional GPU run with no `fc-match` available passed using the bitmap font fallback;
+its resize/quit/help screenshots are in `/tmp/lingxi-keybinding-ui-fallback-20261130`.
+
+For the **new** release:
+
+```sh
+cd /home/jzy/code/lingxi-keybindings-20261130
+./target/release/lingxi --list-keybinds --config lingxi.example.toml
+# After manually ending the old session, from a local available TTY:
+./target/release/lingxi --drm --config lingxi.example.toml --no-autostart
+```
+
+New exit shortcut: **Super+Shift+E**, then release modifiers and press Enter.
+Esc or clicking cancels. **Super+R** enters width/height adjustment, **Super+F1** shows
+help. See [KEYBINDINGS.md](KEYBINDINGS.md) for all bindings and migration instructions.
+Internal locking now requires explicit `input.experimental_internal_lock` opt-in;
+Super+L otherwise reports that locking is not enabled. Physical acceptance remains pending.
+
+## Previous stabilization verification
+
+The following records describe the previous release in `lingxi-stabilize-20261128`.
 
 `cargo test --locked -- --include-ignored`: **39 passed, 0 failed**, including:
 
@@ -114,7 +163,7 @@ Only for a later physical N100 trial, from an available local TTY:
 ./target/release/lingxi --drm --config test-config.toml --no-autostart
 ```
 
-Exit with Super + Shift + Q. Establish TTY/SSH recovery before testing input,
+For that previous release, exit with Super + Shift + Q. Establish TTY/SSH recovery before testing input,
 VT transitions, reconnects or locking. No display-manager session entry is installed.
 
 ## Remaining acceptance work

@@ -11,7 +11,10 @@ use std::{
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
-    protocol::{wl_buffer, wl_compositor, wl_registry, wl_shm, wl_shm_pool, wl_surface},
+    protocol::{
+        wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_shm_pool, wl_surface,
+    },
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
@@ -24,6 +27,7 @@ enum Request {
     Map(u32),
     Unmap(u32),
     Destroy(u32),
+    Limits(u32, i32, i32, i32, i32),
     Sync,
     Stop,
 }
@@ -58,6 +62,7 @@ fn locked_key_releases_update_modifiers_and_pointer_cannot_focus() {
     h.state
         .handle_input::<super::test_input::TestBackend>(InputEvent::PointerButton {
             event: super::test_input::TestButton {
+                button: 0x110,
                 state: ButtonState::Pressed,
             },
         });
@@ -66,27 +71,65 @@ fn locked_key_releases_update_modifiers_and_pointer_cannot_focus() {
 }
 
 #[test]
-fn quit_shortcut_sets_manual_backend_shutdown_flag() {
+fn quit_requires_fresh_unmodified_confirmation_and_can_be_cancelled() {
+    use crate::input::controls::Mode;
     let mut h = Harness::new();
+    key(&mut h, 28, true); // Enter held before the dialog cannot confirm it.
     key(&mut h, 125, true);
     key(&mut h, 42, true);
-    key(&mut h, 16, true);
+    key(&mut h, 18, true); // Super+Shift+E
+    assert_eq!(h.state.controls.mode, Mode::Quit);
+    assert!(!h.state.shutdown_requested);
+    key(&mut h, 28, true);
+    assert!(!h.state.shutdown_requested);
+    for code in [18, 42, 125, 28] {
+        key(&mut h, code, false);
+    }
+    key(&mut h, 1, true);
+    key(&mut h, 1, false); // Escape
+    assert_eq!(h.state.controls.mode, Mode::Normal);
+    assert!(!h.state.shutdown_requested);
+    key(&mut h, 125, true);
+    key(&mut h, 42, true);
+    key(&mut h, 18, true);
+    for code in [18, 42, 125] {
+        key(&mut h, code, false);
+    }
+    key(&mut h, 28, true);
     assert!(h.state.shutdown_requested);
 }
 
 #[test]
-fn resize_shortcut_uses_the_current_workspaces_ratio() {
+fn resize_mode_changes_current_window_locally_and_consumes_releases() {
+    use crate::input::controls::Mode;
     let mut h = Harness::new();
-    for workspace in [0, 1] {
-        h.state.switch_workspace(workspace);
-        key(&mut h, 125, true);
-        key(&mut h, 29, true);
-        key(&mut h, 38, true);
-        key(&mut h, 38, false);
-        key(&mut h, 29, false);
-        key(&mut h, 125, false);
-        assert!((h.state.workspaces[workspace].layout.split_ratio() - 0.55).abs() < 1e-9);
+    for _ in 0..3 {
+        h.request(Request::Create(true));
     }
+    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    key(&mut h, 125, true);
+    key(&mut h, 19, true);
+    key(&mut h, 19, false);
+    key(&mut h, 125, false); // Super+R
+    assert!(matches!(h.state.controls.mode, Mode::Resize(_)));
+    key(&mut h, 36, true);
+    key(&mut h, 36, false); // J grows bottom child height
+    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[2].width, before[2].width);
+    assert_eq!(after[2].height, before[2].height + 10.0);
+    assert!(h.state.controls.consumed.is_empty());
+    key(&mut h, 28, true);
+    key(&mut h, 28, false);
+    assert_eq!(h.state.controls.mode, Mode::Normal);
+    // Old Super+Ctrl+L has no default binding and cannot mutate the tree.
+    key(&mut h, 125, true);
+    key(&mut h, 29, true);
+    key(&mut h, 38, true);
+    assert_eq!(
+        after,
+        h.state.workspaces[0].layout.arrange(h.state.usable_area())
+    );
 }
 
 #[test]
@@ -101,7 +144,10 @@ fn ordinary_floating_click_does_not_drag_but_super_click_does() {
     for state in [ButtonState::Pressed, ButtonState::Released] {
         h.state
             .handle_input::<super::test_input::TestBackend>(InputEvent::PointerButton {
-                event: super::test_input::TestButton { state },
+                event: super::test_input::TestButton {
+                    button: 0x110,
+                    state,
+                },
             });
     }
     assert!(h.state.drag_window.is_none());
@@ -109,6 +155,7 @@ fn ordinary_floating_click_does_not_drag_but_super_click_does() {
     h.state
         .handle_input::<super::test_input::TestBackend>(InputEvent::PointerButton {
             event: super::test_input::TestButton {
+                button: 0x110,
                 state: ButtonState::Pressed,
             },
         });
@@ -174,7 +221,78 @@ fn shm_buffer(
 #[derive(Default)]
 struct TestClient {
     globals: Vec<String>,
+    events: Arc<std::sync::Mutex<ProtocolEvents>>,
 }
+#[derive(Default)]
+struct ProtocolEvents {
+    keys: Vec<(u32, bool)>,
+    buttons: Vec<(u32, bool)>,
+    close: Vec<u32>,
+}
+impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wl_keyboard::WlKeyboard,
+        event: wl_keyboard::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_keyboard::Event::Key {
+            key,
+            state: key_state,
+            ..
+        } = event
+        {
+            state.events.lock().unwrap().keys.push((
+                key,
+                key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
+            ));
+        }
+    }
+}
+impl Dispatch<wl_pointer::WlPointer, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_pointer::Event::Button {
+            button,
+            state: button_state,
+            ..
+        } = event
+        {
+            state.events.lock().unwrap().buttons.push((
+                button,
+                button_state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+            ));
+        }
+    }
+}
+impl Dispatch<xdg_toplevel::XdgToplevel, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        top: &xdg_toplevel::XdgToplevel,
+        event: xdg_toplevel::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_toplevel::Event::Close = event {
+            state
+                .events
+                .lock()
+                .unwrap()
+                .close
+                .push(top.id().protocol_id());
+        }
+    }
+}
+delegate_noop!(TestClient: ignore wl_seat::WlSeat);
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for TestClient {
     fn event(
         _: &mut Self,
@@ -219,7 +337,6 @@ delegate_noop!(TestClient: ignore wl_surface::WlSurface);
 delegate_noop!(TestClient: ignore wl_shm::WlShm);
 delegate_noop!(TestClient: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(TestClient: ignore wl_buffer::WlBuffer);
-delegate_noop!(TestClient: ignore xdg_toplevel::XdgToplevel);
 
 struct Harness {
     display: Display<LingxiState>,
@@ -228,6 +345,7 @@ struct Harness {
     replies: mpsc::Receiver<u32>,
     client: Option<std::thread::JoinHandle<()>>,
     globals: Vec<String>,
+    events: Arc<std::sync::Mutex<ProtocolEvents>>,
 }
 impl Harness {
     fn new() -> Self {
@@ -273,16 +391,24 @@ impl Harness {
         let (sender, receiver) = mpsc::channel();
         let (reply, replies) = mpsc::channel();
         let (global_sender, global_receiver) = mpsc::channel();
+        let events = Arc::new(std::sync::Mutex::new(ProtocolEvents::default()));
+        let client_events = events.clone();
         let worker = std::thread::spawn(move || {
             let connection = Connection::from_socket(client).unwrap();
             let (globals, mut queue) = registry_queue_init::<TestClient>(&connection).unwrap();
-            let mut client = TestClient::default();
+            let mut client = TestClient {
+                events: client_events,
+                ..TestClient::default()
+            };
             client.globals = globals
                 .contents()
                 .with_list(|list| list.iter().map(|g| g.interface.clone()).collect());
             global_sender.send(client.globals.clone()).unwrap();
             let qh = queue.handle();
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
+            let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
+            let _keyboard = seat.get_keyboard(&qh, ());
+            let _pointer = seat.get_pointer(&qh, ());
             let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
             let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
             let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
@@ -383,6 +509,13 @@ impl Harness {
                         w.buffer.destroy();
                         id
                     }
+                    Request::Limits(id, minw, minh, maxw, maxh) => {
+                        let w = &windows[&id];
+                        w.top.set_min_size(minw, minh);
+                        w.top.set_max_size(maxw, maxh);
+                        w.surface.commit();
+                        id
+                    }
                     Request::Sync => 0,
                     Request::Stop => break,
                 };
@@ -399,6 +532,7 @@ impl Harness {
             replies,
             client: Some(worker),
             globals: Vec::new(),
+            events,
         };
         harness.wait();
         harness.globals = global_receiver.recv().unwrap();
@@ -821,8 +955,20 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
     let output = h.state.space.outputs().next().unwrap().clone();
     let mut tracker = OutputDamageTracker::from_output(&output);
     let mut pixels = Vec::new();
-    for locked in [false, true] {
-        if locked {
+    let focused = h
+        .state
+        .focused_window()
+        .and_then(|w| h.state.window_id(&w))
+        .unwrap();
+    use crate::input::controls::Mode;
+    for phase in 0..6 {
+        h.state.controls.mode = match phase {
+            1 => Mode::Resize(focused),
+            2 => Mode::Quit,
+            3 => Mode::Help(0),
+            _ => Mode::Normal,
+        };
+        if phase == 5 {
             h.state.begin_internal_lock();
         }
         let elements =
@@ -873,9 +1019,37 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
         "real client pixels absent from unlocked scene"
     );
     assert!(
-        !contains_client(&pixels[1]),
+        !contains_client(&pixels[5]),
         "client pixels leaked through lock scene"
     );
+    for phase in [1, 2, 3] {
+        assert!(
+            pixels[phase]
+                .chunks_exact(4)
+                .filter(|p| p[0] > 215 && p[1] > 215 && p[2] > 215)
+                .count()
+                > 100,
+            "mode {phase} must have readable HUD text"
+        );
+    }
+    assert_eq!(
+        pixels[0], pixels[4],
+        "closing HUD must fully restore the scene"
+    );
+    if let Ok(directory) = std::env::var("LINGXI_TEST_ARTIFACT_DIR") {
+        std::fs::create_dir_all(&directory).unwrap();
+        for (phase, name) in [(1, "resize"), (2, "quit"), (3, "help")] {
+            let mut ppm = b"P6\n1280 720\n255\n".to_vec();
+            for pixel in pixels[phase].chunks_exact(4) {
+                ppm.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+            }
+            std::fs::write(
+                std::path::Path::new(&directory).join(format!("{name}.ppm")),
+                ppm,
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[test]
@@ -909,4 +1083,276 @@ fn exclusive_layer_focus_respects_lock_and_restores_window_focus() {
     assert_eq!(h.focus_id(), None);
     h.request(Request::DestroyLayer(layer));
     assert!(h.state.locked);
+}
+
+fn tap(h: &mut Harness, code: u32) {
+    key(h, code, true);
+    key(h, code, false);
+}
+fn button(h: &mut Harness, code: u32, pressed: bool) {
+    use smithay::backend::input::{ButtonState, InputEvent};
+    h.state
+        .handle_input::<super::test_input::TestBackend>(InputEvent::PointerButton {
+            event: super::test_input::TestButton {
+                button: code,
+                state: if pressed {
+                    ButtonState::Pressed
+                } else {
+                    ButtonState::Released
+                },
+            },
+        });
+}
+#[test]
+fn spatial_focus_move_and_mru_match_display_geometry_and_focus_history() {
+    let mut h = Harness::new();
+    let left = h.request(Request::Create(true));
+    let top = h.request(Request::Create(true));
+    let bottom = h.request(Request::Create(true));
+    key(&mut h, 125, true);
+    tap(&mut h, 103); // Super+Up
+    assert_eq!(h.focus_id(), Some(top));
+    tap(&mut h, 105);
+    assert_eq!(h.focus_id(), Some(left));
+    tap(&mut h, 106);
+    assert_eq!(h.focus_id(), Some(top));
+    key(&mut h, 42, true);
+    tap(&mut h, 108);
+    key(&mut h, 42, false); // swap top downward
+    assert_eq!(h.focus_id(), Some(top));
+    let arrangement = h.state.workspaces[0]
+        .layout
+        .arrange_keyed(h.state.usable_area());
+    assert_eq!(arrangement[2].0, h.state.window_id(&h.window(top)).unwrap());
+    tap(&mut h, 103);
+    assert_eq!(h.focus_id(), Some(bottom));
+    key(&mut h, 125, false);
+    // Freeze MRU while cycling so multiple Tab presses do not toggle just two.
+    key(&mut h, 56, true);
+    tap(&mut h, 15);
+    assert_eq!(h.focus_id(), Some(top));
+    tap(&mut h, 15);
+    assert_eq!(h.focus_id(), Some(left));
+    key(&mut h, 56, false);
+    assert!(h.state.controls.switcher.is_none());
+    key(&mut h, 56, true);
+    tap(&mut h, 15);
+    key(&mut h, 56, false);
+    assert_eq!(h.focus_id(), Some(bottom));
+}
+#[test]
+fn close_is_one_shot_and_shortcut_releases_do_not_leak_to_client() {
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    h.events.lock().unwrap().keys.clear();
+    key(&mut h, 125, true);
+    key(&mut h, 16, true);
+    key(&mut h, 16, true); // duplicate close press
+    h.state.pre_render_tick();
+    key(&mut h, 16, false);
+    key(&mut h, 125, false);
+    h.request(Request::Sync);
+    let e = h.events.lock().unwrap();
+    assert_eq!(e.close.len(), 1);
+    assert!(!e.keys.iter().any(|(k, _)| *k == 16));
+    drop(e);
+    // Ctrl+C and its release remain available to the application.
+    key(&mut h, 29, true);
+    tap(&mut h, 46);
+    key(&mut h, 29, false);
+    h.request(Request::Sync);
+    let e = h.events.lock().unwrap();
+    assert!(e.keys.contains(&(46, true)) && e.keys.contains(&(46, false)));
+}
+#[test]
+fn repeat_resizes_until_release_and_modes_end_on_workspace_or_destroy() {
+    use crate::input::controls::Mode;
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    let id = h.request(Request::Create(true));
+    key(&mut h, 125, true);
+    tap(&mut h, 19);
+    key(&mut h, 125, false); // resize
+    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    key(&mut h, 38, true);
+    h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);
+    h.state.pre_render_tick();
+    key(&mut h, 38, false);
+    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    assert_eq!(after[1].width, before[1].width + 20.0);
+    assert!(h.state.controls.repeat.is_none());
+    h.state.switch_workspace(1);
+    assert_eq!(h.state.controls.mode, Mode::Normal);
+    h.state.switch_workspace(0);
+    key(&mut h, 125, true);
+    tap(&mut h, 19);
+    key(&mut h, 125, false);
+    h.request(Request::Destroy(id));
+    assert_eq!(h.state.controls.mode, Mode::Normal);
+}
+#[test]
+fn floating_mouse_resize_obeys_limits_cancels_and_preserves_plain_right_click() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.request(Request::Limits(id, 240, 180, 600, 400));
+    h.state.toggle_floating();
+    h.state.pre_render_tick();
+    let w = h.window(id);
+    let original = h.state.floating_geo(&w).unwrap();
+    // Buffer is 64px in this protocol probe; start inside its top-left corner.
+    h.state.pointer_location = (original.x + 10.0, original.y + 10.0).into();
+    key(&mut h, 125, true);
+    button(&mut h, 0x111, true);
+    assert!(h.state.controls.gesture.is_some());
+    h.state.pointer_location = (original.x + 1000.0, original.y + 1000.0).into();
+    h.state.update_pointer_gesture();
+    let small = h.state.floating_geo(&w).unwrap();
+    assert_eq!((small.width, small.height), (240.0, 180.0));
+    tap(&mut h, 1); // Escape rolls back
+    assert_eq!(h.state.floating_geo(&w).unwrap(), original);
+    button(&mut h, 0x111, false);
+    key(&mut h, 125, false);
+    h.request(Request::Sync);
+    assert!(h.events.lock().unwrap().buttons.is_empty());
+    // Ordinary right click still reaches native client, including release.
+    h.state.pointer_location = (original.x + 10.0, original.y + 10.0).into();
+    let pointer = h.state.seat.get_pointer().unwrap();
+    pointer.motion(
+        &mut h.state,
+        Some((
+            w.toplevel().unwrap().wl_surface().clone(),
+            (original.x, original.y).into(),
+        )),
+        &smithay::input::pointer::MotionEvent {
+            location: (original.x + 10.0, original.y + 10.0).into(),
+            serial: smithay::utils::SERIAL_COUNTER.next_serial(),
+            time: 1000,
+        },
+    );
+    pointer.frame(&mut h.state);
+    button(&mut h, 0x111, true);
+    button(&mut h, 0x111, false);
+    h.request(Request::Sync);
+    assert_eq!(
+        h.events.lock().unwrap().buttons,
+        vec![(0x111, true), (0x111, false)]
+    );
+}
+#[test]
+fn unbound_pointer_and_move_keys_do_not_have_hardcoded_fallbacks() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.state.toggle_floating();
+    h.state.pre_render_tick();
+    let c = LingxiConfig::parse("[[binds]]\nkeys='Super+Shift+Right'\naction='unbind'\n[[binds]]\nkeys='Super+MouseLeft'\naction='unbind'").unwrap();
+    h.state.keybinds = Arc::new(c.parsed_binds());
+    let w = h.window(id);
+    let before = h.state.floating_geo(&w).unwrap();
+    key(&mut h, 125, true);
+    key(&mut h, 42, true);
+    tap(&mut h, 106);
+    key(&mut h, 42, false);
+    assert_eq!(h.state.floating_geo(&w).unwrap(), before);
+    h.state.pointer_location = (before.x + 10.0, before.y + 10.0).into();
+    button(&mut h, 0x110, true);
+    assert!(h.state.controls.gesture.is_none() && h.state.drag_window.is_none());
+}
+
+#[test]
+fn help_and_quit_cancel_active_drag_and_default_lock_does_not_claim_protection() {
+    use crate::input::{Action, controls::Mode};
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.state.toggle_floating();
+    h.state.pre_render_tick();
+    let w = h.window(id);
+    let geo = h.state.floating_geo(&w).unwrap();
+    h.state.pointer_location = (geo.x + 10.0, geo.y + 10.0).into();
+    key(&mut h, 125, true);
+    button(&mut h, 0x110, true);
+    assert!(h.state.controls.gesture.is_some());
+    tap(&mut h, 59); // Super+F1
+    assert!(matches!(h.state.controls.mode, Mode::Help(_)));
+    assert!(h.state.controls.gesture.is_none() && h.state.drag_window.is_none());
+    button(&mut h, 0x110, false);
+    tap(&mut h, 1);
+    tap(&mut h, 38);
+    key(&mut h, 125, false);
+    assert!(!h.state.locked);
+    assert!(h.state.controls.notice.is_some());
+    h.state.execute_action(Action::Quit);
+    button(&mut h, 0x110, true);
+    button(&mut h, 0x110, false);
+    assert_eq!(h.state.controls.mode, Mode::Normal);
+    assert!(!h.state.shutdown_requested);
+}
+#[test]
+fn seat_pause_cancels_repeat_and_clears_stale_modifiers() {
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    h.request(Request::Create(true));
+    key(&mut h, 125, true);
+    key(&mut h, 106, true);
+    assert!(h.state.controls.repeat.is_some());
+    h.state.suspend_shortcuts();
+    assert!(h.state.controls.repeat.is_none() && h.state.controls.pressed.is_empty());
+    assert!(!h.state.seat.get_keyboard().unwrap().modifier_state().logo);
+}
+
+fn motion(h: &mut Harness, dx: f64, dy: f64) {
+    h.state.handle_input::<super::test_input::TestBackend>(
+        smithay::backend::input::InputEvent::PointerMotion {
+            event: super::test_input::TestMotion { dx, dy },
+        },
+    );
+}
+#[test]
+fn tiled_mouse_resize_and_move_use_production_pointer_route() {
+    let mut h = Harness::new();
+    let left = h.request(Request::Create(true));
+    let top = h.request(Request::Create(true));
+    let bottom = h.request(Request::Create(true));
+    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    h.state.pointer_location = (before[2].x + 10.0, before[2].y + 10.0).into();
+    key(&mut h, 125, true);
+    button(&mut h, 0x111, true);
+    motion(&mut h, 0.0, -10.0);
+    button(&mut h, 0x111, false);
+    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    assert_eq!(before[0], after[0]);
+    assert_eq!(before[2].width, after[2].width);
+    assert_eq!(before[2].height + 10.0, after[2].height);
+    assert_eq!(h.focus_id(), Some(bottom));
+    h.state.pointer_location = (after[2].x + 10.0, after[2].y + 10.0).into();
+    button(&mut h, 0x110, true);
+    motion(&mut h, 0.0, after[1].y - after[2].y);
+    button(&mut h, 0x110, false);
+    key(&mut h, 125, false);
+    let arranged = h.state.workspaces[0]
+        .layout
+        .arrange_keyed(h.state.usable_area());
+    assert_eq!(arranged[0].0, h.state.window_id(&h.window(left)).unwrap());
+    assert_eq!(arranged[1].0, h.state.window_id(&h.window(bottom)).unwrap());
+    assert_eq!(arranged[2].0, h.state.window_id(&h.window(top)).unwrap());
+    assert_eq!(h.focus_id(), Some(bottom));
+    assert!(h.state.controls.gesture.is_none());
+    h.request(Request::Sync);
+    assert!(h.events.lock().unwrap().buttons.is_empty());
+}
+
+#[test]
+fn held_mru_repeats_without_reordering_candidates_and_stops_when_alt_releases() {
+    let mut h = Harness::new();
+    let a = h.request(Request::Create(true));
+    let b = h.request(Request::Create(true));
+    h.request(Request::Create(true));
+    key(&mut h, 56, true);
+    key(&mut h, 15, true);
+    assert_eq!(h.focus_id(), Some(b));
+    h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);
+    h.state.pre_render_tick();
+    assert_eq!(h.focus_id(), Some(a));
+    key(&mut h, 56, false);
+    assert!(h.state.controls.repeat.is_none() && h.state.controls.switcher.is_none());
+    key(&mut h, 15, false);
 }

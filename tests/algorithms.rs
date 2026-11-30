@@ -179,3 +179,58 @@ fn keyed_tree_removes_by_identity_and_preserves_survivor_geometry() {
     assert!(tree.swap_keys(&"late".into(), &"first".into()));
     assert_eq!(tree.arrange_keyed(area())[0].0, "first");
 }
+
+#[test]
+fn local_resize_chooses_deepest_matching_split_and_grows_right_bottom() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    for _ in 0..4 {
+        tree.insert();
+    }
+    let before = tree.arrange(area());
+    assert!(tree.resize_key(&3, true, 10.0, area(), |_| (1.0, 1.0)));
+    let after = tree.arrange(area());
+    assert_eq!(before[0], after[0]);
+    assert_eq!(before[1], after[1]);
+    assert_eq!(after[3].width, before[3].width + 10.0);
+    assert_eq!(after[2].width, before[2].width - 10.0);
+    assert!(tree.resize_key(&3, false, 10.0, area(), |_| (1.0, 1.0)));
+    let height = tree.arrange(area());
+    assert_eq!(height[0], before[0]);
+    assert_eq!(height[3].height, after[3].height + 10.0);
+    assert_eq!(height[2].height, after[2].height + 10.0);
+    assert_eq!(height[1].height, after[1].height - 10.0);
+}
+#[test]
+fn resizing_does_not_change_other_axis_and_obeys_recursive_minima() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    tree.insert();
+    tree.insert();
+    let before = tree.arrange(area());
+    assert!(!tree.resize_key(&1, false, 10.0, area(), |_| (1.0, 1.0)));
+    assert_eq!(tree.arrange(area()), before);
+    for _ in 0..100 {
+        tree.resize_key(&1, true, 100.0, area(), |_| (400.0, 200.0));
+    }
+    let after = tree.arrange(area());
+    assert!(after[0].width >= 400.0);
+    assert!(after[1].width > before[1].width);
+}
+#[test]
+fn directions_use_overlapping_spans_and_do_not_wrap() {
+    use layout::{Direction, directional_neighbor};
+    let geo = |x, y, w, h| WindowGeometry {
+        x,
+        y,
+        width: w,
+        height: h,
+    };
+    let items = vec![
+        (0, geo(0.0, 0.0, 400.0, 600.0)),
+        (1, geo(405.0, 0.0, 400.0, 300.0)),
+        (2, geo(405.0, 305.0, 400.0, 295.0)),
+    ];
+    assert_eq!(directional_neighbor(&items, &1, Direction::Down), Some(2));
+    assert_eq!(directional_neighbor(&items, &2, Direction::Up), Some(1));
+    assert_eq!(directional_neighbor(&items, &2, Direction::Left), Some(0));
+    assert_eq!(directional_neighbor(&items, &0, Direction::Left), None);
+}

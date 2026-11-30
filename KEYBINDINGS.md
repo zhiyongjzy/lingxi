@@ -1,0 +1,94 @@
+# 默认键位与试用
+
+`Super` 通常是键盘上的 Windows 键。新版键位可以用
+`lingxi --list-keybinds --config lingxi.example.toml` 查询，图形会话中用 Super+F1 查看。
+
+| 操作 | 按键 |
+| --- | --- |
+| 打开终端 / 应用启动器 | Super+Enter / Super+D |
+| 向左、右、上、下切焦点 | Super+方向键 |
+| 平铺窗口与该方向邻居交换；浮动窗口移动 50px | Super+Shift+方向键 |
+| 进入宽高调整模式 | Super+R |
+| 调整模式：宽度缩小 / 增大 | H / L，或 Left / Right |
+| 调整模式：高度缩小 / 增大 | K / J，或 Up / Down |
+| 完成调整 | Enter / Esc；点击、焦点或工作区改变也会结束 |
+| 最近使用窗口切换 | Alt+Tab / Alt+Shift+Tab，松开 Alt 选定 |
+| 关闭当前应用窗口 | Super+Q / Alt+F4 |
+| 全屏 / 浮动切换 | Super+F / Super+V |
+| 工作区 1–5 | Super+数字 |
+| 将窗口送到工作区 1–5 | Super+Shift+数字 |
+| 拖动浮动窗口；平铺窗口拖到目标后松开交换位置 | Super+鼠标左键 |
+| 调整浮动窗口或当前平铺分割 | Super+鼠标右键 |
+| 退出会话 | Super+Shift+E，然后松开修饰键，重新按 Enter 确认 |
+| 取消退出 | Esc 或点击 |
+| 查看帮助 | Super+F1，方向键翻页，Enter/Esc/点击关闭 |
+| 锁屏预留 | Super+L；默认只提示未启用 |
+
+调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
+关闭、启动应用和切换全屏/浮动只触发一次。
+
+宽高调整只改变当前窗口路径上最近的同轴分割。布局没有上下分割时，高度调整
+会提示没有匹配分割；达到尺寸限制也会显示提示。不会因此修改左右比例。
+一个分割两侧的窗口会一起变动，这是平铺保持填满区域的结果。
+
+键盘调整的 Esc 表示完成，保留已经调整的尺寸。鼠标手势的 Esc 表示取消，恢复
+开始手势时的几何；窗口或布局已经销毁、改变时不覆盖新的窗口结构。
+普通左键选择、右键菜单和应用的 Ctrl 快捷键继续交给应用。
+
+## 配置覆盖
+
+配置修改在下一次启动生效。单独添加一个键位会与默认值合并：
+
+```toml
+[[binds]]
+keys = "Super+Return"
+action = "exec"
+arg = "foot"
+
+[[binds]]
+keys = "Super+Q"
+action = "unbind"
+```
+
+完全自定义时，在配置开头、任何 `[section]` 前设置 `clear_default_binds = true`。
+重复的自定义键位、无效动作或参数会报错。
+可用动作是 `exec`、`close`、`quit`、`focus`、`move`、`mru`、`resize-mode`、
+`fullscreen`、`floating`、`workspace`、`movetoworkspace`、`lock`、`help`、
+`pointer-move`、`pointer-resize`。`unbind` 仅用于删除默认项。
+`focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
+工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
+
+```toml
+[input]
+resize_step = 10
+move_step = 50
+repeat_delay_ms = 350
+repeat_rate = 25
+experimental_internal_lock = false
+```
+
+内部锁屏尚未通过实际 PAM、VT 切换和挂起恢复验收，默认关闭。
+只有显式启用 `experimental_internal_lock` 才调用内部锁屏。
+Super+L 不作为普通方向键使用；自定义 HJKL 导航时应另外安排并验证锁屏键位。
+
+## 从旧键位迁移
+
+默认 Super+H/J/K 导航改为方向键；Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
+旧 `action="resize"` 比例参数会报错，请改成 `action="resize-mode"` 并删除 `arg`。
+旧默认 Super+Shift+Q 直接退出已移除；所有 `quit` 动作都打开确认界面。
+旧 Super+Escape 锁屏默认项改为 Super+L 预留。
+旧 `focus next/prev` 配置仍接受，但行为采用 MRU；旧 `swap next/prev` 仍可配置，
+默认移动方案使用空间方向。
+
+新版测试程序在 N100 的 `/home/jzy/code/lingxi-keybindings-20261130/target/release/lingxi`。
+旧会话和旧目录保留。请自行结束旧会话，再从本地可用 TTY 启动新版：
+
+```sh
+cd /home/jzy/code/lingxi-keybindings-20261130
+./target/release/lingxi --drm --config lingxi.example.toml --no-autostart
+```
+
+建议先打开三个终端，检查上下/左右焦点、交换位置、宽高调整及 Alt+Tab，
+再测试普通复制粘贴和右键菜单，最后检查退出确认。
+旧版仍通过 Super+Shift+Q 退出；进入新版后使用 Super+Shift+E 确认退出。
+笔记本部署仍留待最终确认。

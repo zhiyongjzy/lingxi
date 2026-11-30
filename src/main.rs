@@ -56,6 +56,20 @@ fn main() {
         })
     };
     config.no_autostart = options.no_autostart;
+    if options.list_keybinds {
+        for b in &config.binds {
+            println!(
+                "{:<30} {:<20} {}",
+                b.keys,
+                b.action,
+                b.arg.as_deref().unwrap_or("")
+            );
+        }
+        println!(
+            "\nResize mode: H/L or Left/Right = width; K/J or Up/Down = height; Shift = 5x; Enter/Esc = finish"
+        );
+        return;
+    }
     if options.check_config {
         if let Err(error) = config.validate() {
             eprintln!("{error}");
