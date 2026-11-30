@@ -63,6 +63,15 @@ The static Firefox page and terminal text were inspected in the screenshot.
 These numbers describe this short, mostly idle test; they are not a desktop
 performance benchmark or a result for physical monitors.
 
+Final release validation for source commit `8250c43` also passed. The 30-second
+run in `/tmp/lingxi-smoke-p5h84epq` kept both clients mapped, produced 1,839 loop
+iterations and 70 damaged frames, and sampled compositor RSS at 115,352 KiB
+(about 113 MiB). Its screenshot was inspected after export to PNG. Version/help,
+example-config checking, invalid-duration and missing-config exit paths passed.
+
+Release binary: `target/release/lingxi`, 9,128,112 bytes.
+SHA-256: `93baa5f7f4d00e99eafc9e39c706b44553fe5df096d890fdc7601c8c8ba45aea`.
+
 ## Trial commands
 
 From the isolated checkout:
@@ -135,3 +144,5 @@ user's key bindings with defaults.
 Source hashes were compared across hosts. Their clocks differ, so source transfers
 use N100's extraction time (`tar -m`) to avoid Cargo treating updated files as older
 than previous build artifacts. The original review snapshot is unchanged.
+The final integrity check matched all 16 original Rust source files against the
+initial snapshot; the original checkout still points to `39b01e2`.
