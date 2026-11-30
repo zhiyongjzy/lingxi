@@ -55,6 +55,16 @@ pub struct Controls {
     pub ime_suspended_for_super: bool,
 }
 
+impl Controls {
+    pub(crate) fn observe_super_shortcut(
+        &mut self,
+        mods: &smithay::input::keyboard::ModifiersState,
+    ) {
+        self.ime_suspended_for_super =
+            mods.logo || (self.ime_suspended_for_super && (mods.shift || mods.ctrl || mods.alt));
+    }
+}
+
 use crate::{
     compositor::LingxiState,
     layout::{Direction, directional_neighbor},

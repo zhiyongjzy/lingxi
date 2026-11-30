@@ -307,7 +307,7 @@ impl LingxiState {
         // The input method must not interpret its Shift as a language toggle.
         let (result, mods_changed) =
             keyboard.input_intercept(self, keycode, press_state, |state, mods, keysym| {
-                state.controls.ime_suspended_for_super = mods.logo;
+                state.controls.observe_super_shortcut(mods);
                 if press_state == KeyState::Released {
                     if state
                         .controls

@@ -21,19 +21,20 @@ and suspicious-use checks pass; advisory style warnings are retained.
 
 Regression tests cover all four letter directions, all four tiled swaps, floating
 movement and held-key repeat, consumed releases, custom unbind and application
-Ctrl+L/Alt+H delivery. Native Feibai testing also exercises desktop Super/Shift chords,
+Ctrl+L/Alt+H delivery. Native Feibai testing also exercises desktop Super/Shift chords in both modifier
+press/release orders,
 then confirms Chinese composition resumes and commits `你好`. The keyboard router
 updates XKB before coordinating text input and forwarding, so the IM grab cannot
 interpret desktop Shift chords as a language toggle. Super chords end pending preedit;
 already committed text is retained. No Feibai source or user configuration changes.
 
-HJKL release binary: 9,547,304 bytes, SHA-256
-`3da7131a4b8fd4ac712398b6c2a2d841d5493f26c7f74077608e92bea27ee201`.
+HJKL release binary: 9,547,312 bytes, SHA-256
+`41348a6c98affcf878ce500b0f1d31aa114627644434180c2085ade45d0deca0`.
 CLI checks confirm both HJKL and arrow aliases, Super+Alt+L lock reservation, and
 valid default/native-Feibai configurations. Full validation logs are in
 `/tmp/lingxi-hjkl-validation-20261130`.
 Firefox and Alacritty also passed a 30-second release trial, with both clients mapped;
-artifacts are in `/tmp/lingxi-hjkl-release-smoke-20261130`.
+artifacts are in `/tmp/lingxi-hjkl-release-final-20261130`.
 
 ## Native input method revision — 2026-11-30
 

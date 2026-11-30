@@ -1698,6 +1698,34 @@ fn feibai_native_composition_focus_forwarding_and_candidate_placement() {
     });
     type_nihao(&mut h);
     spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    // Modifier order must not matter: don't reactivate between releasing Super
+    // and releasing Shift, or an IM could mistake that Shift release for a toggle.
+    for (press, release) in [
+        ([42, 125], [125, 42]),
+        ([42, 125], [42, 125]),
+        ([125, 42], [125, 42]),
+    ] {
+        for code in press {
+            key(&mut h, code, true);
+        }
+        for code in [35, 36, 37, 38] {
+            tap(&mut h, code);
+        }
+        key(&mut h, release[0], false);
+        assert!(!h.state.input_method_active());
+        key(&mut h, release[1], false);
+        spin_until(&mut h, |h| {
+            h.state
+                .seat
+                .get_keyboard()
+                .unwrap()
+                .with_grab(|_, g| g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>())
+                .unwrap_or(false)
+        });
+        type_nihao(&mut h);
+        spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+        assert_eq!(h.state.floating_geo(&window).unwrap(), original_geo);
+    }
     if let Ok(directory) = std::env::var("LINGXI_IME_SNAPSHOT_DIR") {
         capture_input_method_scene(&h, std::path::Path::new(&directory));
     }

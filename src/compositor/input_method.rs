@@ -122,10 +122,10 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn refresh_input_method(&mut self) {
-        self.controls.ime_suspended_for_super = self
-            .seat
-            .get_keyboard()
-            .is_some_and(|keyboard| keyboard.modifier_state().logo);
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            self.controls
+                .observe_super_shortcut(&keyboard.modifier_state());
+        }
         let focus = self
             .seat
             .get_keyboard()

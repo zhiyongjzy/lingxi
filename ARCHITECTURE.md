@@ -105,4 +105,4 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 默认 HJKL 与方向键映射到相同的 Focus/Move 方向动作；Shift 表示移动，锁屏预留为
 Super+Alt+L。键盘路由先用 input_intercept 更新 XKB 与检查绑定，再协调文本输入焦点，
 最后 input_forward 转发未消费事件。Super 组合键期间暂时清空文本焦点、解除 IM grab，
-保证 Shift 不进入输入法的单键切换逻辑；松开后通过 text-input enter 重新激活。
+保证 Shift 不进入输入法的单键切换逻辑；全部修饰键松开后通过 text-input enter 重新激活。
