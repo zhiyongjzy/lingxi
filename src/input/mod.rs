@@ -946,10 +946,13 @@ impl LingxiState {
             let Some(window_loc) = self.space.element_location(&window) else {
                 continue;
             };
+            // Space locations refer to visible window geometry. Surface-tree
+            // hit testing, like rendering, is relative to the root surface.
+            let surface_origin = window_loc - window.geometry().loc;
             if let Some((surface, loc)) =
-                window.surface_under(pos - window_loc.to_f64(), WindowSurfaceType::ALL)
+                window.surface_under(pos - surface_origin.to_f64(), WindowSurfaceType::ALL)
             {
-                return Some((surface, (window_loc + loc).to_f64()));
+                return Some((surface, (surface_origin + loc).to_f64()));
             }
         }
 

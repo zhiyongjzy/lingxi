@@ -36,6 +36,7 @@ enum Request {
     Unmap(u32),
     Destroy(u32),
     Limits(u32, i32, i32, i32, i32),
+    Geometry(u32, i32, i32, i32, i32),
     Text(bool),
     WantText(bool),
     TextCursor(i32, i32, i32, i32),
@@ -242,6 +243,7 @@ struct TestClient {
 struct ProtocolEvents {
     keys: Vec<(u32, bool)>,
     buttons: Vec<(u32, bool)>,
+    pointer_positions: Vec<(f64, f64)>,
     close: Vec<u32>,
     commits: Vec<String>,
     preedit: Vec<String>,
@@ -317,16 +319,31 @@ impl Dispatch<wl_pointer::WlPointer, ()> for TestClient {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Button {
-            button,
-            state: button_state,
-            ..
-        } = event
-        {
-            state.events.lock().unwrap().buttons.push((
+        let mut events = state.events.lock().unwrap();
+        match event {
+            wl_pointer::Event::Enter {
+                surface_x,
+                surface_y,
+                ..
+            }
+            | wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                events.pointer_positions.push((surface_x, surface_y));
+            }
+            wl_pointer::Event::Button {
                 button,
-                button_state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
-            ));
+                state: button_state,
+                ..
+            } => {
+                events.buttons.push((
+                    button,
+                    button_state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ));
+            }
+            _ => {}
         }
     }
 }
@@ -578,6 +595,12 @@ impl Harness {
                         let w = &windows[&id];
                         w.top.set_min_size(minw, minh);
                         w.top.set_max_size(maxw, maxh);
+                        w.surface.commit();
+                        id
+                    }
+                    Request::Geometry(id, x, y, width, height) => {
+                        let w = &windows[&id];
+                        w.xdg.set_window_geometry(x, y, width, height);
                         w.surface.commit();
                         id
                     }
@@ -1417,6 +1440,172 @@ fn motion(h: &mut Harness, dx: f64, dy: f64) {
         },
     );
 }
+
+fn assert_client_pointer_position(
+    h: &mut Harness,
+    id: u32,
+    screen: smithay::utils::Point<f64, smithay::utils::Logical>,
+    expected: (f64, f64),
+) {
+    let window = h.window(id);
+    let (surface, _) = h
+        .state
+        .surface_under(screen)
+        .expect("point must hit the client");
+    assert_eq!(surface, *window.toplevel().unwrap().wl_surface());
+    for absolute in [false, true] {
+        h.events.lock().unwrap().pointer_positions.clear();
+        if absolute {
+            let output = h.state.space.outputs().next().unwrap();
+            let size = h.state.space.output_geometry(output).unwrap().size;
+            h.state.handle_input::<super::test_input::TestBackend>(
+                smithay::backend::input::InputEvent::PointerMotionAbsolute {
+                    event: super::test_input::TestAbsoluteMotion {
+                        x: screen.x / f64::from(size.w),
+                        y: screen.y / f64::from(size.h),
+                    },
+                },
+            );
+        } else {
+            let delta = screen - h.state.pointer_location;
+            motion(h, delta.x, delta.y);
+        }
+        h.request(Request::Sync);
+        let actual = *h
+            .events
+            .lock()
+            .unwrap()
+            .pointer_positions
+            .last()
+            .expect("client must receive pointer coordinates");
+        // wl_pointer uses 24.8 fixed point; allow one wire unit for rounding
+        // after the absolute route normalizes and transforms its coordinates.
+        assert!(
+            (actual.0 - expected.0).abs() <= 1.0 / 256.0
+                && (actual.1 - expected.1).abs() <= 1.0 / 256.0,
+            "absolute={absolute}: expected {expected:?}, received {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn pointer_geometry_offsets_preserve_client_coordinates_and_surface_edges() {
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    let id = h.request(Request::Create(true));
+    let window = h.window(id);
+    // Exercise normal geometry changes, fullscreen, and restoration to tiling.
+    for (inset, fullscreen) in [
+        ((12, 8), false),
+        ((0, 0), false),
+        ((0, 0), true),
+        ((12, 8), false),
+    ] {
+        h.request(Request::Geometry(id, inset.0, inset.1, 40, 40));
+        h.state.set_fullscreen(&window, fullscreen);
+        h.request(Request::Sync);
+        h.request(Request::Map(id)); // Commit the configure acknowledgement.
+        assert_eq!(h.state.visible_fullscreen() == Some(&window), fullscreen);
+        assert_eq!(window.geometry().loc, inset.into());
+        let content = h.state.space.element_location(&window).unwrap();
+        let screen = (
+            f64::from(content.x - inset.0) + 32.25,
+            f64::from(content.y - inset.1) + 24.5,
+        )
+            .into();
+        assert_client_pointer_position(&mut h, id, screen, (32.25, 24.5));
+    }
+
+    // Move the root away from output edges so all four input edges are visible.
+    h.state.toggle_floating();
+    h.state.set_floating_geo(
+        &window,
+        crate::layout::WindowGeometry {
+            x: 300.0,
+            y: 200.0,
+            width: 500.0,
+            height: 400.0,
+        },
+        true,
+    );
+    for local in [(1.0, 32.0), (32.0, 1.0), (63.0, 32.0), (32.0, 63.0)] {
+        let screen = (288.0 + local.0, 192.0 + local.1).into();
+        assert_client_pointer_position(&mut h, id, screen, local);
+    }
+    // The buffer is 64x64 with its default full-buffer input region.
+    for local in [(-1.0, 32.0), (32.0, -1.0), (64.0, 32.0), (32.0, 64.0)] {
+        assert!(
+            h.state
+                .surface_under((288.0 + local.0, 192.0 + local.1).into())
+                .is_none()
+        );
+    }
+    h.events.lock().unwrap().buttons.clear();
+    button(&mut h, 0x110, true);
+    button(&mut h, 0x110, false);
+    h.request(Request::Sync);
+    assert_eq!(h.focus_id(), Some(id));
+    assert_eq!(
+        h.events.lock().unwrap().buttons,
+        [(0x110, true), (0x110, false)]
+    );
+}
+
+#[test]
+#[ignore = "requires a readable render node; uses no desktop output or seat"]
+fn n100_offscreen_gpu_pointer_geometry_matches_rendered_client() {
+    use smithay::backend::{
+        allocator::gbm::GbmDevice,
+        egl::{EGLContext, EGLDisplay},
+        renderer::{
+            element::{Element, Id},
+            gles::GlesRenderer,
+        },
+    };
+    use smithay::utils::DeviceFd;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/dri/renderD128")
+        .unwrap();
+    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file))).unwrap();
+    // SAFETY: rendering remains on this thread with the live GBM render device.
+    let display = unsafe { EGLDisplay::new(gbm) }.unwrap();
+    let context = EGLContext::new(&display).unwrap();
+    let mut renderer = unsafe { GlesRenderer::new(context) }.unwrap();
+    let shaders = crate::renderer::shaders::LingxiShaders::compile(&mut renderer);
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    let id = h.request(Request::Create(true));
+    let window = h.window(id);
+    let output = h.state.space.outputs().next().unwrap().clone();
+    let root_id = Id::from_wayland_resource(window.toplevel().unwrap().wl_surface());
+
+    for (inset, fullscreen) in [((12, 8), false), ((0, 0), false), ((0, 0), true)] {
+        h.request(Request::Geometry(id, inset.0, inset.1, 40, 40));
+        h.state.set_fullscreen(&window, fullscreen);
+        h.request(Request::Sync);
+        h.request(Request::Map(id));
+        assert_eq!(h.state.visible_fullscreen() == Some(&window), fullscreen);
+        assert_eq!(window.geometry().loc, inset.into());
+        let elements =
+            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, None);
+        let root = elements
+            .iter()
+            .find(|e| e.id() == &root_id)
+            .expect("scene must contain the real client root");
+        let drawn = root.geometry(1.0.into());
+        // Obtain the screen position from production rendering, independently
+        // of the hit-testing implementation and the layout's stored location.
+        let screen = (
+            f64::from(drawn.loc.x) + 32.25,
+            f64::from(drawn.loc.y) + 24.5,
+        )
+            .into();
+        assert_client_pointer_position(&mut h, id, screen, (32.25, 24.5));
+    }
+}
+
 #[test]
 fn tiled_mouse_resize_and_move_use_production_pointer_route() {
     let mut h = Harness::new();

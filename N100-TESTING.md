@@ -9,6 +9,44 @@ existing map-time focus edits and `.bak2` files intact. Development uses branch
 `codex/stabilize-n100-20261128` and a separate N100 checkout at
 `/home/jzy/code/lingxi-stabilize-20261128`.
 
+## Pointer geometry correction — 2026-11-30
+
+Isolated repair checkout: `/home/jzy/code/lingxi-pointer-fix-20261130`, based on
+the complete HJKL/native-IME revision `b3c341a`.
+
+Window hit testing now uses the root-surface origin, matching the renderer:
+`space.element_location(window) - window.geometry().loc`. Previously, nonzero
+client decoration/shadow offsets displaced pointer coordinates and input bounds.
+Zero-origin windows, including typical fullscreen clients, hid the defect.
+
+All **61 tests pass**, including the existing Feibai/GPU tests and two new pointer
+regressions. The new tests fail on the old implementation with an error exactly
+equal to the geometry offset. They verify real Wayland client coordinates through
+both relative and absolute input routes, geometry changes, fullscreen/restoration,
+floating placement, all four surface edges, outside-surface rejection and clicks.
+The GPU regression obtains its screen position from the production render element
+and compares it with the client's actual `wl_pointer` events. Clippy correctness
+and suspicious-use checks pass.
+
+The repair release also passed a 30-second isolated Firefox/Alacritty trial with
+both native clients mapped. Binary: 9,547,408 bytes, SHA-256
+`3f1c193de387582e704203a9761959650886556710e53e22d78fc215a21203a5`.
+
+Validation logs: `/tmp/lingxi-pointer-fix-validation-rcbf8e8n`.
+Automated validation kept the previous session and its executable intact. To try the repair,
+end the old session with Super+Shift+E, release modifiers, then press Enter. From
+a local available TTY:
+
+```sh
+cd /home/jzy/code/lingxi-pointer-fix-20261130
+./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+```
+
+Open Firefox and another window, then verify tab-close buttons, text selection,
+menus and scrollbars in the tiled Firefox window. Repeat after entering and
+leaving fullscreen. The user confirmed that the reported Firefox pointer offset
+is resolved in the repair version on the N100 desktop.
+
 ## HJKL defaults — 2026-11-30
 
 Branch `codex/hjkl-20261130`, isolated checkout `/home/jzy/code/lingxi-hjkl-20261130`,

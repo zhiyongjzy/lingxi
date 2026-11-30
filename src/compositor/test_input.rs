@@ -71,7 +71,7 @@ impl InputBackend for TestBackend {
     type PointerButtonEvent = TestButton;
     type PointerAxisEvent = UnusedEvent;
     type PointerMotionEvent = TestMotion;
-    type PointerMotionAbsoluteEvent = UnusedEvent;
+    type PointerMotionAbsoluteEvent = TestAbsoluteMotion;
     type GestureSwipeBeginEvent = UnusedEvent;
     type GestureSwipeUpdateEvent = UnusedEvent;
     type GestureSwipeEndEvent = UnusedEvent;
@@ -126,3 +126,32 @@ impl PointerMotionEvent<TestBackend> for TestMotion {
         self.delta()
     }
 }
+
+/// Normalized coordinates exercise the production winit input path.
+pub struct TestAbsoluteMotion {
+    pub x: f64,
+    pub y: f64,
+}
+impl Event<TestBackend> for TestAbsoluteMotion {
+    fn time(&self) -> u64 {
+        1000
+    }
+    fn device(&self) -> TestDevice {
+        TestDevice
+    }
+}
+impl AbsolutePositionEvent<TestBackend> for TestAbsoluteMotion {
+    fn x(&self) -> f64 {
+        self.x
+    }
+    fn y(&self) -> f64 {
+        self.y
+    }
+    fn x_transformed(&self, width: i32) -> f64 {
+        self.x * f64::from(width)
+    }
+    fn y_transformed(&self, height: i32) -> f64 {
+        self.y * f64::from(height)
+    }
+}
+impl PointerMotionAbsoluteEvent<TestBackend> for TestAbsoluteMotion {}
