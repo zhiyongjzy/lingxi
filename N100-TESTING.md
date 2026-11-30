@@ -9,6 +9,32 @@ existing map-time focus edits and `.bak2` files intact. Development uses branch
 `codex/stabilize-n100-20261128` and a separate N100 checkout at
 `/home/jzy/code/lingxi-stabilize-20261128`.
 
+## Native input method revision — 2026-11-30
+
+Branch `codex/feibai-20261130`, isolated checkout `/home/jzy/code/lingxi-feibai-20261130`.
+Only Lingxi changed. Feibai remains an independently started program on its original
+source commit and executable. The prior Lingxi checkouts/binaries and original repository remain intact.
+
+**57 tests pass**, including the existing GPU test and real independent Feibai integration.
+The latter uses an isolated minimal dictionary/profile/socket to verify composition and
+`nihao → 你好`, virtual Ctrl+C forwarding, focus transitions and ordinary keys without text input,
+re-enabling composition, candidate placement during floating moves, bottom-edge avoidance,
+modal input suspension and recovery after Feibai disconnects. Separate tests verify the
+configured executable sees both privileged managers while other programs do not, and
+virtual keys do not reach applications during quit/help UI or internal lock.
+
+Full logs and a real Feibai candidate GPU screenshot are in
+`/tmp/lingxi-feibai-validation-20261130`. Clippy correctness/suspicious checks pass.
+Use `lingxi.feibai-n100.toml` to enable the current Feibai executable explicitly;
+`lingxi.example.toml` keeps the whitelist empty by default. See [INPUT-METHOD.md](INPUT-METHOD.md).
+
+Native IM release: 9,552,888 bytes, SHA-256
+`eca9230ff2becee927472cbb6eb0a6d8f63368ef21a0d181a5f7c65b485e41a2`.
+The subsequent Firefox/Alacritty release trial passed for 30 seconds with both clients
+mapped, 1,845 loops and 71 damaged frames. Sampled compositor RSS was 120,736 KiB.
+Artifacts: `/tmp/lingxi-feibai-release-smoke-20261130`. These are idle-trial observations.
+Feibai stayed clean on `b47acc2`; its existing executable was used throughout.
+
 ## Default shortcut revision — 2026-11-30
 
 New branch: `codex/keybindings-20261130`, based on `bfaff44`.

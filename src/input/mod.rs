@@ -198,10 +198,14 @@ impl LingxiState {
         smithay::wayland::selection::primary_selection::set_primary_focus::<Self>(
             &dh, &self.seat, client,
         );
+        self.refresh_input_method();
     }
 
     /// 处理来自后端的输入事件
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if !self.locked {
+            self.refresh_input_method();
+        }
         // 任何输入都可能改变画面 (光标移动/焦点/动作) → 标记重绘
         self.needs_render = true;
         if self.locked {
@@ -510,6 +514,7 @@ impl LingxiState {
             }
             Action::PointerMove | Action::PointerResize | Action::Noop => {}
         }
+        self.refresh_input_method();
         self.mark_dirty();
     }
 
@@ -522,17 +527,26 @@ impl LingxiState {
             tracing::warn!("child launch attempted before socket setup");
             return;
         };
-        match std::process::Command::new("sh")
+        let mut command = std::process::Command::new("sh");
+        command
             .args(["-c", cmd])
             .env("WAYLAND_DISPLAY", socket)
+            .env("XDG_CURRENT_DESKTOP", "Lingxi")
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env_remove("WAYLAND_SOCKET")
             .env("GDK_BACKEND", "wayland")
             .env("QT_QPA_PLATFORM", "wayland")
             .env_remove("DISPLAY")
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
+            .stderr(std::process::Stdio::null());
+        if !self.config.input_method.trusted_executables.is_empty() {
+            command
+                .env("GTK_IM_MODULE", "wayland")
+                .env_remove("QT_IM_MODULE")
+                .env_remove("XMODIFIERS");
+        }
+        match command.spawn() {
             Ok(child) => self.children.push(child),
             Err(error) => tracing::warn!("child launch failed: {error}"),
         }

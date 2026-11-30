@@ -45,6 +45,7 @@ pam-sys = "0.5"
 libc = "0.2"
 
 [dev-dependencies]
+wayland-protocols-misc = { version = "0.3", features = ["client"] }
 wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client"] }
 wayland-protocols-wlr = { version = "0.3", features = ["client"] }

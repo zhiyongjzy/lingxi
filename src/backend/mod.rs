@@ -2,5 +2,5 @@
 
 pub mod drm_backend;
 pub mod headless_backend;
-mod runtime;
+pub(crate) mod runtime;
 pub mod winit_backend;

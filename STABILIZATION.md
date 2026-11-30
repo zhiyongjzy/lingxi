@@ -44,3 +44,8 @@ The 2026-11-30 shortcut revision is documented in KEYBINDINGS.md and N100-TESTIN
 It adds per-node split ratios, spatial navigation/movement, MRU switching, configurable
 mouse actions, repeat/release tracking, visible resize/help/quit UI and confirmed quitting.
 Internal locking is disabled by default pending physical acceptance.
+
+The native input method revision adds explicit executable authorization shared by all
+backends, text-input focus cleanup, inactive IM grab release, modal/lock virtual-key
+isolation and candidate placement/frame callbacks. It keeps Feibai independent and
+requires no Feibai source changes; see INPUT-METHOD.md.

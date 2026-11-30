@@ -77,7 +77,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     event_loop
         .handle()
         .insert_source(socket, |stream, _, data| {
-            accept_client(&data.display, stream);
+            accept_client(&data.state, &data.display, stream);
         })?;
     // Machine-readable readiness goes to stdout; diagnostic logs use stderr.
     println!("LINGXI_WAYLAND_DISPLAY={}", name.to_string_lossy());

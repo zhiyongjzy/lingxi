@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前版本有 **52 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前版本有 **57 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 ## 架构
@@ -70,7 +70,7 @@ cargo build --locked --release
 python3 scripts/headless-smoke.py --seconds 30
 ```
 
-N100 的独立测试仓库是 `/home/jzy/code/lingxi-keybindings-20261130`。
+N100 的独立测试仓库是 `/home/jzy/code/lingxi-feibai-20261130`。
 原仓库 `/home/jzy/code/lingxi` 保持原样。
 
 新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + 方向键**；
@@ -83,8 +83,9 @@ N100 的独立测试仓库是 `/home/jzy/code/lingxi-keybindings-20261130`。
 内部锁屏默认关闭，Super+L 会提示未启用；仅在显式配置
 `input.experimental_internal_lock = true` 后使用。内置锁屏的认证使用系统现有的 `login` PAM 策略，运行在后台线程。
 目前尚未验证实际密码认证、VT 切换和挂起恢复的完整安全行为，不能据此
-认定它可保护公司会话。`ext-session-lock`、虚拟键盘、input-method-v2 暂不
-发布；因此 swaylock/hyprlock、fcitx5 的相应集成尚不可用。
+认定它可保护公司会话。`ext-session-lock` 仍不发布，因此 swaylock/hyprlock 尚不可用。
+`input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
+默认白名单为空；输入法保持独立启动，飞白代码及 GNOME/IBus 逻辑保持原样。
 DMA-BUF 只在渲染器成功导入后接受。
 
 ## 配置

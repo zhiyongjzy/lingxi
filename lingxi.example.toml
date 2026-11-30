@@ -59,3 +59,9 @@ experimental_internal_lock = false
 # [[binds]]
 # keys = "Super+Q"
 # action = "unbind"
+
+[input_method]
+# 手动启动、用户服务启动均可；只授权列出的实际可执行文件。
+# 空列表不开放 input-method-v2 / virtual-keyboard-v1。
+# trusted_executables = ["/absolute/path/to/feibai"]
+trusted_executables = []

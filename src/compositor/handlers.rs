@@ -33,7 +33,6 @@ use smithay::{
 };
 
 use super::{ClientState, LingxiState, ManagedWindow};
-use smithay::wayland::text_input::TextInputSeat;
 
 // ========== Buffer ==========
 
@@ -362,15 +361,8 @@ impl SeatHandler for LingxiState {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
-        // 同步 text-input focus: 键盘焦点变化时更新 text_input 的 enter/leave
-        let text_input = seat.text_input();
-        if let Some(surface) = focused {
-            text_input.set_focus(Some(surface.clone()));
-            text_input.enter();
-        } else {
-            text_input.leave();
-            text_input.set_focus(None);
-        }
+        let _ = seat;
+        self.set_text_input_focus(focused.cloned());
     }
 }
 
@@ -518,9 +510,48 @@ delegate_text_input_manager!(LingxiState);
 
 // ========== Virtual Keyboard ==========
 
-use smithay::delegate_virtual_keyboard_manager;
-
-delegate_virtual_keyboard_manager!(LingxiState);
+use smithay::{
+    reexports::{
+        wayland_protocols_misc::zwp_virtual_keyboard_v1::server::{
+            zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1,
+            zwp_virtual_keyboard_v1::{self, ZwpVirtualKeyboardV1},
+        },
+        wayland_server::{DataInit, Dispatch, DisplayHandle},
+    },
+    wayland::virtual_keyboard::{
+        VirtualKeyboardManagerGlobalData, VirtualKeyboardManagerState, VirtualKeyboardUserData,
+    },
+};
+smithay::reexports::wayland_server::delegate_global_dispatch!(LingxiState: [ZwpVirtualKeyboardManagerV1: VirtualKeyboardManagerGlobalData] => VirtualKeyboardManagerState);
+smithay::reexports::wayland_server::delegate_dispatch!(LingxiState: [ZwpVirtualKeyboardManagerV1: ()] => VirtualKeyboardManagerState);
+impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiState {
+    fn request(
+        state: &mut Self,
+        client: &Client,
+        resource: &ZwpVirtualKeyboardV1,
+        request: zwp_virtual_keyboard_v1::Request,
+        data: &VirtualKeyboardUserData<Self>,
+        dh: &DisplayHandle,
+        data_init: &mut DataInit<'_, Self>,
+    ) {
+        // A bound manager stays bound during lock and modal UI. Do not let late
+        // virtual key/modifier requests reach the application behind those UIs.
+        if (state.locked || state.controls.mode != crate::input::controls::Mode::Normal)
+            && matches!(
+                request,
+                zwp_virtual_keyboard_v1::Request::Key { .. }
+                    | zwp_virtual_keyboard_v1::Request::Modifiers { .. }
+            )
+        {
+            return;
+        }
+        <VirtualKeyboardManagerState as Dispatch<
+            ZwpVirtualKeyboardV1,
+            VirtualKeyboardUserData<Self>,
+            Self,
+        >>::request(state, client, resource, request, data, dh, data_init);
+    }
+}
 
 // External session-lock is not published. Only the internal authentication path
 // may end an internal lock; callbacks remain fail-closed even if called directly.

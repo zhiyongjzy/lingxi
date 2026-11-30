@@ -363,28 +363,17 @@ pub fn build_scene(
         }
     }
 
-    // --- IME popup (fcitx5 候选词窗口, 位于光标下方) ---
-    // popup.location() 已经包含 parent surface 的屏幕位置 + 光标矩形偏移，
-    // 不需要再手动加 win_loc（否则会 double-count）。
-    if let Some(ref popup) = state.ime_popup {
-        if popup.alive() {
-            let pos = popup.location();
-            let cursor_height = popup.text_input_rectangle().size.h;
-            let render_loc: SmithayPoint<i32, Physical> = (
-                pos.x,
-                pos.y + cursor_height + 4, // 候选词框放在光标下方
-            )
-                .into();
-            let popup_elements = render_elements_from_surface_tree(
-                renderer,
-                popup.wl_surface(),
-                render_loc,
-                Scale::from(1.0f64),
-                1.0,
-                Kind::Unspecified,
-            );
-            elements.extend(popup_elements.into_iter().map(LingxiRenderElement::Surface));
-        }
+    // Cursor rectangles are parent-local; placement uses current screen geometry.
+    if let (Some(popup), Some(pos)) = (&state.ime_popup, state.input_popup_location()) {
+        let popup_elements = render_elements_from_surface_tree(
+            renderer,
+            popup.wl_surface(),
+            pos.to_physical_precise_round(Scale::from(1.0f64)),
+            Scale::from(1.0f64),
+            1.0,
+            Kind::Unspecified,
+        );
+        elements.extend(popup_elements.into_iter().map(LingxiRenderElement::Surface));
     }
 
     // --- 上层 layer (Overlay/Top) ---
@@ -641,6 +630,19 @@ pub fn send_frames(state: &LingxiState, output: &Output) {
     let time = state.start_time.elapsed();
     for window in state.space.elements() {
         window.send_frame(output, time, Some(Duration::from_millis(16)), |_, _| None);
+    }
+    if let Some(popup) = state
+        .ime_popup
+        .as_ref()
+        .filter(|_| state.input_popup_location().is_some())
+    {
+        smithay::desktop::utils::send_frames_surface_tree(
+            popup.wl_surface(),
+            output,
+            time,
+            Some(Duration::from_millis(16)),
+            |_, _| None,
+        );
     }
     let layer_map = layer_map_for_output(output);
     for layer_surface in layer_map.layers() {

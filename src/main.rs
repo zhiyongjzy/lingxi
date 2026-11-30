@@ -55,6 +55,12 @@ fn main() {
             std::process::exit(2);
         })
     };
+    if let Err(error) = compositor::input_method::InputMethodPolicy::from_paths(
+        &config.input_method.trusted_executables,
+    ) {
+        eprintln!("{error}");
+        std::process::exit(2);
+    }
     config.no_autostart = options.no_autostart;
     if options.list_keybinds {
         for b in &config.binds {

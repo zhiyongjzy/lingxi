@@ -1,0 +1,67 @@
+# 灵犀 (lingxi) 示例配置
+# 复制到 ~/.config/lingxi/lingxi.toml 后按需修改
+
+[general]
+border_size = 2
+gaps_inner = 5
+gaps_outer = 10
+# 光标大小 (Adwaita 提供 24/30/36/48/72/96)
+cursor_size = 24
+# 焦点窗口边框颜色 (RGBA, 0.0~1.0) — 默认青色发光
+active_border_color = [0.0, 0.9, 0.8, 1.0]
+inactive_border_color = [0.3, 0.3, 0.3, 1.0]
+
+[animations]
+enabled = true
+window_open_ms = 200
+window_close_ms = 150
+workspace_switch_ms = 300
+
+[layout]
+split_ratio = 0.5
+
+[decoration]
+# 圆角半径 (px)，设为 0 关闭圆角
+rounding = 10
+# 模糊 (需壁纸或半透明窗口才可见；当前为预留开关)
+blur_enabled = false
+blur_size = 8
+blur_passes = 2
+# 投影
+shadow_enabled = true
+shadow_range = 15
+shadow_color = [0.0, 0.0, 0.0, 0.5]
+shadow_offset_x = 0.0
+shadow_offset_y = 4.0
+
+[input]
+resize_step = 10
+move_step = 50
+repeat_delay_ms = 350
+repeat_rate = 25
+# 内部锁屏尚未通过实机认证、VT 和挂起恢复验收，默认不启用
+experimental_internal_lock = false
+
+# 快捷键：与默认值合并；相同按键覆盖默认，action="unbind" 删除默认项。
+# 完全自定义时把 clear_default_binds = true 放在文件开头（任何 [section] 前）。
+# Super+方向键切焦点；Super+Shift+方向键移动/交换；Super+R 调整宽高。
+# Super+F1 查看有效键位；Super+Shift+E 弹出退出确认。
+# 命令行 --list-keybinds 也能查询。详见 KEYBINDINGS.md。
+# [[binds]]
+# keys = "Super+Return"
+# action = "exec"
+# arg = "alacritty"
+#
+# [[binds]]
+# keys = "Super+F"
+# action = "fullscreen"
+
+# [[binds]]
+# keys = "Super+Q"
+# action = "unbind"
+
+[input_method]
+# 手动启动、用户服务启动均可；只授权列出的实际可执行文件。
+# 空列表不开放 input-method-v2 / virtual-keyboard-v1。
+# trusted_executables = ["/absolute/path/to/feibai"]
+trusted_executables = ["/home/jzy/code/feibai/target/release/feibai"]

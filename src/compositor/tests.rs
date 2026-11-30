@@ -18,6 +18,14 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols::wp::text_input::zv3::client::{
+    zwp_text_input_manager_v3, zwp_text_input_v3,
+};
+use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2;
+use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
+    zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
+};
+
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 enum Request {
@@ -28,6 +36,10 @@ enum Request {
     Unmap(u32),
     Destroy(u32),
     Limits(u32, i32, i32, i32, i32),
+    Text(bool),
+    WantText(bool),
+    TextCursor(i32, i32, i32, i32),
+    VirtualKeys(Vec<(u32, u32)>),
     Sync,
     Stop,
 }
@@ -222,12 +234,18 @@ fn shm_buffer(
 struct TestClient {
     globals: Vec<String>,
     events: Arc<std::sync::Mutex<ProtocolEvents>>,
+    keymap: Option<(std::fs::File, u32)>,
+    text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
+    want_text: bool,
 }
 #[derive(Default)]
 struct ProtocolEvents {
     keys: Vec<(u32, bool)>,
     buttons: Vec<(u32, bool)>,
     close: Vec<u32>,
+    commits: Vec<String>,
+    preedit: Vec<String>,
+    text_focus: Vec<(u32, bool)>,
 }
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
     fn event(
@@ -238,16 +256,55 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_keyboard::Event::Key {
-            key,
-            state: key_state,
-            ..
-        } = event
-        {
-            state.events.lock().unwrap().keys.push((
+        match event {
+            wl_keyboard::Event::Key {
+                key,
+                state: key_state,
+                ..
+            } => state.events.lock().unwrap().keys.push((
                 key,
                 key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
-            ));
+            )),
+            wl_keyboard::Event::Keymap { fd, size, .. } => state.keymap = Some((fd.into(), size)),
+            _ => {}
+        }
+    }
+}
+delegate_noop!(TestClient: ignore zwp_text_input_manager_v3::ZwpTextInputManagerV3);
+delegate_noop!(TestClient: ignore zwp_input_method_manager_v2::ZwpInputMethodManagerV2);
+delegate_noop!(TestClient: ignore zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1);
+delegate_noop!(TestClient: ignore zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1);
+impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &zwp_text_input_v3::ZwpTextInputV3,
+        event: zwp_text_input_v3::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut log = state.events.lock().unwrap();
+        match event {
+            zwp_text_input_v3::Event::CommitString { text } => {
+                log.commits.push(text.unwrap_or_default())
+            }
+            zwp_text_input_v3::Event::PreeditString { text, .. } => {
+                log.preedit.push(text.unwrap_or_default())
+            }
+            zwp_text_input_v3::Event::Enter { surface } => {
+                log.text_focus.push((surface.id().protocol_id(), true));
+                if state.want_text
+                    && let Some(text) = &state.text_input
+                {
+                    text.enable();
+                    text.set_cursor_rectangle(10, 20, 2, 18);
+                    text.commit();
+                }
+            }
+            zwp_text_input_v3::Event::Leave { surface } => {
+                log.text_focus.push((surface.id().protocol_id(), false))
+            }
+            _ => {}
         }
     }
 }
@@ -346,13 +403,17 @@ struct Harness {
     client: Option<std::thread::JoinHandle<()>>,
     globals: Vec<String>,
     events: Arc<std::sync::Mutex<ProtocolEvents>>,
+    listener: Option<std::os::unix::net::UnixListener>,
+    global_names: HashMap<String, u32>,
 }
 impl Harness {
     fn new() -> Self {
+        Self::with_config(LingxiConfig::default())
+    }
+    fn with_config(mut config: LingxiConfig) -> Self {
         let display = Display::new().unwrap();
         let event_loop: smithay::reexports::calloop::EventLoop<()> =
             smithay::reexports::calloop::EventLoop::try_new().unwrap();
-        let mut config = LingxiConfig::default();
         config.animations.enabled = false;
         config.no_autostart = true;
         let mut state = LingxiState::new(&display, event_loop.get_signal(), config);
@@ -379,15 +440,7 @@ impl Harness {
         output.create_global::<LingxiState>(&display.handle());
         state.space.map_output(&output, (0, 0));
         let (server, client) = UnixStream::pair().unwrap();
-        display
-            .handle()
-            .insert_client(
-                server,
-                Arc::new(ClientState {
-                    compositor_state: CompositorClientState::default(),
-                }),
-            )
-            .unwrap();
+        crate::backend::runtime::accept_client(&state, &display, server);
         let (sender, receiver) = mpsc::channel();
         let (reply, replies) = mpsc::channel();
         let (global_sender, global_receiver) = mpsc::channel();
@@ -403,12 +456,24 @@ impl Harness {
             client.globals = globals
                 .contents()
                 .with_list(|list| list.iter().map(|g| g.interface.clone()).collect());
-            global_sender.send(client.globals.clone()).unwrap();
+            let global_names = globals.contents().with_list(|list| {
+                list.iter()
+                    .map(|g| (g.interface.clone(), g.name))
+                    .collect::<HashMap<_, _>>()
+            });
+            global_sender
+                .send((client.globals.clone(), global_names))
+                .unwrap();
             let qh = queue.handle();
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
             let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
             let _keyboard = seat.get_keyboard(&qh, ());
             let _pointer = seat.get_pointer(&qh, ());
+            let text_manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
+                globals.bind(&qh, 1..=1, ()).unwrap();
+            let text_input = text_manager.get_text_input(&seat, &qh, ());
+            client.text_input = Some(text_input.clone());
+            let mut virtual_keyboard: Option<zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1> = None;
             let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
             let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
             let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
@@ -516,6 +581,41 @@ impl Harness {
                         w.surface.commit();
                         id
                     }
+                    Request::WantText(enabled) => {
+                        client.want_text = enabled;
+                        0
+                    }
+                    Request::Text(enabled) => {
+                        client.want_text = enabled;
+                        if enabled {
+                            text_input.enable();
+                            text_input.set_cursor_rectangle(10, 20, 2, 18);
+                        } else {
+                            text_input.disable();
+                        }
+                        text_input.commit();
+                        0
+                    }
+                    Request::TextCursor(x, y, w, h) => {
+                        text_input.set_cursor_rectangle(x, y, w, h);
+                        text_input.commit();
+                        0
+                    }
+                    Request::VirtualKeys(keys) => {
+                        use std::os::fd::AsFd;
+                        if virtual_keyboard.is_none() {
+                            let manager:zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1=globals.bind(&qh,1..=1,()).unwrap();
+                            let vk = manager.create_virtual_keyboard(&seat, &qh, ());
+                            let (file, size) =
+                                client.keymap.as_ref().expect("keyboard must have a keymap");
+                            vk.keymap(wl_keyboard::KeymapFormat::XkbV1 as u32, file.as_fd(), *size);
+                            virtual_keyboard = Some(vk);
+                        }
+                        for (key, state) in keys {
+                            virtual_keyboard.as_ref().unwrap().key(1000, key, state);
+                        }
+                        0
+                    }
                     Request::Sync => 0,
                     Request::Stop => break,
                 };
@@ -533,12 +633,21 @@ impl Harness {
             client: Some(worker),
             globals: Vec::new(),
             events,
+            listener: None,
+            global_names: HashMap::new(),
         };
         harness.wait();
-        harness.globals = global_receiver.recv().unwrap();
+        let (globals, names) = global_receiver.recv().unwrap();
+        harness.globals = globals;
+        harness.global_names = names;
         harness
     }
     fn pump(&mut self) {
+        if let Some(listener) = &self.listener {
+            while let Ok((stream, _)) = listener.accept() {
+                crate::backend::runtime::accept_client(&self.state, &self.display, stream);
+            }
+        }
         self.display.dispatch_clients(&mut self.state).unwrap();
         self.state.pre_render_tick();
         self.display.flush_clients().unwrap();
@@ -1355,4 +1464,382 @@ fn held_mru_repeats_without_reordering_candidates_and_stops_when_alt_releases() 
     key(&mut h, 56, false);
     assert!(h.state.controls.repeat.is_none() && h.state.controls.switcher.is_none());
     key(&mut h, 15, false);
+}
+
+#[test]
+fn configured_program_sees_ime_managers_and_other_executables_do_not() {
+    let trusted = std::env::current_exe()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    let mut config = LingxiConfig::default();
+    config.input_method.trusted_executables = vec![trusted];
+    let h = Harness::with_config(config);
+    for name in [
+        "zwp_input_method_manager_v2",
+        "zwp_virtual_keyboard_manager_v1",
+    ] {
+        assert!(h.globals.iter().any(|g| g == name));
+    }
+    drop(h);
+    let mut config = LingxiConfig::default();
+    config.input_method.trusted_executables = vec!["/usr/bin/true".into()];
+    let h = Harness::with_config(config);
+    for name in [
+        "zwp_input_method_manager_v2",
+        "zwp_virtual_keyboard_manager_v1",
+    ] {
+        assert!(!h.globals.iter().any(|g| g == name));
+    }
+}
+#[test]
+fn trusted_virtual_keys_work_normally_but_are_blocked_by_modal_ui_and_lock() {
+    let mut config = LingxiConfig::default();
+    config.input_method.trusted_executables = vec![
+        std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let mut h = Harness::with_config(config);
+    h.request(Request::Create(true));
+    h.request(Request::VirtualKeys(vec![(30, 1), (30, 0)]));
+    assert!(h.events.lock().unwrap().keys.contains(&(30, true)));
+    h.state.execute_action(crate::input::Action::Quit);
+    h.request(Request::VirtualKeys(vec![(48, 1), (48, 0)]));
+    assert!(
+        !h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .any(|(key, _)| *key == 48)
+    );
+    h.state.begin_internal_lock();
+    h.request(Request::VirtualKeys(vec![(46, 1), (46, 0)]));
+    assert!(
+        !h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .any(|(key, _)| *key == 46)
+    );
+    assert!(h.state.password_input.is_empty());
+}
+
+struct InputMethodTrial {
+    child: std::process::Child,
+    directory: std::path::PathBuf,
+}
+impl Drop for InputMethodTrial {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+fn spin_until(h: &mut Harness, predicate: impl Fn(&Harness) -> bool) {
+    let end = Instant::now() + Duration::from_secs(8);
+    while !predicate(h) {
+        h.request(Request::Sync);
+        assert!(Instant::now() < end, "input method protocol timeout");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+fn start_independent_feibai() -> (Harness, InputMethodTrial) {
+    use std::os::unix::fs::DirBuilderExt;
+    let binary = std::env::var("FEIBAI_TEST_BINARY")
+        .expect("set FEIBAI_TEST_BINARY to the existing executable");
+    let mut config = LingxiConfig::default();
+    config.input_method.trusted_executables = vec![binary.clone()];
+    let mut h = Harness::with_config(config);
+    let unique = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let directory =
+        std::env::temp_dir().join(format!("lingxi-feibai-{}-{unique}", std::process::id()));
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&directory)
+        .unwrap();
+    let socket = directory.join("wayland-test");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    h.listener = Some(listener);
+    h.state.wayland_socket = Some(socket.clone().into_os_string());
+    let dict = directory.join("config/feibai");
+    std::fs::create_dir_all(&dict).unwrap();
+    std::fs::write(dict.join("feibai.base.dict.yaml"),"---\nname: feibai_test\nversion: '1'\nsort: by_weight\n...\n你好\tni hao\t100000\n中国\tzhong guo\t100000\n").unwrap();
+    let log = std::fs::File::create(directory.join("stderr.log")).unwrap();
+    let child = std::process::Command::new(binary)
+        .env("WAYLAND_DISPLAY", &socket)
+        .env("XDG_CURRENT_DESKTOP", "Lingxi")
+        .env("XDG_RUNTIME_DIR", &directory)
+        .env("XDG_CONFIG_HOME", directory.join("config"))
+        .env("XDG_CACHE_HOME", directory.join("cache"))
+        .env("XDG_STATE_HOME", directory.join("state"))
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/does/not/exist")
+        .env_remove("WAYLAND_SOCKET")
+        .env_remove("DISPLAY")
+        .env_remove("FEIBAI_DEBUG")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(log)
+        .spawn()
+        .unwrap();
+    (h, InputMethodTrial { child, directory })
+}
+fn type_nihao(h: &mut Harness) {
+    for code in [49, 23, 35, 30, 24] {
+        tap(h, code);
+    }
+}
+
+#[test]
+#[ignore = "requires existing feibai executable; set FEIBAI_TEST_BINARY"]
+fn feibai_native_composition_focus_forwarding_and_candidate_placement() {
+    let (mut h, mut trial) = start_independent_feibai();
+    let first = h.request(Request::Create(true));
+    // Repeated enable is avoided: wait for the late input method's enter event.
+    spin_until(&mut h, |h| !h.events.lock().unwrap().text_focus.is_empty());
+    h.request(Request::Text(true));
+    spin_until(&mut h, |h| {
+        h.state
+            .seat
+            .get_keyboard()
+            .unwrap()
+            .with_grab(|_, g| g.is::<smithay::wayland::input_method::InputMethodKeyboardGrab>())
+            .unwrap_or(false)
+    });
+    type_nihao(&mut h);
+    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    let initial = h.state.input_popup_location().unwrap();
+    assert!(
+        h.events
+            .lock()
+            .unwrap()
+            .preedit
+            .iter()
+            .any(|s| !s.is_empty())
+    );
+    // Place a floating window well away from the origin and move it with candidates open.
+    let window = h.window(first);
+    h.state.toggle_floating();
+    h.state.set_floating_geo(
+        &window,
+        crate::layout::WindowGeometry {
+            x: 300.0,
+            y: 180.0,
+            width: 500.0,
+            height: 400.0,
+        },
+        true,
+    );
+    let moved = h.state.input_popup_location().unwrap();
+    assert_eq!(moved.x - initial.x, 290);
+    assert_eq!(moved.y - initial.y, 170);
+    if let Ok(directory) = std::env::var("LINGXI_IME_SNAPSHOT_DIR") {
+        capture_input_method_scene(&h, std::path::Path::new(&directory));
+    }
+    // Candidates flip above the cursor at the bottom edge and remain in bounds.
+    h.request(Request::TextCursor(10, 480, 2, 18));
+    let location = h.state.input_popup_location().unwrap();
+    let popup = h.state.ime_popup.as_ref().unwrap();
+    let bbox = smithay::desktop::utils::bbox_from_surface_tree(popup.wl_surface(), (0, 0));
+    assert!(location.y + bbox.size.h <= 720 && location.y >= 0);
+    h.request(Request::TextCursor(10, 20, 2, 18));
+    tap(&mut h, 57); // Space selects the first candidate.
+    spin_until(&mut h, |h| {
+        h.events.lock().unwrap().commits.iter().any(|s| s == "你好")
+    });
+    // Ordinary Ctrl+C is forwarded by Feibai via the authorized virtual keyboard.
+    key(&mut h, 29, true);
+    tap(&mut h, 46);
+    key(&mut h, 29, false);
+    spin_until(&mut h, |h| {
+        h.events.lock().unwrap().keys.contains(&(46, false))
+    });
+    assert!(h.events.lock().unwrap().keys.contains(&(46, true)));
+    type_nihao(&mut h);
+    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    h.request(Request::WantText(false));
+    let second = h.request(Request::Create(true));
+    assert_eq!(h.focus_id(), Some(second));
+    assert!(!h.state.input_method_active());
+    assert!(h.state.input_popup_location().is_none());
+    // A client without text input must receive ordinary keys, rather than lose them to an old IM grab.
+    tap(&mut h, 48);
+    h.request(Request::Sync);
+    assert!(h.events.lock().unwrap().keys.contains(&(48, true)));
+    h.request(Request::Text(true));
+    spin_until(&mut h, |h| h.state.input_method_active());
+    type_nihao(&mut h);
+    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    let before = h
+        .events
+        .lock()
+        .unwrap()
+        .commits
+        .iter()
+        .filter(|s| *s == "你好")
+        .count();
+    tap(&mut h, 57);
+    spin_until(&mut h, |h| {
+        h.events
+            .lock()
+            .unwrap()
+            .commits
+            .iter()
+            .filter(|s| *s == "你好")
+            .count()
+            > before
+    });
+    type_nihao(&mut h);
+    spin_until(&mut h, |h| h.state.input_popup_location().is_some());
+    h.state.execute_action(crate::input::Action::Help);
+    assert!(!h.state.input_method_active() && h.state.input_popup_location().is_none());
+    h.state.execute_action(crate::input::Action::EndMode);
+    h.request(Request::Text(true));
+    // A disconnected input method must release its grab; physical input still works.
+    trial.child.kill().unwrap();
+    trial.child.wait().unwrap();
+    for _ in 0..20 {
+        h.pump();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!h.state.seat.get_keyboard().unwrap().is_grabbed());
+    tap(&mut h, 45);
+    h.request(Request::Sync);
+    assert!(h.events.lock().unwrap().keys.contains(&(45, true)));
+    println!("FEIBAI_TRIAL_DIR={}", trial.directory.display());
+}
+
+fn capture_input_method_scene(h: &Harness, directory: &std::path::Path) {
+    use smithay::backend::{
+        allocator::{Fourcc, gbm::GbmDevice},
+        egl::{EGLContext, EGLDisplay},
+        renderer::{
+            Bind, ExportMem, Offscreen,
+            damage::OutputDamageTracker,
+            gles::{GlesRenderer, GlesTexture},
+        },
+    };
+    use smithay::utils::{DeviceFd, Rectangle};
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/dri/renderD128")
+        .unwrap();
+    let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file))).unwrap();
+    // SAFETY: the context owns the live GBM/EGL resources on this test thread.
+    let display = unsafe { EGLDisplay::new(gbm) }.unwrap();
+    let context = EGLContext::new(&display).unwrap();
+    let mut renderer = unsafe { GlesRenderer::new(context) }.unwrap();
+    let shaders = crate::renderer::shaders::LingxiShaders::compile(&mut renderer);
+    let mut texture: GlesTexture = renderer
+        .create_buffer(Fourcc::Argb8888, (1280, 720).into())
+        .unwrap();
+    let output = h.state.space.outputs().next().unwrap();
+    let elements =
+        crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, output, None);
+    let mut tracker = OutputDamageTracker::from_output(output);
+    let mut framebuffer = renderer.bind(&mut texture).unwrap();
+    tracker
+        .render_output(
+            &mut renderer,
+            &mut framebuffer,
+            0,
+            &elements,
+            [0.1, 0.1, 0.1, 1.0],
+        )
+        .unwrap()
+        .sync
+        .wait()
+        .unwrap();
+    let mapping = renderer
+        .copy_framebuffer(
+            &framebuffer,
+            Rectangle::from_size((1280, 720).into()),
+            Fourcc::Argb8888,
+        )
+        .unwrap();
+    drop(framebuffer);
+    let pixels = renderer.map_texture(&mapping).unwrap();
+    let mut ppm = b"P6\n1280 720\n255\n".to_vec();
+    for pixel in pixels.chunks_exact(4) {
+        ppm.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+    }
+    std::fs::create_dir_all(directory).unwrap();
+    std::fs::write(directory.join("feibai-candidates.ppm"), ppm).unwrap();
+}
+
+#[test]
+fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
+    let mut config = LingxiConfig::default();
+    config.input_method.trusted_executables = vec![
+        std::env::current_exe()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    ];
+    let mut h = Harness::with_config(config);
+    for interface in [
+        "zwp_input_method_manager_v2",
+        "zwp_virtual_keyboard_manager_v1",
+    ] {
+        let name = h.global_names[interface];
+        let (server, client) = UnixStream::pair().unwrap();
+        h.display
+            .handle()
+            .insert_client(server, Arc::new(ClientState::default()))
+            .unwrap();
+        let (sender, receiver) = mpsc::channel();
+        let actor = std::thread::spawn(move || {
+            let connection = Connection::from_socket(client).unwrap();
+            let (globals, mut queue) = registry_queue_init::<TestClient>(&connection).unwrap();
+            assert!(
+                !globals
+                    .contents()
+                    .with_list(|list| list.iter().any(|g| g.interface == interface))
+            );
+            let qh = queue.handle();
+            if interface == "zwp_input_method_manager_v2" {
+                globals
+                    .registry()
+                    .bind::<zwp_input_method_manager_v2::ZwpInputMethodManagerV2, _, _>(
+                        name,
+                        1,
+                        &qh,
+                        (),
+                    );
+            } else {
+                globals
+                    .registry()
+                    .bind::<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, _, _>(
+                        name,
+                        1,
+                        &qh,
+                        (),
+                    );
+            }
+            sender
+                .send(queue.roundtrip(&mut TestClient::default()).is_err())
+                .unwrap();
+        });
+        let end = Instant::now() + Duration::from_secs(5);
+        let rejected = loop {
+            h.pump();
+            if let Ok(value) = receiver.try_recv() {
+                break value;
+            }
+            assert!(Instant::now() < end);
+            std::thread::sleep(Duration::from_millis(1));
+        };
+        actor.join().unwrap();
+        assert!(
+            rejected,
+            "privileged bind must be rejected, not merely hidden"
+        );
+    }
 }

@@ -1,0 +1,86 @@
+# 飞白与灵犀的原生 Wayland 接入
+
+飞白保持独立进程，可以手动启动、由用户服务启动，或由其他会话启动器启动。
+灵犀负责授权连接、键盘焦点、文本输入转发和候选框位置，不要求自己启动输入法。
+本次只改灵犀；飞白代码、GNOME/IBus 选择逻辑和原有安装保持原样。
+
+## 授权配置
+
+```toml
+[input_method]
+trusted_executables = ["/home/jzy/code/feibai/target/release/feibai"]
+```
+
+配置中必须使用实际二进制的绝对路径。空列表是默认值，不向任何客户端开放
+`zwp_input_method_manager_v2` 和 `zwp_virtual_keyboard_manager_v1`。
+不存在、非可执行或相对路径的配置会在 CLI 启动图形环境之前报错。
+
+所有后端共用同一条接入路径。灵犀读取内核提供的 Unix socket 对端 PID/UID，
+要求客户端属于当前用户，再通过 `/proc/PID/exe` 核对实际程序文件的设备号和 inode。
+程序名、文件名、`app_id`、环境变量和客户端自报身份都不授予权限。
+软链接到同一个实际二进制可以匹配；另一个同名程序或二进制副本需要单独配置。
+授权只赋予被核对过的连接，其他应用仍然看不到这两个接口。
+
+文件身份在灵犀启动时读取。重新编译替换二进制后，应重新启动灵犀，以更新授权身份。
+配置热重载目前尚未实现。
+
+## N100 试用
+
+独立新版目录：`/home/jzy/code/lingxi-feibai-20261130`。
+`lingxi.feibai-n100.toml` 已包含当前飞白二进制路径，其余配置沿用示例配置。
+
+自行结束旧会话后，从可用本地 TTY 启动：
+
+```sh
+cd /home/jzy/code/lingxi-feibai-20261130
+./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+```
+
+用 Super+Enter 打开终端，在终端里独立启动飞白：
+
+```sh
+/home/jzy/code/feibai/target/release/feibai
+```
+
+灵犀启动的应用继承它自己的 `WAYLAND_DISPLAY` 和 `XDG_CURRENT_DESKTOP=Lingxi`。
+飞白因此检查当前灵犀的协议，不会因为外层嵌套环境是 GNOME 而选择 IBus。
+配置了原生输入法时，灵犀启动的 GTK 应用使用 `GTK_IM_MODULE=wayland`，Qt 应用
+不继承外层的 `QT_IM_MODULE`。这只影响新子进程，不修改系统或 GNOME 设置。
+
+从 SSH 或外层桌面启动时，要使用灵犀日志里**实际的 socket 名称**，例如：
+
+```sh
+# 将 wayland-N 换成当前灵犀的实际 socket 名称
+XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-N XDG_CURRENT_DESKTOP=Lingxi /home/jzy/code/feibai/target/release/feibai
+```
+
+在 GNOME/Mutter 会话里照常使用飞白的 IBus 模式；本次没有更改它。
+
+## 焦点与候选框
+
+应用通过 `text-input-v3` 表达当前文本输入状态；飞白通过 `input-method-v2`
+发送预编辑和提交文本，并用 `virtual-keyboard-v1` 转发没有处理的按键。
+
+切换窗口先发送旧文本输入的 leave，清理旧 active 实例，再进入新窗口。
+没有启用文本输入时只释放输入法的键盘 grab，保留应用菜单等其他类型的 grab。
+帮助、调整模式、退出确认和锁屏期间暂停文本输入；晚到的虚拟按键和修饰键请求
+不会传给这些界面背后的应用。飞白断开后，普通键盘输入继续工作。
+
+候选框坐标从文本光标的局部矩形转换到父 surface 当前的屏幕坐标，因此浮动移动
+和位置动画也会带着候选框移动。底部空间不足时向上放置，并限制在输出边界内。
+可见候选 surface 也会收到 frame callback。
+
+## 验证与限制
+
+回归覆盖默认拒绝、实际程序授权、已知接口编号的未授权绑定拒绝、普通虚拟按键转发和模态/锁屏隔离。
+真实测试独立启动现有飞白，使用隔离的最小词库、配置、日志和 Wayland socket，
+验证 `nihao → 你好`、Ctrl+C、失焦后的普通按键、重新输入、候选框随窗口移动、
+底部避让以及飞白断开后的恢复。GPU 截图显示真实飞白渲染的候选文字。
+
+```sh
+FEIBAI_TEST_BINARY=/home/jzy/code/feibai/target/release/feibai cargo test --offline --locked -- --include-ignored
+```
+
+应用需要支持 `text-input-v3`。旧 text-input 协议和 XWayland 输入法桥接尚未接入；
+单输出以外的候选框选择与缩放也还需要后续实现。内部锁屏仍默认关闭，相关实际
+PAM、VT 切换和挂起恢复验收状态没有改变。桌面日常使用和笔记本部署留待后续确认。

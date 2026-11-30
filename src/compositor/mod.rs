@@ -1,6 +1,7 @@
 //! 灵犀合成器核心状态 — Smithay 集成
 
 pub mod handlers;
+pub mod input_method;
 mod locking;
 #[cfg(test)]
 mod test_input;
@@ -130,11 +131,14 @@ pub struct LingxiState {
     pub shutdown_requested: bool,
     pub wayland_socket: Option<std::ffi::OsString>,
     pub children: Vec<std::process::Child>,
+    pub input_method_policy: input_method::InputMethodPolicy,
     pub auth_pending: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
 /// 客户端私有数据
+#[derive(Default)]
 pub struct ClientState {
+    pub(crate) trusted_input_method: bool,
     pub compositor_state: CompositorClientState,
 }
 
@@ -159,12 +163,23 @@ impl LingxiState {
         let xdg_decoration_state = XdgDecorationState::new::<Self>(&dh);
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
 
-        // Privileged input protocols remain unpublished until a trusted-client
-        // authorization path exists; ordinary text-input stays available.
-        let input_method_state = InputMethodManagerState::new::<Self, _>(&dh, |_client| false);
+        let input_method_policy =
+            input_method::InputMethodPolicy::from_paths(&config.input_method.trusted_executables)
+                .unwrap_or_else(|error| {
+                    tracing::error!("{error}");
+                    input_method::InputMethodPolicy::default()
+                });
+        let input_method_state = InputMethodManagerState::new::<Self, _>(&dh, |client| {
+            client
+                .get_data::<ClientState>()
+                .is_some_and(|data| data.trusted_input_method)
+        });
         let text_input_state = TextInputManagerState::new::<Self>(&dh);
-        let virtual_keyboard_state =
-            VirtualKeyboardManagerState::new::<Self, _>(&dh, |_client| false);
+        let virtual_keyboard_state = VirtualKeyboardManagerState::new::<Self, _>(&dh, |client| {
+            client
+                .get_data::<ClientState>()
+                .is_some_and(|data| data.trusted_input_method)
+        });
 
         // Do not publish incomplete session-lock support.
         let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| false);
@@ -249,6 +264,7 @@ impl LingxiState {
             shutdown_requested: false,
             wayland_socket: None,
             children: Vec::new(),
+            input_method_policy,
             auth_pending: None,
         }
     }
@@ -804,6 +820,7 @@ impl LingxiState {
             self.relayout();
         }
         self.tick_animations();
+        self.refresh_input_method();
     }
 
     /// Useful for lifecycle regression tests and diagnosing a damaged model.

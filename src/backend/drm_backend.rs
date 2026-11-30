@@ -2,7 +2,6 @@
 //!
 //! 架构: libseat (session) → udev (设备发现) → DRM (GPU) → libinput (输入)
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::{
@@ -31,8 +30,7 @@ use crate::renderer::shaders::LingxiShaders;
 
 use tracing::{error, info};
 
-use crate::compositor::{ClientState, LingxiState};
-use smithay::wayland::compositor::CompositorClientState;
+use crate::compositor::LingxiState;
 
 /// DRM 后端事件循环数据
 pub struct DrmData {
@@ -384,15 +382,7 @@ pub fn run(config: crate::config::LingxiConfig) {
 
     loop_handle
         .insert_source(listening_socket, |client_stream, _, data| {
-            data.display
-                .handle()
-                .insert_client(
-                    client_stream,
-                    Arc::new(ClientState {
-                        compositor_state: CompositorClientState::default(),
-                    }),
-                )
-                .expect("Failed to insert client");
+            super::runtime::accept_client(&data.state, &data.display, client_stream);
         })
         .expect("Failed to register socket");
 
@@ -402,7 +392,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     // 不用 Timer，直接在主循环里渲染
     eprintln!("[DRM] 进入主循环");
     info!("DRM 模式运行中!");
-    info!("Super+Enter=终端, Super+Q=关窗, Super+Shift+Q=退出");
+    info!("Super+Enter=终端, Super+Q=关窗, Super+Shift+E=退出确认");
 
     let cursor = scene::create_cursor_data(state.config.general.cursor_size);
 

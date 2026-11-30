@@ -16,6 +16,8 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub input: InputConfig,
     #[serde(default)]
+    pub input_method: InputMethodConfig,
+    #[serde(default)]
     pub clear_default_binds: bool,
     #[serde(default)]
     pub binds: Vec<KeyBind>,
@@ -29,6 +31,13 @@ pub struct KeyBind {
     pub keys: String,        // e.g. "Super+Shift+1"
     pub action: String, // "exec", "close", "quit", "workspace", "movetoworkspace", "focus", "swap"
     pub arg: Option<String>, // command to exec, workspace number, etc.
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct InputMethodConfig {
+    /// Direct executable paths; no process names, shell commands or app_id.
+    pub trusted_executables: Vec<String>,
 }
 
 /// Input settings are independent of application key repeat.
@@ -149,6 +158,7 @@ impl Default for LingxiConfig {
             layout: LayoutConfig::default(),
             decoration: DecorationConfig::default(),
             input: InputConfig::default(),
+            input_method: InputMethodConfig::default(),
             clear_default_binds: false,
             binds: default_binds(),
             no_autostart: false,
@@ -367,6 +377,14 @@ impl LingxiConfig {
             || !(1..=60).contains(&self.input.repeat_rate)
         {
             return Err("Invalid input step or repeat settings".into());
+        }
+        if self
+            .input_method
+            .trusted_executables
+            .iter()
+            .any(|path| !std::path::Path::new(path).is_absolute())
+        {
+            return Err("input_method.trusted_executables requires absolute paths".into());
         }
         let general = &self.general;
         if general.gaps_inner > 4096

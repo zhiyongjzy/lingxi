@@ -95,7 +95,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     event_loop
         .handle()
         .insert_source(listening_socket, |client_stream, _, data| {
-            accept_client(&data.display, client_stream);
+            accept_client(&data.state, &data.display, client_stream);
         })
         .expect("Failed to register listening socket");
 
