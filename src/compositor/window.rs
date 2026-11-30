@@ -11,7 +11,7 @@ use smithay::{
 use crate::animation::{Animation, AnimationCurve, presets};
 
 /// 窗口动画位置 (浮点精度)
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AnimatedRect {
     pub x: f64,
     pub y: f64,
@@ -126,6 +126,17 @@ pub struct AnimationManager {
     pub curve: AnimationCurve,
 }
 
+pub struct AnimationTick {
+    pub positions: Vec<(Window, Point<i32, Logical>)>,
+    pub completed: bool,
+}
+
+impl Default for AnimationManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl AnimationManager {
     pub fn new() -> Self {
         Self {
@@ -181,11 +192,7 @@ impl AnimationManager {
                     position_dirty: true,
                 });
             {
-                if (anim.target.x - target.x).abs() > 1.0
-                    || (anim.target.y - target.y).abs() > 1.0
-                    || (anim.target.width - target.width).abs() > 1.0
-                    || (anim.target.height - target.height).abs() > 1.0
-                {
+                if anim.target != *target {
                     anim.animate_to(*target, self.curve.clone(), self.duration);
                 }
             }
@@ -195,7 +202,7 @@ impl AnimationManager {
     /// 推进所有动画一帧，返回 (有动画在播放的窗口列表, 本帧是否有动画刚结束)
     ///
     /// any_finished 用于让主循环在动画结束的那帧再渲染一次, 否则末帧可能不绘制.
-    pub fn tick(&mut self) -> (Vec<(Window, Point<i32, Logical>)>, bool) {
+    pub fn tick(&mut self) -> AnimationTick {
         let mut updates = Vec::new();
         let mut any_finished = false;
         for (window, anim) in &mut self.animations {
@@ -210,7 +217,10 @@ impl AnimationManager {
             }
             updates.push((window.clone(), anim.current.to_point()));
         }
-        (updates, any_finished)
+        AnimationTick {
+            positions: updates,
+            completed: any_finished,
+        }
     }
     // 注: HashMap iter 顺序不定, 但 tick 对每个窗口独立推进, 顺序不影响结果.
 

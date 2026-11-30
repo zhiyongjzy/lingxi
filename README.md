@@ -16,7 +16,10 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 当前仍是开发中的合成器。使用 Smithay 不等于协议和桌面功能已经完备。
 本分支先修复窗口生命周期、工作区焦点、布局边界、动画采样、锁屏输入和
 后端循环，参见 [N100 试用与验证记录](N100-TESTING.md) 与
-[后续路线](STABILIZATION.md)。不包含从 niri 复制的实现。
+[当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
+
+当前版本有 **39 个通过的测试**，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 ## 架构
 
@@ -33,14 +36,16 @@ src/
 
 ## 开发路线
 
-- [ ] M1: Smithay winit 后端 + 能显示窗口
-- [ ] M2: 基本平铺布局
-- [ ] M3: 动画引擎接入渲染
-- [ ] M4: 模糊/圆角/阴影特效
-- [ ] M5: DRM 后端 (真实 TTY 运行)
+- [x] M1: Smithay winit 后端 + 能显示窗口
+- [x] M2: 基本 dwindle 平铺、工作区和浮动窗口
+- [x] M3: 位置动画引擎接入渲染
+- [x] M4: 圆角/阴影特效
+- [ ] M4b: 模糊、客户内容尺寸动画和关闭快照
+- [ ] M5: DRM 后端的真实 TTY 验收
 - [ ] M6: 配置热重载 + IPC
 - [ ] M7: XWayland 支持
 - [ ] M8: 多显示器
+- [x] M9: GPU 离屏后端、真实应用截图和回归测试
 
 ## 开发
 
@@ -56,6 +61,12 @@ cargo test --locked n100_offscreen_gpu -- --ignored --nocapture
 
 # 构建试用版本
 cargo build --locked --release
+
+# 检查配置，不启动图形会话
+./target/release/lingxi --check-config --config lingxi.example.toml
+
+# SSH 环境中的真正 Wayland 应用验证，不接管物理显示器
+python3 scripts/headless-smoke.py --seconds 30
 ```
 
 N100 的独立测试仓库是 `/home/jzy/code/lingxi-stabilize-20261128`。
@@ -73,6 +84,10 @@ DMA-BUF 只在渲染器成功导入后接受。
 ## 配置
 
 `~/.config/lingxi/lingxi.toml`:
+
+未知字段、错误的快捷键和参数现在会报错。旧配置中尚未实现的
+`layout.default_layout` 和 `layout.master_ratio` 应删除；更新后的完整例子是
+[lingxi.example.toml](lingxi.example.toml)。
 
 ```toml
 [general]

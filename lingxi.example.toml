@@ -18,15 +18,13 @@ window_close_ms = 150
 workspace_switch_ms = 300
 
 [layout]
-default_layout = "dwindle"
-master_ratio = 0.55
 split_ratio = 0.5
 
 [decoration]
 # 圆角半径 (px)，设为 0 关闭圆角
 rounding = 10
 # 模糊 (需壁纸或半透明窗口才可见；当前为预留开关)
-blur_enabled = true
+blur_enabled = false
 blur_size = 8
 blur_passes = 2
 # 投影

@@ -1,2 +1,4 @@
 /target
 /.qoder/
+__pycache__/
+*.pyc

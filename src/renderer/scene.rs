@@ -29,6 +29,42 @@ use crate::compositor::LingxiState;
 use crate::renderer::elements::{LingxiRenderElement, RoundedWindowElement};
 use crate::renderer::shaders::LingxiShaders;
 
+/// Stable identities let the damage tracker recognize unchanged decorations.
+pub struct SceneCache {
+    lock_ids: [Id; 32],
+    focus_ids: [Id; 12],
+    shadows: std::cell::RefCell<std::collections::HashMap<smithay::desktop::Window, ShadowCache>>,
+}
+impl Default for SceneCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+#[derive(PartialEq, Clone, Copy)]
+struct ShadowStyle {
+    size: (i32, i32),
+    radius: f32,
+    range: i32,
+    color: [f32; 4],
+    offset: (f32, f32),
+}
+struct ShadowCache {
+    element: PixelShaderElement,
+    style: ShadowStyle,
+}
+impl SceneCache {
+    pub fn new() -> Self {
+        Self {
+            lock_ids: std::array::from_fn(|_| Id::new()),
+            focus_ids: std::array::from_fn(|_| Id::new()),
+            shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
+        }
+    }
+    pub fn remove_window(&self, window: &smithay::desktop::Window) {
+        self.shadows.borrow_mut().remove(window);
+    }
+}
+
 /// 光标数据 (含 hotspot 偏移)
 pub struct CursorData {
     pub buffer: MemoryRenderBuffer,
@@ -168,6 +204,7 @@ pub fn build_scene(
 
     // --- 锁屏 UI (lingxi 自绘: 深色背景 + 密码圆点框) ---
     if state.locked {
+        let mut ids = state.scene_cache.lock_ids.iter();
         let output_geo = state
             .space
             .outputs()
@@ -186,7 +223,7 @@ pub fn build_scene(
         let box_x = (ow - box_w) / 2;
         let box_y = (oh - box_h) / 2;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded lock decoration count").clone(),
             Rectangle::new(
                 SmithayPoint::from((box_x, box_y)),
                 Size::from((box_w, box_h)),
@@ -203,7 +240,7 @@ pub fn build_scene(
         let hint_x = (ow - hint_w) / 2;
         let hint_y = box_y - 30;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded lock decoration count").clone(),
             Rectangle::new(
                 SmithayPoint::from((hint_x, hint_y)),
                 Size::from((hint_w, hint_h)),
@@ -223,7 +260,7 @@ pub fn build_scene(
         for i in 0..pw_len {
             let dx = dots_start_x + i as i32 * (dot_size + dot_gap);
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-                Id::new(),
+                ids.next().expect("bounded lock decoration count").clone(),
                 Rectangle::new(
                     SmithayPoint::from((dx, dots_y)),
                     Size::from((dot_size, dot_size)),
@@ -241,7 +278,7 @@ pub fn build_scene(
             let err_x = (ow - err_w) / 2;
             let err_y = box_y + box_h + 15;
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-                Id::new(),
+                ids.next().expect("bounded lock decoration count").clone(),
                 Rectangle::new(
                     SmithayPoint::from((err_x, err_y)),
                     Size::from((err_w, err_h)),
@@ -254,7 +291,7 @@ pub fn build_scene(
 
         // 6. 全屏背景 (最底层 — 最后 push)
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded lock decoration count").clone(),
             Rectangle::new(SmithayPoint::from((0, 0)), Size::from((ow, oh))),
             0usize,
             [0.118, 0.118, 0.180, 1.0], // #1e1e2e Catppuccin base
@@ -365,34 +402,25 @@ pub fn build_scene(
             1.0,
         );
 
-        // 注意: `window.render_elements()` 返回的元素列表里,popup 元素在前面、toplevel 在最后
-        //   (见 smithay desktop/space/wayland/window.rs:106-130)
-        // 投影应画在 toplevel 元素之后、popup 之前(让 popup 显示在投影之上,投影属于父窗口)。
-        // 圆角裁剪只对 toplevel 应用,popup 通常是直角矩形(菜单/下拉)不应被裁掉。
-        let popup_count = window_elements.len().saturating_sub(1);
-        let mut window_elements = window_elements.into_iter();
-
-        // 1) popup 元素 → 不应用圆角
-        for _ in 0..popup_count {
-            if let Some(e) = window_elements.next() {
-                elements.push(LingxiRenderElement::Surface(e));
-            }
-        }
-
-        // 2) toplevel 元素 → 应用圆角裁剪
-        if let Some(toplevel_elem) = window_elements.next() {
-            match shaders.as_ref() {
-                Some(sh) if rounding > 0.0 => {
+        // Surface-tree order is already front-to-back. Identify the root by its
+        // Wayland resource rather than assuming it is the final element: clients
+        // can have both above-parent and below-parent subsurfaces.
+        use smithay::backend::renderer::element::Element;
+        let root_id = window
+            .toplevel()
+            .map(|t| Id::from_wayland_resource(t.wl_surface()));
+        for element in window_elements {
+            if root_id.as_ref() == Some(element.id()) && rounding > 0.0 {
+                if let Some(sh) = shaders.as_ref() {
                     elements.push(LingxiRenderElement::Rounded(RoundedWindowElement::new(
-                        toplevel_elem,
+                        element,
                         sh.rounded.clone(),
                         rounding,
                     )));
-                }
-                _ => {
-                    elements.push(LingxiRenderElement::Surface(toplevel_elem));
+                    continue;
                 }
             }
+            elements.push(LingxiRenderElement::Surface(element));
         }
 
         // 投影紧跟在该窗口之后 → 正好位于这个窗口下方
@@ -405,11 +433,14 @@ pub fn build_scene(
                     )),
                     Size::from((win_w + 2 * shadow_range, win_h + 2 * shadow_range)),
                 );
-                let shadow = PixelShaderElement::new(
-                    sh.shadow.clone(),
-                    area,
-                    None,
-                    1.0,
+                let style = ShadowStyle {
+                    size: (win_w, win_h),
+                    radius: rounding,
+                    range: shadow_range,
+                    color: shadow_color,
+                    offset: shadow_off,
+                };
+                let uniforms = || {
                     vec![
                         Uniform::new("shadow_size", (win_w as f32, win_h as f32)),
                         Uniform::new(
@@ -422,10 +453,26 @@ pub fn build_scene(
                         Uniform::new("radius", rounding),
                         Uniform::new("blur", shadow_range as f32),
                         Uniform::new("shadow_color", shadow_color),
-                    ],
-                    Kind::Unspecified,
-                );
-                elements.push(LingxiRenderElement::Shadow(shadow));
+                    ]
+                };
+                let mut cache = state.scene_cache.shadows.borrow_mut();
+                let cached = cache.entry(window.clone()).or_insert_with(|| ShadowCache {
+                    element: PixelShaderElement::new(
+                        sh.shadow.clone(),
+                        area,
+                        None,
+                        1.0,
+                        uniforms(),
+                        Kind::Unspecified,
+                    ),
+                    style,
+                });
+                cached.element.resize(area, None);
+                if cached.style != style {
+                    cached.element.update_uniforms(uniforms());
+                    cached.style = style;
+                }
+                elements.push(LingxiRenderElement::Shadow(cached.element.clone()));
             }
         }
     }
@@ -452,6 +499,7 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
     let win_w = geo.size.w;
     let win_h = geo.size.h;
 
+    let mut ids = state.scene_cache.focus_ids.iter();
     let active_color = state.config.general.active_border_color;
     let glow_layers: [(i32, f32); 3] = [(2, 0.2), (1, 0.5), (0, 1.0)];
 
@@ -470,14 +518,14 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
         let thickness = 1;
 
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded focus decoration count").clone(),
             Rectangle::new(SmithayPoint::from((x, y)), Size::from((w, thickness))),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded focus decoration count").clone(),
             Rectangle::new(
                 SmithayPoint::from((x, y + h - thickness)),
                 Size::from((w, thickness)),
@@ -487,7 +535,7 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded focus decoration count").clone(),
             Rectangle::new(
                 SmithayPoint::from((x, y + thickness)),
                 Size::from((thickness, h - 2 * thickness)),
@@ -497,7 +545,7 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            Id::new(),
+            ids.next().expect("bounded focus decoration count").clone(),
             Rectangle::new(
                 SmithayPoint::from((x + w - thickness, y + thickness)),
                 Size::from((thickness, h - 2 * thickness)),

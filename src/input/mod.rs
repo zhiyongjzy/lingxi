@@ -50,11 +50,7 @@ impl LingxiState {
         serial: smithay::utils::Serial,
     ) {
         let surface = if self.locked { None } else { surface };
-        if let Some(window) = surface
-            .as_ref()
-            .and_then(|s| self.by_surface.get(s))
-            .cloned()
-        {
+        if let Some(window) = surface.as_ref().and_then(|s| self.window_for_surface(s)) {
             if !self.is_visible(&window) {
                 return;
             }
@@ -63,6 +59,32 @@ impl LingxiState {
         // 拆借为借用: 顺序执行 keyboard.set_focus, set_data_device_focus, set_primary_focus
         // 用 DisplayHandle clone (cheap) 避免 self 同时被多借
         let dh = self.display_handle.clone();
+        // Keyboard focus and XDG activation are separate protocol state. Keep
+        // them synchronized so native clients can draw their active appearance.
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as XdgState;
+        for window in self
+            .by_surface
+            .values()
+            .filter(|r| r.mapped)
+            .map(|r| r.window.clone())
+            .collect::<Vec<_>>()
+        {
+            if let Some(toplevel) = window.toplevel() {
+                let active = surface.as_ref() == Some(toplevel.wl_surface());
+                let changed = toplevel.with_pending_state(|pending| {
+                    let before = pending.states.contains(XdgState::Activated);
+                    if active {
+                        pending.states.set(XdgState::Activated);
+                    } else {
+                        pending.states.unset(XdgState::Activated);
+                    }
+                    before != active
+                });
+                if changed {
+                    toplevel.send_configure();
+                }
+            }
+        }
         if let Some(keyboard) = self.seat.get_keyboard() {
             // 1. 通知 client 它的键盘 focus 变了
             keyboard.set_focus(self, surface.clone(), serial);
@@ -167,7 +189,7 @@ impl LingxiState {
         };
 
         // Pre-parse keybinds from config
-        let parsed_binds = self.config.parsed_binds();
+        let parsed_binds = self.keybinds.clone();
 
         // 用 filter 闭包检测快捷键
         let action = keyboard.input(
@@ -347,7 +369,7 @@ impl LingxiState {
 
         if let Some(focus_surface) = keyboard.current_focus() {
             // 找到对应的 Window (O(1) 索引查找)
-            let window = self.by_surface.get(&focus_surface).cloned();
+            let window = self.window_for_surface(&focus_surface);
 
             if let Some(window) = window {
                 if let Some(toplevel) = window.toplevel() {
@@ -359,7 +381,12 @@ impl LingxiState {
 
     /// 循环切换焦点
     fn cycle_focus(&mut self, forward: bool) {
-        let windows: Vec<_> = self.space.elements().cloned().collect();
+        let windows: Vec<_> = self.workspaces[self.active_workspace]
+            .windows
+            .iter()
+            .filter(|w| self.is_visible(w))
+            .cloned()
+            .collect();
         if windows.is_empty() {
             return;
         }
@@ -452,6 +479,9 @@ impl LingxiState {
             .iter()
             .position(|w| w == &win_b)
             .unwrap();
+        if let (Some(a), Some(b)) = (self.window_id(&win_a), self.window_id(&win_b)) {
+            self.workspaces[active].layout.swap_keys(&a, &b);
+        }
         self.workspaces[active].windows.swap(ia, ib);
 
         self.relayout();
@@ -600,7 +630,9 @@ impl LingxiState {
                             .is_some_and(|k| k.modifier_state().logo)
                         {
                             self.start_drag(&window);
-                            return;
+                            if self.drag_window.is_some() {
+                                return;
+                            }
                         }
                     }
                 }

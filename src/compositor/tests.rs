@@ -15,8 +15,12 @@ use wayland_client::{
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
 
+use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
+
 enum Request {
     Create(bool),
+    CreateLayer(i32, bool),
+    DestroyLayer(u32),
     Map(u32),
     Unmap(u32),
     Destroy(u32),
@@ -116,6 +120,57 @@ struct ClientWindow {
     top: xdg_toplevel::XdgToplevel,
     buffer: wl_buffer::WlBuffer,
 }
+struct ClientLayer {
+    surface: wl_surface::WlSurface,
+    layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+    buffer: wl_buffer::WlBuffer,
+}
+impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for TestClient {
+    fn event(
+        _: &mut Self,
+        layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+        event: zwlr_layer_surface_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
+            layer.ack_configure(serial);
+        }
+    }
+}
+delegate_noop!(TestClient: ignore zwlr_layer_shell_v1::ZwlrLayerShellV1);
+
+fn shm_buffer(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<TestClient>,
+    size: (i32, i32),
+) -> wl_buffer::WlBuffer {
+    use std::io::Write;
+    use std::os::fd::{AsFd, FromRawFd};
+    let name = std::ffi::CString::new("lingxi-test").unwrap();
+    // SAFETY: constant valid name, successful fd ownership passes to File exactly once.
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    assert!(fd >= 0);
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    let bytes = size.0 * size.1 * 4;
+    file.set_len(bytes as u64).unwrap();
+    file.write_all(&[0x20, 0x40, 0xe0, 0xff].repeat((size.0 * size.1) as usize))
+        .unwrap();
+    let pool = shm.create_pool(file.as_fd(), bytes, qh, ());
+    let buffer = pool.create_buffer(
+        0,
+        size.0,
+        size.1,
+        size.0 * 4,
+        wl_shm::Format::Argb8888,
+        qh,
+        (),
+    );
+    pool.destroy();
+    buffer
+}
+
 #[derive(Default)]
 struct TestClient {
     globals: Vec<String>,
@@ -230,6 +285,9 @@ impl Harness {
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
             let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
             let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+            let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
+                globals.bind(&qh, 1..=4, ()).unwrap();
+            let mut layers = HashMap::<u32, ClientLayer>::new();
             let mut windows = HashMap::<u32, ClientWindow>::new();
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
@@ -240,29 +298,7 @@ impl Harness {
                         let top = xdg.get_toplevel(&qh, ());
                         surface.commit();
                         queue.roundtrip(&mut client).unwrap();
-                        // Anonymous storage for real wl_shm pixels, independent of
-                        // the user's files and display/session environment.
-                        let name = std::ffi::CString::new("lingxi-test").unwrap();
-                        // SAFETY: valid constant name; ownership passes to File.
-                        let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
-                        assert!(fd >= 0);
-                        use std::os::fd::{AsFd, FromRawFd};
-                        let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
-                        file.set_len(64 * 64 * 4).unwrap();
-                        use std::io::Write;
-                        file.write_all(&[0x20, 0x40, 0xe0, 0xff].repeat(64 * 64))
-                            .unwrap();
-                        let pool = shm.create_pool(file.as_fd(), 64 * 64 * 4, &qh, ());
-                        let buffer = pool.create_buffer(
-                            0,
-                            64,
-                            64,
-                            64 * 4,
-                            wl_shm::Format::Argb8888,
-                            &qh,
-                            (),
-                        );
-                        pool.destroy();
+                        let buffer = shm_buffer(&shm, &qh, (64, 64));
                         if mapped {
                             surface.attach(Some(&buffer), 0, 0);
                             surface.damage(0, 0, 64, 64);
@@ -278,6 +314,52 @@ impl Harness {
                                 buffer,
                             },
                         );
+                        id
+                    }
+                    Request::CreateLayer(exclusive, keyboard) => {
+                        let surface = compositor.create_surface(&qh, ());
+                        let layer = layer_shell.get_layer_surface(
+                            &surface,
+                            None,
+                            zwlr_layer_shell_v1::Layer::Top,
+                            "lingxi-test".into(),
+                            &qh,
+                            (),
+                        );
+                        layer.set_size(0, 40);
+                        layer.set_anchor(
+                            zwlr_layer_surface_v1::Anchor::Top
+                                | zwlr_layer_surface_v1::Anchor::Left
+                                | zwlr_layer_surface_v1::Anchor::Right,
+                        );
+                        layer.set_exclusive_zone(exclusive);
+                        layer.set_keyboard_interactivity(if keyboard {
+                            zwlr_layer_surface_v1::KeyboardInteractivity::Exclusive
+                        } else {
+                            zwlr_layer_surface_v1::KeyboardInteractivity::None
+                        });
+                        surface.commit();
+                        queue.roundtrip(&mut client).unwrap();
+                        let buffer = shm_buffer(&shm, &qh, (64, 40));
+                        surface.attach(Some(&buffer), 0, 0);
+                        surface.damage(0, 0, 64, 40);
+                        surface.commit();
+                        let id = surface.id().protocol_id();
+                        layers.insert(
+                            id,
+                            ClientLayer {
+                                surface,
+                                layer,
+                                buffer,
+                            },
+                        );
+                        id
+                    }
+                    Request::DestroyLayer(id) => {
+                        let layer = layers.remove(&id).unwrap();
+                        layer.layer.destroy();
+                        layer.surface.destroy();
+                        layer.buffer.destroy();
                         id
                     }
                     Request::Map(id) => {
@@ -326,6 +408,7 @@ impl Harness {
         self.display.dispatch_clients(&mut self.state).unwrap();
         self.state.pre_render_tick();
         self.display.flush_clients().unwrap();
+        self.state.validate_model().unwrap();
     }
     fn wait(&mut self) -> u32 {
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -352,6 +435,7 @@ impl Harness {
             .find(|(s, _)| s.id().protocol_id() == id)
             .unwrap()
             .1
+            .window
             .clone()
     }
     fn focus_id(&self) -> Option<u32> {
@@ -422,6 +506,151 @@ fn empty_workspace_and_move_clear_hidden_keyboard_focus() {
     assert!(h.state.visible_windows().is_empty());
     h.state.switch_workspace(2);
     assert_eq!(h.focus_id(), Some(first));
+}
+
+#[test]
+fn native_activation_tracks_focus_and_lock_state() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    let mut h = Harness::new();
+    let first = h.request(Request::Create(true));
+    let second = h.request(Request::Create(true));
+    h.request(Request::Map(first));
+    h.request(Request::Map(second));
+    assert!(
+        !h.window(first)
+            .toplevel()
+            .unwrap()
+            .current_state()
+            .states
+            .contains(State::Activated)
+    );
+    assert!(
+        h.window(second)
+            .toplevel()
+            .unwrap()
+            .current_state()
+            .states
+            .contains(State::Activated)
+    );
+    h.state.begin_internal_lock();
+    h.request(Request::Sync);
+    h.request(Request::Map(second));
+    assert!(
+        !h.window(second)
+            .toplevel()
+            .unwrap()
+            .current_state()
+            .states
+            .contains(State::Activated)
+    );
+    assert_eq!(h.focus_id(), None);
+}
+
+#[test]
+fn mapping_out_of_creation_order_keeps_stable_layout_keys() {
+    let mut h = Harness::new();
+    let first = h.request(Request::Create(false));
+    let second = h.request(Request::Create(true));
+    h.request(Request::Map(first));
+    let keys = h.state.workspaces[0].layout.keys();
+    assert_eq!(
+        keys,
+        [
+            h.state.window_id(&h.window(second)).unwrap(),
+            h.state.window_id(&h.window(first)).unwrap()
+        ]
+    );
+    h.request(Request::Destroy(first));
+    assert_eq!(
+        h.state.workspaces[0].layout.keys(),
+        [h.state.window_id(&h.window(second)).unwrap()]
+    );
+    assert!(h.state.validate_model().is_ok());
+}
+
+#[test]
+fn window_identity_survives_unmap_and_is_not_reused_after_destroy() {
+    let mut h = Harness::new();
+    let first = h.request(Request::Create(true));
+    let id = h.state.window_id(&h.window(first)).unwrap();
+    h.request(Request::Unmap(first));
+    h.request(Request::Map(first));
+    assert_eq!(h.state.window_id(&h.window(first)), Some(id));
+    h.request(Request::Destroy(first));
+    let second = h.request(Request::Create(true));
+    assert_ne!(h.state.window_id(&h.window(second)), Some(id));
+}
+
+#[test]
+fn moving_floating_window_transfers_metadata_and_background_close_cleans_owner() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    let window = h.window(id);
+    h.state.toggle_floating();
+    let geo = h.state.floating_geo(&window).unwrap();
+    h.state.move_to_workspace(2);
+    assert!(!h.state.workspaces[0].floating.contains(&window));
+    assert!(h.state.workspaces[2].floating.contains(&window));
+    assert_eq!(h.state.floating_geo(&window), Some(geo));
+    assert_eq!(h.state.workspace_of(&window), Some(2));
+    h.request(Request::Destroy(id));
+    assert!(h.state.workspaces[2].floating.windows().next().is_none());
+    assert!(h.state.validate_model().is_ok());
+}
+
+#[test]
+fn repeated_workspace_lifecycles_preserve_model_invariants() {
+    let mut h = Harness::new();
+    for round in 0..30 {
+        h.state.switch_workspace(round % 5);
+        let id = h.request(Request::Create(true));
+        h.state.toggle_floating();
+        h.state.move_to_workspace((round + 1) % 5);
+        h.state.switch_workspace((round + 1) % 5);
+        h.state.toggle_floating();
+        h.request(Request::Unmap(id));
+        h.request(Request::Map(id));
+        h.state.switch_workspace((round + 2) % 5);
+        h.request(Request::Destroy(id));
+        assert!(h.state.validate_model().is_ok());
+    }
+    assert!(h.state.by_surface.is_empty());
+    assert!(
+        h.state
+            .workspaces
+            .iter()
+            .all(|ws| ws.layout.is_empty() && ws.windows.is_empty())
+    );
+}
+
+#[test]
+fn direct_floating_move_cancels_reflow_and_one_pixel_retarget_is_applied() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    let window = h.window(id);
+    let original = h.state.animations.get_target(&window).unwrap();
+    h.state.animations.retarget(&[(
+        window.clone(),
+        super::window::AnimatedRect {
+            x: original.x + 1.0,
+            ..original
+        },
+    )]);
+    h.state.pre_render_tick();
+    assert_eq!(
+        h.state.space.element_location(&window).unwrap().x,
+        original.x as i32 + 1
+    );
+    h.state.animations.duration = Duration::from_secs(1);
+    h.state.toggle_floating();
+    h.state.move_floating_focused(50.0, 0.0);
+    let geo = h.state.floating_geo(&window).unwrap();
+    h.state.pre_render_tick();
+    assert_eq!(
+        h.state.space.element_location(&window).unwrap().x,
+        geo.x as i32
+    );
+    assert!(!h.state.animations.has_active_animations());
 }
 
 #[test]
@@ -530,6 +759,35 @@ fn fullscreen_ack_does_not_shift_other_tiled_slots() {
 }
 
 #[test]
+fn moving_fullscreen_clears_the_targets_previous_fullscreen_state() {
+    use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+    let mut h = Harness::new();
+    let first = h.request(Request::Create(true));
+    h.state.toggle_fullscreen();
+    h.request(Request::Sync);
+    h.request(Request::Map(first));
+    h.state.switch_workspace(1);
+    let second = h.request(Request::Create(true));
+    h.state.toggle_fullscreen();
+    h.request(Request::Sync);
+    h.request(Request::Map(second));
+    h.state.switch_workspace(0);
+    h.state.move_to_workspace(1);
+    h.request(Request::Sync);
+    h.request(Request::Map(second));
+    assert!(
+        !h.window(second)
+            .toplevel()
+            .unwrap()
+            .current_state()
+            .states
+            .contains(State::Fullscreen)
+    );
+    assert_eq!(h.state.workspaces[1].fullscreen, Some(h.window(first)));
+    assert!(h.state.validate_model().is_ok());
+}
+
+#[test]
 #[ignore = "requires a readable N100 render node; run explicitly without a desktop session"]
 fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
     use smithay::backend::{
@@ -589,6 +847,22 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
             .unwrap();
         drop(framebuffer);
         pixels.push(renderer.map_texture(&mapping).unwrap().to_vec());
+        let unchanged =
+            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, None);
+        let mut framebuffer = renderer.bind(&mut texture).unwrap();
+        let result = tracker
+            .render_output(
+                &mut renderer,
+                &mut framebuffer,
+                1,
+                &unchanged,
+                [0.1, 0.1, 0.1, 1.0],
+            )
+            .unwrap();
+        assert!(
+            result.damage.is_none(),
+            "unchanged scene must reuse decoration identities"
+        );
     }
     let contains_client = |data: &[u8]| {
         data.chunks_exact(4)
@@ -602,4 +876,37 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
         !contains_client(&pixels[1]),
         "client pixels leaked through lock scene"
     );
+}
+
+#[test]
+fn layer_reservations_resize_tiles_and_release_on_destroy() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    let window = h.window(id);
+    let initial = h.state.animations.get_target(&window).unwrap();
+    let layer = h.request(Request::CreateLayer(40, false));
+    assert_eq!(h.focus_id(), Some(id));
+    let reserved = h.state.animations.get_target(&window).unwrap();
+    assert_eq!(reserved.y, initial.y + 40.0);
+    assert_eq!(reserved.height, initial.height - 40.0);
+    h.request(Request::DestroyLayer(layer));
+    assert_eq!(h.state.animations.get_target(&window).unwrap().y, initial.y);
+    let overlay = h.request(Request::CreateLayer(-1, false));
+    assert_eq!(h.state.animations.get_target(&window).unwrap().y, initial.y);
+    h.request(Request::DestroyLayer(overlay));
+}
+
+#[test]
+fn exclusive_layer_focus_respects_lock_and_restores_window_focus() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    let layer = h.request(Request::CreateLayer(-1, true));
+    assert_eq!(h.focus_id(), Some(layer));
+    h.request(Request::DestroyLayer(layer));
+    assert_eq!(h.focus_id(), Some(id));
+    h.state.begin_internal_lock();
+    let layer = h.request(Request::CreateLayer(-1, true));
+    assert_eq!(h.focus_id(), None);
+    h.request(Request::DestroyLayer(layer));
+    assert!(h.state.locked);
 }

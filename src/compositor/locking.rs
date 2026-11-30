@@ -65,6 +65,7 @@ impl LingxiState {
             Ok(()) => {
                 self.locked = false;
                 self.password_error = None;
+                self.relayout();
                 self.restore_workspace_focus();
             }
             Err(_) => self.password_error = Some("Authentication failed".into()),

@@ -501,7 +501,7 @@ pub fn run(config: crate::config::LingxiConfig) {
 fn render_all(
     renderer: &mut GlesRenderer,
     shaders: &Option<LingxiShaders>,
-    surfaces: &mut Vec<OutputSurface>,
+    surfaces: &mut [OutputSurface],
     state: &LingxiState,
     cursor: &CursorData,
 ) -> bool {

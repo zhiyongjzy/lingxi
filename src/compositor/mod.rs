@@ -7,6 +7,7 @@ mod test_input;
 #[cfg(test)]
 mod tests;
 pub mod window;
+mod workspace;
 
 use smithay::{
     desktop::{PopupManager, Space, Window},
@@ -45,98 +46,7 @@ use window::{AnimatedRect, AnimationManager};
 /// Number of workspaces
 const NUM_WORKSPACES: usize = 5;
 
-/// A workspace owns its client order, persistent tiling tree and fullscreen intent.
-pub struct Workspace {
-    pub windows: Vec<Window>,
-    pub layout: LayoutTree,
-    pub fullscreen: Option<Window>,
-    pub last_focus: Option<Window>,
-}
-
-/// 单个浮动窗口的完整状态 (窗口 + 几何 + z 序) — 合并旧 floating/floating_geo/floating_z_order 三 Vec
-pub struct FloatingWindow {
-    pub window: Window,
-    pub geo: WindowGeometry,
-    pub z: usize,
-}
-
-/// 浮动窗口统一管理 (单一事实源).
-/// 旧的 floating / floating_geo / floating_z_order 三个平行 Vec 已合并于此,
-/// 消除三处同步; z 用单调递增计数器, z 大 = 上层.
-pub struct FloatingManager {
-    entries: Vec<FloatingWindow>,
-    next_z: usize,
-}
-
-impl FloatingManager {
-    pub fn new() -> Self {
-        Self {
-            entries: Vec::new(),
-            next_z: 0,
-        }
-    }
-
-    pub fn contains(&self, w: &Window) -> bool {
-        self.entries.iter().any(|f| &f.window == w)
-    }
-
-    /// 平铺 → 浮动 (置于最上层)
-    pub fn add(&mut self, window: Window, geo: WindowGeometry) {
-        let z = self.next_z;
-        self.next_z += 1;
-        self.entries.push(FloatingWindow { window, geo, z });
-    }
-
-    /// 浮动 → 平铺 / 销毁. 返回是否曾浮动.
-    pub fn remove(&mut self, w: &Window) -> bool {
-        let before = self.entries.len();
-        self.entries.retain(|f| &f.window != w);
-        self.entries.len() < before
-    }
-
-    pub fn geo(&self, w: &Window) -> Option<WindowGeometry> {
-        self.entries.iter().find(|f| &f.window == w).map(|f| f.geo)
-    }
-
-    /// 可变几何 (移动/缩放用)
-    pub fn geo_mut(&mut self, w: &Window) -> Option<&mut WindowGeometry> {
-        self.entries
-            .iter_mut()
-            .find(|f| &f.window == w)
-            .map(|f| &mut f.geo)
-    }
-
-    /// 更新几何; 不存在则 add (容错, 同旧 set_floating_geo 行为)
-    pub fn set_geo(&mut self, w: &Window, geo: WindowGeometry) {
-        if let Some(f) = self.entries.iter_mut().find(|f| &f.window == w) {
-            f.geo = geo;
-        } else {
-            let z = self.next_z;
-            self.next_z += 1;
-            self.entries.push(FloatingWindow {
-                window: w.clone(),
-                geo,
-                z,
-            });
-        }
-    }
-
-    /// 提升到最上层 (bump z)
-    pub fn raise(&mut self, w: &Window) {
-        if let Some(f) = self.entries.iter_mut().find(|f| &f.window == w) {
-            f.z = self.next_z;
-            self.next_z += 1;
-        }
-    }
-
-    /// z 序列表 (z 升序 = 底→顶). 返回所有浮动窗口, 供渲染.
-    pub fn z_ordered(&self) -> Vec<&Window> {
-        let mut v: Vec<&FloatingWindow> = self.entries.iter().collect();
-        v.sort_by_key(|f| f.z);
-        v.into_iter().map(|f| &f.window).collect()
-    }
-}
-
+pub use workspace::{ManagedWindow, WindowId, Workspace};
 /// 合成器全局状态
 pub struct LingxiState {
     // === Smithay 协议状态 ===
@@ -197,27 +107,21 @@ pub struct LingxiState {
 
     // === 动画 & 布局 ===
     pub animations: AnimationManager,
+    pub scene_cache: crate::renderer::scene::SceneCache,
     // === 工作区 ===
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
+    next_window_id: u64,
 
     /// 窗口索引: toplevel wl_surface → Window (O(1) 查找, 替代 space.elements().find 线性扫描).
     /// 在 new_toplevel 插入, toplevel_destroyed 移除; switch/move 不新建不销毁窗口, 不触碰.
     pub by_surface: std::collections::HashMap<
         smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-        Window,
+        ManagedWindow,
     >,
-    /// 已 map (首次带 buffer commit) 的 toplevel wl_surface 集合.
-    /// Clients enter tiling only after attaching a real buffer; clipboard fallbacks may also map.
-    pub mapped_surfaces: std::collections::HashSet<
-        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
-    >,
-
-    /// Floating metadata is indexed by Window; visibility always checks ownership.
-    pub floating: FloatingManager,
-
     // === 灵犀特有 ===
     pub config: LingxiConfig,
+    pub keybinds: std::sync::Arc<Vec<(crate::config::ParsedKeyBind, String, Option<String>)>>,
     pub start_time: std::time::Instant,
 
     /// 脏标记: 为 true 时下一轮需要重绘 (commit/输入/布局变化时置位)
@@ -285,6 +189,7 @@ impl LingxiState {
                 ),
                 fullscreen: None,
                 last_focus: None,
+                floating: workspace::FloatingManager::new(),
             })
             .collect();
         let mut animations = AnimationManager::new();
@@ -294,6 +199,7 @@ impl LingxiState {
             std::time::Duration::ZERO
         };
 
+        let keybinds = std::sync::Arc::new(config.parsed_binds());
         Self {
             compositor_state,
             xdg_shell_state,
@@ -329,12 +235,13 @@ impl LingxiState {
             drag_window: None,
             drag_offset: (0.0, 0.0),
             animations,
+            scene_cache: crate::renderer::scene::SceneCache::new(),
             workspaces,
             active_workspace: 0,
+            next_window_id: 0,
             by_surface: std::collections::HashMap::new(),
-            mapped_surfaces: std::collections::HashSet::new(),
-            floating: FloatingManager::new(),
             config,
+            keybinds,
             start_time: std::time::Instant::now(),
             needs_render: true,
             shutdown_requested: false,
@@ -344,107 +251,74 @@ impl LingxiState {
         }
     }
 
-    /// 获取输出可用区域 (留 outer gap + 避开 Top/Bottom exclusive layer)
-    ///
-    /// Top layer (waybar) 自动从 y=0 占一些高度, Bottom layer (dock 等) 从底部占.
-    /// 我们读 layer map 的 layer_geometry 算被占的边界,让窗口不重叠.
+    /// Respect the layer-shell exclusive-zone protocol, including left/right
+    /// reservations. Ordinary anchored overlays do not shrink tiled windows.
     fn usable_area(&self) -> WindowGeometry {
-        let gap = self.config.general.gaps_outer as f64;
-        let output_geo = self
+        let gap = self.config.general.gaps_outer as i32;
+        let area = self
             .space
             .outputs()
             .next()
-            .and_then(|o| self.space.output_geometry(o))
-            .map(|geo| (geo.size.w as f64, geo.size.h as f64))
-            .unwrap_or((2560.0, 1600.0));
-
-        // 计算 Top/Bottom layer 占据的区域 (waybar 等)
-        //
-        // waybar 不会主动设 exclusive_zone, 所以 smithay 不会让位。
-        // 我们手动读 layer_map: 找顶部 anchor TOP-only 的 layer (waybar 风格),
-        // 用它的 buffer height 作为 waybar 高度 (默认 28px)
-        use smithay::wayland::shell::wlr_layer::Layer;
-        let output = self.space.outputs().next();
-        let (mut top, mut bottom, mut left, mut right): (f64, f64, f64, f64) = (0.0, 0.0, 0.0, 0.0);
-        if let Some(output) = output {
-            use smithay::desktop::layer_map_for_output;
-            let map = layer_map_for_output(output);
-            // 顶部状态栏 (Top layer, anchor TOP)
-            for layer_surface in map.layers_on(Layer::Top) {
-                let Some(geo) = map.layer_geometry(layer_surface) else {
-                    continue;
-                };
-                let buffer_h = layer_surface.bbox().size.h as f64;
-                if buffer_h > 0.0 && buffer_h < 200.0 && geo.loc.y <= 0 {
-                    top = top.max(buffer_h);
-                }
-            }
-            // 底部 dock (Bottom layer, anchor BOTTOM)
-            for layer_surface in map.layers_on(Layer::Bottom) {
-                let Some(geo) = map.layer_geometry(layer_surface) else {
-                    continue;
-                };
-                let buffer_h = layer_surface.bbox().size.h as f64;
-                if buffer_h > 0.0
-                    && buffer_h < 200.0
-                    && (geo.loc.y as f64 + geo.size.h as f64) >= (output_geo.1 - 1.0)
-                {
-                    bottom = bottom.max(buffer_h);
-                }
-            }
-            // 左侧 layer (Top, anchor LEFT)
-            for layer_surface in map.layers_on(Layer::Top) {
-                let Some(geo) = map.layer_geometry(layer_surface) else {
-                    continue;
-                };
-                let buffer_w = layer_surface.bbox().size.w as f64;
-                if buffer_w > 0.0 && buffer_w < 200.0 && geo.loc.x <= 0 {
-                    left = left.max(buffer_w);
-                }
-            }
-            // 右侧 layer (Top, anchor RIGHT)
-            for layer_surface in map.layers_on(Layer::Top) {
-                let Some(geo) = map.layer_geometry(layer_surface) else {
-                    continue;
-                };
-                let buffer_w = layer_surface.bbox().size.w as f64;
-                if buffer_w > 0.0
-                    && buffer_w < 200.0
-                    && (geo.loc.x as f64 + geo.size.w as f64) >= (output_geo.0 - 1.0)
-                {
-                    right = right.max(buffer_w);
-                }
-            }
-        }
-
+            .map(|output| {
+                let map = smithay::desktop::layer_map_for_output(output);
+                map.non_exclusive_zone()
+            })
+            .unwrap_or_else(|| Rectangle::from_size((1280, 720).into()));
+        let xgap = gap.min((area.size.w.saturating_sub(1) / 2).max(0));
+        let ygap = gap.min((area.size.h.saturating_sub(1) / 2).max(0));
         WindowGeometry {
-            x: gap + left,
-            y: gap + top,
-            width: output_geo.0 - 2.0 * gap - left - right,
-            height: output_geo.1 - 2.0 * gap - top - bottom,
+            x: (area.loc.x + xgap) as f64,
+            y: (area.loc.y + ygap) as f64,
+            width: (area.size.w - 2 * xgap).max(1) as f64,
+            height: (area.size.h - 2 * ygap).max(1) as f64,
         }
+    }
+
+    pub fn allocate_window_id(&mut self) -> WindowId {
+        let id = WindowId(self.next_window_id);
+        self.next_window_id = self
+            .next_window_id
+            .checked_add(1)
+            .expect("window identity space exhausted");
+        id
+    }
+
+    pub fn window_id(&self, window: &Window) -> Option<WindowId> {
+        self.by_surface
+            .get(window.toplevel()?.wl_surface())
+            .map(|record| record.id)
+    }
+
+    pub fn window_for_surface(
+        &self,
+        surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+    ) -> Option<Window> {
+        self.by_surface
+            .get(surface)
+            .map(|record| record.window.clone())
     }
 
     /// 是否为"已 map 的平铺窗口" (非浮动 + 已首次 commit buffer).
     /// Unbuffered toplevels do not occupy layout slots.
     /// 树叶子数必须 == tiled 窗口数, 故所有 tiled 过滤都用此判断.
-    pub fn is_tiled_window(&self, w: &Window) -> bool {
-        !self.floating.contains(w)
-            && w.toplevel()
-                .map(|t| self.mapped_surfaces.contains(t.wl_surface()))
-                .unwrap_or(false)
+    pub fn is_tiled_window(&self, window: &Window) -> bool {
+        self.is_mapped(window) && !self.is_floating(window)
     }
-
     pub fn workspace_of(&self, window: &Window) -> Option<usize> {
-        self.workspaces
-            .iter()
-            .position(|ws| ws.windows.contains(window))
+        self.by_surface
+            .get(window.toplevel()?.wl_surface())
+            .map(|record| record.workspace)
     }
-
     pub fn is_mapped(&self, window: &Window) -> bool {
         window
             .toplevel()
-            .is_some_and(|t| self.mapped_surfaces.contains(t.wl_surface()))
+            .and_then(|t| self.by_surface.get(t.wl_surface()))
+            .is_some_and(|r| r.mapped)
+    }
+    pub fn floating_geo(&self, window: &Window) -> Option<WindowGeometry> {
+        self.workspaces[self.workspace_of(window)?]
+            .floating
+            .geo(window)
     }
 
     pub fn is_visible(&self, window: &Window) -> bool {
@@ -463,7 +337,12 @@ impl LingxiState {
         if let Some(w) = fs {
             windows.push(w.clone());
         }
-        for w in self.floating.z_ordered().into_iter().rev() {
+        for w in self.workspaces[self.active_workspace]
+            .floating
+            .z_ordered()
+            .into_iter()
+            .rev()
+        {
             if self.is_visible(w) && Some(w) != fs {
                 windows.push(w.clone());
             }
@@ -492,33 +371,33 @@ impl LingxiState {
         let Some(owner) = self.workspace_of(window) else {
             return;
         };
-        self.workspaces[owner].layout.insert();
+        let Some(id) = self.window_id(window) else {
+            return;
+        };
+        self.workspaces[owner].layout.insert_key(id);
         if owner != self.active_workspace {
             return;
         }
         let area = self.usable_area();
         self.space
             .map_element(window.clone(), (area.x as i32, area.y as i32), true);
-        let tiled: Vec<_> = self.workspaces[owner]
-            .windows
-            .iter()
-            .filter(|w| self.is_tiled_window(w))
-            .cloned()
-            .collect();
-        let geometries = self.workspaces[owner].layout.arrange(area);
-        if let Some(index) = tiled.iter().position(|w| w == window) {
-            if let Some(geo) = geometries.get(index) {
-                self.animations.add_window(
-                    window.clone(),
-                    AnimatedRect {
-                        x: geo.x,
-                        y: geo.y,
-                        width: geo.width,
-                        height: geo.height,
-                    },
-                    (area.x + area.width / 2.0, area.y + area.height / 2.0),
-                );
-            }
+        let target = self.workspaces[owner]
+            .layout
+            .arrange_keyed(area)
+            .into_iter()
+            .find(|(key, _)| *key == id)
+            .map(|(_, geo)| geo);
+        if let Some(geo) = target {
+            self.animations.add_window(
+                window.clone(),
+                AnimatedRect {
+                    x: geo.x,
+                    y: geo.y,
+                    width: geo.width,
+                    height: geo.height,
+                },
+                (area.x + area.width / 2.0, area.y + area.height / 2.0),
+            );
         }
         self.relayout();
         self.set_keyboard_focus_with_selection(
@@ -527,28 +406,21 @@ impl LingxiState {
         );
     }
 
-    fn tiled_slot_of(&self, window: &Window) -> Option<usize> {
-        let owner = self.workspace_of(window)?;
-        self.workspaces[owner]
-            .windows
-            .iter()
-            .filter(|w| self.is_tiled_window(w))
-            .position(|w| w == window)
-    }
-
     /// A null-buffer commit unmaps a toplevel without destroying its identity.
     fn unmap_window(&mut self, window: &Window) {
         let Some(owner) = self.workspace_of(window) else {
             return;
         };
         let focused = self.focused_window().as_ref() == Some(window);
-        if let Some(slot) = self.tiled_slot_of(window) {
-            self.workspaces[owner].layout.remove(slot);
+        if let Some(id) = self.window_id(window) {
+            self.workspaces[owner].layout.remove_key(&id);
         }
         if let Some(t) = window.toplevel() {
-            self.mapped_surfaces.remove(t.wl_surface());
+            if let Some(record) = self.by_surface.get_mut(t.wl_surface()) {
+                record.mapped = false;
+            }
         }
-        self.floating.remove(window);
+        self.workspaces[owner].floating.remove(window);
         if self.workspaces[owner].fullscreen.as_ref() == Some(window) {
             self.workspaces[owner].fullscreen = None;
         }
@@ -559,6 +431,7 @@ impl LingxiState {
             self.end_drag();
         }
         self.animations.remove_window(window);
+        self.scene_cache.remove_window(window);
         self.space.unmap_elem(window);
         if owner == self.active_workspace {
             self.relayout();
@@ -596,22 +469,21 @@ impl LingxiState {
         let fs = self.visible_fullscreen().cloned();
 
         // 几何由持久化布局树算 (树自带 tiled 叶子数, 架构 A). 全屏窗口仍占树槽位但渲染时覆盖.
-        let geometries = self.workspaces[active].layout.arrange(area);
+        let geometries: std::collections::HashMap<_, _> = self.workspaces[active]
+            .layout
+            .arrange_keyed(area)
+            .into_iter()
+            .collect();
 
         // 计算每个窗口的目标矩形 (按 workspaces 顺序, 与树槽位对齐)
         let mut targets: Vec<(Window, AnimatedRect)> = Vec::with_capacity(ws.len());
-        let mut tiled_idx = 0usize;
         for w in &ws {
             if !self.is_mapped(w) {
                 continue;
             }
-            let tiled_geo = if self.is_tiled_window(w) {
-                let geo = geometries.get(tiled_idx).copied().unwrap_or(area);
-                tiled_idx += 1;
-                Some(geo)
-            } else {
-                None
-            };
+            let tiled_geo = self
+                .window_id(w)
+                .and_then(|id| geometries.get(&id).copied());
             let rect = if Some(w) == fs.as_ref() {
                 WindowGeometry {
                     x: full.x,
@@ -619,8 +491,8 @@ impl LingxiState {
                     width: full.width,
                     height: full.height,
                 }
-            } else if self.floating.contains(w) {
-                self.floating.geo(w).unwrap_or(WindowGeometry {
+            } else if self.is_floating(w) {
+                self.floating_geo(w).unwrap_or(WindowGeometry {
                     x: area.x + 100.0,
                     y: area.y + 100.0,
                     width: 800.0,
@@ -748,20 +620,24 @@ impl LingxiState {
             None => return,
         };
 
-        if self.floating.contains(&focused) {
+        let Some(id) = self.window_id(&focused) else {
+            return;
+        };
+        if self.is_floating(&focused) {
             // 浮动 → 平铺: 先把窗口移到 workspaces 末尾, 再树加最右叶子,
             // 保持 workspaces tiled 顺序 == 树 in-order 顺序 (架构 A 顺序不变量, 复审 5.4)
-            self.floating.remove(&focused);
+            self.workspaces[self.active_workspace]
+                .floating
+                .remove(&focused);
             {
                 let ws = &mut self.workspaces[self.active_workspace].windows;
                 ws.retain(|w| w != &focused);
                 ws.push(focused.clone());
             }
-            self.workspaces[self.active_workspace].layout.insert();
+            self.workspaces[self.active_workspace].layout.insert_key(id);
             tracing::info!("窗口切回平铺");
         } else {
             // 平铺 → 浮动: 先算 tiled 槽位, 再加浮动, 再删树叶
-            let slot = self.tiled_slot_of(&focused);
             let area = self.usable_area();
             let width = area.width * 0.6;
             let height = area.height * 0.6;
@@ -771,10 +647,12 @@ impl LingxiState {
                 width,
                 height,
             };
-            self.floating.add(focused.clone(), cur);
-            if let Some(s) = slot {
-                self.workspaces[self.active_workspace].layout.remove(s);
-            }
+            self.workspaces[self.active_workspace]
+                .floating
+                .add(focused.clone(), cur);
+            self.workspaces[self.active_workspace]
+                .layout
+                .remove_key(&id);
             tracing::info!("窗口切为浮动 (居中 {}x{})", width as i32, height as i32);
         }
         self.relayout();
@@ -782,19 +660,17 @@ impl LingxiState {
 
     /// 提升窗口到 z_order 最上 (focus / click 时调用)
     pub fn raise_window(&mut self, w: &Window) {
-        self.floating.raise(w);
+        let Some(owner) = self.workspace_of(w) else {
+            return;
+        };
+        self.workspaces[owner].floating.raise(w);
         self.space.raise_element(w, true);
         self.needs_render = true;
     }
 
-    /// 获取 z 序的浮动窗口列表 (底 → 顶), 供渲染. 返回所有浮动窗口.
-    pub fn floating_z_ordered(&self) -> Vec<&Window> {
-        self.floating.z_ordered()
-    }
-
-    /// 窗口是否浮动
     pub fn is_floating(&self, window: &Window) -> bool {
-        self.floating.contains(window)
+        self.workspace_of(window)
+            .is_some_and(|owner| self.workspaces[owner].floating.contains(window))
     }
 
     /// 获取某窗口的屏幕几何 (用于定位 IME popup)
@@ -810,7 +686,10 @@ impl LingxiState {
     /// Pointer dragging is initiated explicitly with Super + left button.
     /// 立即更新浮动窗口几何, 不走动画。reconfigure=true 时重发尺寸 configure。
     fn set_floating_geo(&mut self, window: &Window, geo: WindowGeometry, reconfigure: bool) {
-        self.floating.set_geo(window, geo);
+        let Some(owner) = self.workspace_of(window) else {
+            return;
+        };
+        self.workspaces[owner].floating.set_geo(window, geo);
         // 直接落位 (移动/缩放需即时跟手)
         self.animations.remove_window(window);
         self.space
@@ -827,6 +706,13 @@ impl LingxiState {
 
     /// 开始拖拽浮动窗口: 记录指针相对窗口左上的偏移 (review #15)
     pub fn start_drag(&mut self, window: &Window) {
+        if self.locked
+            || !self.is_visible(window)
+            || !self.is_floating(window)
+            || self.workspaces[self.active_workspace].fullscreen.as_ref() == Some(window)
+        {
+            return;
+        }
         let win_loc = self.space.element_location(window).unwrap_or_default();
         self.drag_offset = (
             self.pointer_location.x - win_loc.x as f64,
@@ -841,7 +727,7 @@ impl LingxiState {
             Some(w) => w,
             None => return,
         };
-        let geo = match self.floating.geo(&window) {
+        let geo = match self.floating_geo(&window) {
             Some(g) => g,
             None => return,
         };
@@ -871,13 +757,13 @@ impl LingxiState {
             return;
         }
 
-        let (updates, any_finished) = self.animations.tick();
-        for (window, pos) in updates {
+        let tick = self.animations.tick();
+        for (window, pos) in tick.positions {
             // location 即可见内容目标位置; 渲染器会自行减去 geometry().loc 得到 buffer 原点
             self.space.map_element(window, pos, false);
         }
         // 动画刚结束的那帧置 needs_render, 保证最后一帧(落位)被绘制
-        if any_finished {
+        if tick.completed {
             self.needs_render = true;
         }
     }
@@ -897,10 +783,80 @@ impl LingxiState {
         });
         self.space.refresh();
         self.popup_manager.cleanup();
+        let mut area_changed = false;
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
-            let _ = smithay::desktop::layer_map_for_output(&output).arrange();
+            let mut map = smithay::desktop::layer_map_for_output(&output);
+            let before = map.non_exclusive_zone();
+            map.arrange();
+            area_changed |= before != map.non_exclusive_zone();
+        }
+        if area_changed {
+            self.relayout();
         }
         self.tick_animations();
+    }
+
+    /// Useful for lifecycle regression tests and diagnosing a damaged model.
+    /// Every registered window has one owner; each tiled leaf stores that window.
+    pub fn validate_model(&self) -> Result<(), String> {
+        for (surface, record) in &self.by_surface {
+            if record.workspace >= self.workspaces.len()
+                || record
+                    .window
+                    .toplevel()
+                    .is_none_or(|t| t.wl_surface() != surface)
+            {
+                return Err("Invalid window registry entry".into());
+            }
+            let owners = self
+                .workspaces
+                .iter()
+                .enumerate()
+                .filter(|(_, ws)| ws.windows.contains(&record.window))
+                .map(|(i, _)| i)
+                .collect::<Vec<_>>();
+            if owners != [record.workspace] {
+                return Err("Window must belong to exactly one workspace".into());
+            }
+        }
+        for (owner, ws) in self.workspaces.iter().enumerate() {
+            let tiled = ws
+                .windows
+                .iter()
+                .filter(|w| self.is_tiled_window(w))
+                .filter_map(|w| self.window_id(w))
+                .collect::<std::collections::HashSet<_>>();
+            let keys = ws.layout.keys();
+            if ws.layout.len() != tiled.len()
+                || keys.into_iter().collect::<std::collections::HashSet<_>>() != tiled
+            {
+                return Err("Tiling leaves differ from mapped tiled windows".into());
+            }
+            let ids = ws
+                .windows
+                .iter()
+                .filter_map(|w| self.window_id(w))
+                .collect::<std::collections::HashSet<_>>();
+            if ids.len() != ws.windows.len() {
+                return Err("Duplicate or unregistered workspace window".into());
+            }
+            for window in &ws.windows {
+                if self.workspace_of(window) != Some(owner) {
+                    return Err("Unregistered workspace window".into());
+                }
+            }
+            for window in ws.floating.windows() {
+                if !ws.windows.contains(window) || !self.is_mapped(window) {
+                    return Err("Invalid floating window owner/lifecycle".into());
+                }
+            }
+            for window in [&ws.fullscreen, &ws.last_focus].into_iter().flatten() {
+                if !ws.windows.contains(window) || !self.is_mapped(window) {
+                    return Err("Hidden or destroyed fullscreen/focus entry".into());
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 本帧是否需要渲染 (脏标记或动画进行中)
@@ -912,10 +868,8 @@ impl LingxiState {
     pub fn focused_window(&self) -> Option<Window> {
         let keyboard = self.seat.get_keyboard()?;
         let focus_surface = keyboard.current_focus()?;
-        self.by_surface
-            .get(&focus_surface)
+        self.window_for_surface(&focus_surface)
             .filter(|w| self.is_visible(w))
-            .cloned()
     }
 
     /// Switch to workspace N (0-based index)
@@ -945,8 +899,7 @@ impl LingxiState {
             .collect::<Vec<_>>()
         {
             let loc = self
-                .floating
-                .geo(&window)
+                .floating_geo(&window)
                 .map(|g| (g.x as i32, g.y as i32))
                 .unwrap_or((0, 0));
             self.space.map_element(window, loc, false);
@@ -982,47 +935,35 @@ impl LingxiState {
     /// Move focused window to workspace N (0-based index)
     /// i3 风格: 移动浮动窗口 (Mod+Shift+方向键)
     pub fn move_floating_focused(&mut self, dx: f64, dy: f64) {
-        let focused = match self.focused_window() {
-            Some(w) => w,
-            None => return,
+        let Some(window) = self.focused_window() else {
+            return;
         };
-        if !self.floating.contains(&focused) {
-            tracing::info!("move_floating: 窗口非浮动, 忽略");
+        if self.workspaces[self.active_workspace].fullscreen.as_ref() == Some(&window) {
             return;
         }
-        if let Some(g) = self.floating.geo_mut(&focused) {
-            g.x += dx;
-            g.y += dy;
-            self.space
-                .map_element(focused.clone(), (g.x as i32, g.y as i32), false);
-            self.needs_render = true;
-            tracing::info!("浮动窗口移动 +({},{})", dx, dy);
-        }
+        let Some(mut geo) = self.floating_geo(&window) else {
+            return;
+        };
+        geo.x += dx;
+        geo.y += dy;
+        self.set_floating_geo(&window, geo, false);
+        self.mark_dirty();
     }
 
-    /// i3 风格: 缩放浮动窗口 (Mod+R 模式 + 方向键)
     pub fn resize_floating_focused(&mut self, dw: f64, dh: f64) {
-        let focused = match self.focused_window() {
-            Some(w) => w,
-            None => return,
+        let Some(window) = self.focused_window() else {
+            return;
         };
-        if !self.floating.contains(&focused) {
+        if self.workspaces[self.active_workspace].fullscreen.as_ref() == Some(&window) {
             return;
         }
-        if let Some(g) = self.floating.geo_mut(&focused) {
-            g.width = (g.width + dw).max(200.0);
-            g.height = (g.height + dh).max(150.0);
-            self.space
-                .map_element(focused.clone(), (g.x as i32, g.y as i32), false);
-            if let Some(toplevel) = focused.toplevel() {
-                toplevel.with_pending_state(|pending| {
-                    pending.size = Some((g.width as i32, g.height as i32).into());
-                });
-                toplevel.send_configure();
-            }
-            self.needs_render = true;
-            tracing::info!("浮动窗口缩放 +{},{}", dw, dh);
-        }
+        let Some(mut geo) = self.floating_geo(&window) else {
+            return;
+        };
+        geo.width = (geo.width + dw).max(200.0);
+        geo.height = (geo.height + dh).max(150.0);
+        self.set_floating_geo(&window, geo, true);
+        self.mark_dirty();
     }
 
     pub fn move_to_workspace(&mut self, target: usize) {
@@ -1037,24 +978,37 @@ impl LingxiState {
 
         // Remove from current workspace
         let current = self.active_workspace;
-        let was_floating = self.floating.contains(&focused);
-        // 布局树: tiled 窗口从源工作区删叶子 (浮动不在树中, 不动)
-        if !was_floating {
-            if let Some(slot) = self.tiled_slot_of(&focused) {
-                self.workspaces[current].layout.remove(slot);
-            }
-        }
+        let Some(id) = self.window_id(&focused) else {
+            return;
+        };
+        let floating = self.workspaces[current].floating.take(&focused);
+        self.workspaces[current].layout.remove_key(&id);
         self.workspaces[current].windows.retain(|w| w != &focused);
         if self.workspaces[current].fullscreen.as_ref() == Some(&focused) {
             self.workspaces[current].fullscreen = None;
-            self.workspaces[target].fullscreen = Some(focused.clone());
+            if let Some(previous) = self.workspaces[target].fullscreen.replace(focused.clone()) {
+                use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State;
+                if let Some(toplevel) = previous.toplevel() {
+                    toplevel.with_pending_state(|pending| pending.states.unset(State::Fullscreen));
+                    toplevel.send_configure();
+                }
+            }
         }
         self.workspaces[current].last_focus = None;
 
         // Add to target workspace
         self.workspaces[target].windows.push(focused.clone());
-        if !was_floating {
-            self.workspaces[target].layout.insert();
+        if let Some(floating) = floating {
+            self.workspaces[target]
+                .floating
+                .add(focused.clone(), floating.geo);
+        } else {
+            self.workspaces[target].layout.insert_key(id);
+        }
+        if let Some(t) = focused.toplevel() {
+            if let Some(record) = self.by_surface.get_mut(t.wl_surface()) {
+                record.workspace = target;
+            }
         }
 
         if target != current {

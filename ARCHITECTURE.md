@@ -1,0 +1,74 @@
+# Lingxi 当前架构
+
+这份文档描述已实现的结构。Lingxi 使用 Smithay 处理 Wayland 协议、输入和图形设备接口；
+工作区、布局、动画、焦点和场景策略由本项目实现，没有移植 niri 的实现。
+
+```mermaid
+flowchart TD
+    CLI[CLI / TOML 配置] --> State[LingxiState]
+    Winit[Winit 嵌套后端] --> State
+    Headless[GPU 离屏后端] --> State
+    DRM[DRM / libseat / libinput 后端] --> State
+    State --> Registry[窗口登记表 / 不可变 WindowId]
+    State --> WS[Workspace]
+    WS --> Tree[LayoutTree&lt;WindowId&gt;]
+    WS --> Float[浮动几何和叠放顺序]
+    WS --> Focus[全屏意图 / 记忆焦点]
+    State --> Animation[AnimationManager]
+    State --> Scene[可见窗口顺序 / SceneCache]
+    Scene --> GLES[GLES / 损伤跟踪 / 输出]
+    State --> Auth[PAM 工作线程 / 结果通道]
+```
+
+## 窗口身份与生命周期
+
+`ManagedWindow` 保存 Smithay `Window`、不可变的 `WindowId`、所属工作区和是否已显示。
+登记表按根 `wl_surface` 查找。`WindowId` 是合成器单调分配的身份：隐藏后重新显示保持
+同一个 ID；销毁后新窗口获得新 ID，避免客户端协议对象编号复用造成混淆。
+
+创建 toplevel 时先登记，收到真实 buffer 才加入布局。空 buffer 明确表示隐藏；销毁则
+移除登记、树叶、浮动元数据、全屏引用、焦点记忆、动画和阴影缓存。窗口在哪个工作区
+创建，延迟显示时仍属于那个工作区，不会因为当前工作区已切换而写入错误的树。
+
+## 工作区与布局
+
+每个 `Workspace` 保存窗口顺序、自己的布局树、浮动窗口几何和 z 顺序、全屏意图与
+上次焦点。窗口列表服务于焦点遍历；布局树叶子直接保存 `WindowId`，几何按身份返回。
+删除和交换窗口不再通过另一份过滤列表的下标寻找树叶。分割比也由各工作区分别保存。
+
+`validate_model()` 检查登记与所属工作区一致、每个窗口只出现一次、树叶等于已显示的
+平铺窗口、浮动/全屏/焦点引用有效。真实 Wayland 客户端测试在事件循环中执行这项
+检查，包括连续 30 轮跨工作区、浮动、隐藏、重新显示和销毁操作。
+
+## 焦点、输入与锁屏
+
+可见窗口必须已显示、属于当前工作区且未锁屏。渲染和窗口命中检测共用同一份从顶到
+底的顺序。切到空工作区、移动或关闭窗口时，键盘和选择焦点同步更新；XDG Activated
+状态也跟随焦点。普通浮动窗口点击交给应用，Super + 左键才启动合成器拖动。
+
+内部锁屏清空普通焦点和 grab，并拦截输入；键盘按下和释放都更新 XKB，鼠标释放也
+清除内部按钮状态。PAM 在独立线程认证，通过通道返回结果，不能阻塞 Wayland 循环。
+外部 session-lock、虚拟键盘和 input-method-v2 在所有权、授权与展示确认完成之前不
+发布。实际 PAM、VT 切换和挂起的完整锁屏安全性仍需要实机验证。
+
+## 渲染和后端
+
+三个后端共享状态、场景和输入策略。Winit 和 headless 共享 `CompositorData` 与客户端
+接入函数；DRM 额外持有设备、seat、输出和 libinput 状态。嵌套渲染失败仍会继续处理
+事件并限速重试，避免失去退出操作。所有手写循环检查明确的退出标记。
+
+`SceneCache` 保持边框、锁屏元素和阴影的稳定身份，尺寸或样式变化才更新阴影参数。
+GPU 回归测试确认不变场景产生零损伤。圆角通过根 surface 的身份识别，不假设根
+surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决定平铺区域，普通
+覆盖层不让位，关闭状态栏后恢复区域。DMA-BUF 经当前渲染器实际导入成功后才接受。
+
+`--headless` 使用 render node、GBM、EGL 和离屏 framebuffer，提供真正的 Wayland socket，
+可运行原生客户端、限时退出并导出画面。它不打开 DRM master、seat 或物理输入设备，
+不会接管显示器。它能验证协议和图像，不能证明物理输出或拖动手感已经通过验收。
+
+## 仍需后续实现和验收
+
+多显示器布局/缩放、热插拔、完整设备恢复、XWayland、授权输入法、外部锁屏、屏幕
+共享/portal、IPC 和配置热重载。尺寸动画目前只计算状态，尚未将客户内容插值绘制；
+关闭动画需要先实现窗口快照。物理 DRM、真实输入、挂起恢复和长时间日常使用仍需
+人工验证。使用 Smithay 不会自动补齐这些桌面策略。

@@ -32,7 +32,7 @@ use smithay::{
     },
 };
 
-use super::{ClientState, LingxiState};
+use super::{ClientState, LingxiState, ManagedWindow};
 use smithay::wayland::text_input::TextInputSeat;
 
 // ========== Buffer ==========
@@ -55,7 +55,7 @@ impl CompositorHandler for LingxiState {
     fn commit(&mut self, surface: &WlSurface) {
         // BufferAssignment::Removed is an unmap, not a new buffer. Read before
         // on_commit_buffer_handler consumes the assignment.
-        if let Some(window) = self.by_surface.get(surface).cloned() {
+        if let Some(window) = self.window_for_surface(surface) {
             use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
             let assignment = with_states(surface, |states| {
                 match states
@@ -70,9 +70,12 @@ impl CompositorHandler for LingxiState {
                     None => 0,
                 }
             });
-            if assignment == -1 && self.mapped_surfaces.contains(surface) {
+            if assignment == -1 && self.is_mapped(&window) {
                 self.unmap_window(&window);
-            } else if assignment == 1 && self.mapped_surfaces.insert(surface.clone()) {
+            } else if assignment == 1 && !self.is_mapped(&window) {
+                if let Some(record) = self.by_surface.get_mut(surface) {
+                    record.mapped = true;
+                }
                 self.map_new_window(&window);
             }
         }
@@ -83,7 +86,7 @@ impl CompositorHandler for LingxiState {
         self.popup_manager.commit(surface);
 
         // Update window bounding box so element_under() works correctly
-        let committed_window = self.by_surface.get(surface).cloned();
+        let committed_window = self.window_for_surface(surface);
 
         if let Some(window) = &committed_window {
             window.on_commit();
@@ -143,8 +146,16 @@ impl XdgShellHandler for LingxiState {
         // 注册到当前 workspace + surface 索引 (但不进平铺 — 等首次带 buffer commit)
         let active = self.active_workspace;
         self.workspaces[active].windows.push(window.clone());
-        self.by_surface
-            .insert(surface.wl_surface().clone(), window.clone());
+        let id = self.allocate_window_id();
+        self.by_surface.insert(
+            surface.wl_surface().clone(),
+            ManagedWindow {
+                window: window.clone(),
+                id,
+                workspace: active,
+                mapped: false,
+            },
+        );
 
         // 发初始 configure (不指定 size, client 自选; 真正 tiled size 在 map_new_window 时发)
         if let Some(toplevel) = window.toplevel() {
@@ -161,13 +172,13 @@ impl XdgShellHandler for LingxiState {
         surface: ToplevelSurface,
         _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
-        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.set_fullscreen(&window, true);
         }
     }
 
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             self.set_fullscreen(&window, false);
         }
     }
@@ -211,7 +222,7 @@ impl XdgShellHandler for LingxiState {
         if let Ok(wl_s) = smithay::desktop::find_popup_root_surface(
             &smithay::desktop::PopupKind::Xdg(surface.clone()),
         ) {
-            if let Some(root) = self.by_surface.get(&wl_s).cloned() {
+            if let Some(root) = self.window_for_surface(&wl_s) {
                 if let Some(toplevel) = root.toplevel() {
                     let serial = smithay::utils::SERIAL_COUNTER.next_serial();
                     let _ = self.popup_manager.grab_popup::<Self>(
@@ -226,7 +237,7 @@ impl XdgShellHandler for LingxiState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
-        if let Some(window) = self.by_surface.get(surface.wl_surface()).cloned() {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             if self.is_mapped(&window) {
                 self.unmap_window(&window);
             }
@@ -322,6 +333,7 @@ impl WlrLayerShellHandler for LingxiState {
             self.restore_workspace_focus();
         }
 
+        self.relayout();
         self.needs_render = true;
     }
 }
@@ -496,7 +508,7 @@ impl InputMethodHandler for LingxiState {
         // 找到 parent surface 对应的窗口，返回其屏幕位置
         self.by_surface
             .get(parent)
-            .map(|w| self.window_screen_geometry(w))
+            .map(|record| self.window_screen_geometry(&record.window))
             .unwrap_or_default()
     }
 }

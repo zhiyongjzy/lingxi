@@ -1,0 +1,144 @@
+//! Command-line parsing without creating a display, seat or renderer.
+use std::{path::PathBuf, time::Duration};
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Backend {
+    Auto,
+    Winit,
+    Drm,
+    Headless,
+}
+#[derive(Debug)]
+pub struct Options {
+    pub backend: Backend,
+    pub config: Option<PathBuf>,
+    pub no_autostart: bool,
+    pub check_config: bool,
+    pub exit_after: Option<Duration>,
+    pub snapshot: Option<PathBuf>,
+    pub render_node: PathBuf,
+    pub size: (i32, i32),
+}
+pub enum Command {
+    Help,
+    Version,
+    Run(Options),
+}
+pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
+       lingxi --check-config [--config PATH]
+Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
+Headless uses a GPU render node and does not take over a monitor or TTY.";
+
+pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut options = Options {
+        backend: Backend::Auto,
+        config: None,
+        no_autostart: false,
+        check_config: false,
+        exit_after: None,
+        snapshot: None,
+        render_node: "/dev/dri/renderD128".into(),
+        size: (1280, 720),
+    };
+    let mut args = args.into_iter();
+    let mut headless_option = false;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--help" | "-h" => return Ok(Command::Help),
+            "--version" | "-V" => return Ok(Command::Version),
+            "--winit" | "--drm" | "--headless" => {
+                if options.backend != Backend::Auto {
+                    return Err("Choose exactly one backend".into());
+                }
+                options.backend = match arg.as_str() {
+                    "--winit" => Backend::Winit,
+                    "--drm" => Backend::Drm,
+                    _ => Backend::Headless,
+                };
+            }
+            "--config" => options.config = Some(take_value(&mut args, &arg)?.into()),
+            "--no-autostart" => options.no_autostart = true,
+            "--check-config" => options.check_config = true,
+            "--snapshot" => {
+                options.snapshot = Some(take_value(&mut args, &arg)?.into());
+                headless_option = true;
+            }
+            "--render-node" => {
+                options.render_node = take_value(&mut args, &arg)?.into();
+                headless_option = true;
+            }
+            "--exit-after" => {
+                let seconds: f64 = take_value(&mut args, &arg)?
+                    .parse()
+                    .map_err(|_| "Invalid duration")?;
+                if !seconds.is_finite() || !(0.01..=604800.0).contains(&seconds) {
+                    return Err(
+                        "Duration must be finite and between 0.01 and 604800 seconds".into(),
+                    );
+                }
+                options.exit_after = Some(Duration::from_secs_f64(seconds));
+                headless_option = true;
+            }
+            "--size" => {
+                let size = take_value(&mut args, &arg)?;
+                let (w, h) = size.split_once('x').ok_or("Expected WIDTHxHEIGHT")?;
+                let (w, h) = (
+                    w.parse::<i32>().map_err(|_| "Invalid width")?,
+                    h.parse::<i32>().map_err(|_| "Invalid height")?,
+                );
+                if !(64..=8192).contains(&w) || !(64..=8192).contains(&h) {
+                    return Err("Output dimensions must be between 64 and 8192".into());
+                }
+                options.size = (w, h);
+                headless_option = true;
+            }
+            _ => return Err(format!("Unknown option: {arg}")),
+        }
+    }
+    if headless_option && options.backend != Backend::Headless {
+        return Err("GPU capture/timeout options require --headless".into());
+    }
+    if options.backend == Backend::Headless {
+        options.no_autostart = true;
+    }
+    Ok(Command::Run(options))
+}
+
+fn take_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
+    args.next()
+        .ok_or_else(|| format!("{flag} requires a value"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn args(s: &str) -> impl Iterator<Item = String> + '_ {
+        s.split_whitespace().map(str::to_owned)
+    }
+    #[test]
+    fn malformed_options_fail_before_display_setup() {
+        for s in [
+            "--config",
+            "--drm --winit",
+            "--size 10x20",
+            "--headless --exit-after nan",
+            "--headless --size 30000x100",
+            "--wat",
+        ] {
+            assert!(parse(args(s)).is_err(), "{s}");
+        }
+        assert!(matches!(parse(args("--help")).unwrap(), Command::Help));
+    }
+    #[test]
+    fn headless_is_isolated_and_parses_capture_options() {
+        let Command::Run(o) = parse(args(
+            "--headless --size 1920x1080 --exit-after 2 --snapshot test.ppm",
+        ))
+        .unwrap() else {
+            panic!()
+        };
+        assert!(o.no_autostart);
+        assert_eq!(o.size, (1920, 1080));
+        assert_eq!(o.exit_after, Some(Duration::from_secs(2)));
+    }
+}

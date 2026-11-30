@@ -3,6 +3,7 @@
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LingxiConfig {
     #[serde(default)]
     pub general: GeneralConfig,
@@ -19,6 +20,7 @@ pub struct LingxiConfig {
 }
 
 #[derive(Debug, Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
 pub struct KeyBind {
     pub keys: String,        // e.g. "Super+Shift+1"
     pub action: String, // "exec", "close", "quit", "workspace", "movetoworkspace", "focus", "swap"
@@ -26,7 +28,7 @@ pub struct KeyBind {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct GeneralConfig {
     pub border_size: u32,
     pub gaps_inner: u32,
@@ -50,7 +52,7 @@ impl Default for GeneralConfig {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct AnimationConfig {
     pub enabled: bool,
     pub window_open_ms: u64,
@@ -70,7 +72,7 @@ impl Default for AnimationConfig {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct LayoutConfig {
     pub split_ratio: f64,
 }
@@ -82,7 +84,7 @@ impl Default for LayoutConfig {
 }
 
 #[derive(Debug, Deserialize)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct DecorationConfig {
     pub rounding: u32,
     /// 模糊开关 (当前为预留, 未实际实现 — shaders 已编译但 scene 未调用, review #13)
@@ -100,7 +102,7 @@ impl Default for DecorationConfig {
     fn default() -> Self {
         Self {
             rounding: 10,
-            blur_enabled: true,
+            blur_enabled: false,
             blur_size: 8,
             blur_passes: 2,
             shadow_enabled: true,
@@ -272,7 +274,7 @@ fn default_binds() -> Vec<KeyBind> {
 }
 
 /// Parse a keybind string like "Super+Shift+1" into (logo, shift, ctrl, alt, keysym)
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedKeyBind {
     pub logo: bool,
     pub shift: bool,
@@ -288,7 +290,7 @@ impl ParsedKeyBind {
         let mut shift = false;
         let mut ctrl = false;
         let mut alt = false;
-        let mut key_part = "";
+        let mut key_part = None;
 
         for part in &parts {
             match part.to_lowercase().as_str() {
@@ -296,11 +298,15 @@ impl ParsedKeyBind {
                 "shift" => shift = true,
                 "ctrl" | "control" => ctrl = true,
                 "alt" | "mod1" => alt = true,
-                _ => key_part = part,
+                _ => {
+                    if key_part.replace(*part).is_some() {
+                        return None;
+                    }
+                }
             }
         }
 
-        let keysym = key_name_to_keysym(key_part)?;
+        let keysym = key_name_to_keysym(key_part?)?;
         Some(Self {
             logo,
             shift,
@@ -358,11 +364,13 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
 }
 
 impl LingxiConfig {
-    pub fn load() -> Self {
-        Self::load_path(std::path::Path::new(&dirs_config_path())).unwrap_or_else(|error| {
-            tracing::warn!("{error}; using defaults");
-            Self::default()
-        })
+    pub fn load() -> Result<Self, String> {
+        let path = dirs_config_path();
+        match std::fs::read_to_string(&path) {
+            Ok(content) => Self::parse(&content),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(format!("{path}: {error}")),
+        }
     }
 
     pub fn load_path(path: &std::path::Path) -> Result<Self, String> {
@@ -382,7 +390,68 @@ impl LingxiConfig {
         if config.binds.is_empty() {
             config.binds = default_binds();
         }
+        config.validate()?;
         Ok(config)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let general = &self.general;
+        if general.gaps_inner > 4096
+            || general.gaps_outer > 4096
+            || general.border_size > 64
+            || !(1..=256).contains(&general.cursor_size)
+        {
+            return Err("Invalid gap, border or cursor size".into());
+        }
+        if self.decoration.rounding > 1024
+            || self.decoration.shadow_range > 1024
+            || !self.decoration.shadow_offset_x.is_finite()
+            || !self.decoration.shadow_offset_y.is_finite()
+        {
+            return Err("Invalid decoration geometry".into());
+        }
+        for color in [
+            &general.active_border_color,
+            &general.inactive_border_color,
+            &self.decoration.shadow_color,
+        ] {
+            if color
+                .iter()
+                .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+            {
+                return Err("RGBA values must be finite and between 0 and 1".into());
+            }
+        }
+        let mut seen = Vec::new();
+        for bind in &self.binds {
+            let parsed = ParsedKeyBind::parse(&bind.keys)
+                .ok_or_else(|| format!("Invalid key binding: {}", bind.keys))?;
+            if seen.contains(&parsed) {
+                return Err(format!("Duplicate key binding: {}", bind.keys));
+            }
+            seen.push(parsed);
+            let arg = bind.arg.as_deref();
+            let valid = match bind.action.as_str() {
+                "exec" => arg.is_some_and(|s| !s.trim().is_empty()),
+                "close" | "quit" | "lock" | "fullscreen" | "floating" => arg.is_none(),
+                "focus" | "swap" => arg.is_none_or(|s| ["next", "prev"].contains(&s)),
+                "resize" => arg.is_some_and(|s| {
+                    s.parse::<f64>()
+                        .is_ok_and(|v| v.is_finite() && v.abs() <= 1.0)
+                }),
+                "workspace" | "movetoworkspace" => {
+                    arg.is_some_and(|s| s.parse::<usize>().is_ok_and(|v| (1..=5).contains(&v)))
+                }
+                _ => false,
+            };
+            if !valid {
+                return Err(format!(
+                    "Invalid action or argument for {}: {}",
+                    bind.keys, bind.action
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Get parsed keybinds
@@ -411,5 +480,22 @@ mod tests {
             assert!(LingxiConfig::parse(&format!("[layout]\nsplit_ratio = {value}")).is_err());
         }
         assert!(LingxiConfig::parse("[layout]\nsplit_ratio = 0.5").is_ok());
+    }
+
+    #[test]
+    fn example_config_is_valid_and_ambiguous_binds_are_rejected() {
+        assert!(LingxiConfig::parse(include_str!("../../lingxi.example.toml")).is_ok());
+        for keys in ["Super+A+B", "Super+Typo", "Super"] {
+            assert!(ParsedKeyBind::parse(keys).is_none());
+        }
+        for content in [
+            "[layout]\nsplit_ratop = 0.5",
+            "[[binds]]\nkeys = 'Super+1'\naction = 'workspace'\narg = '0'",
+            "[[binds]]\nkeys = 'Super+A'\naction = 'typo'",
+            "[general]\ncursor_size = 0",
+            "[decoration]\nshadow_offset_x = nan",
+        ] {
+            assert!(LingxiConfig::parse(content).is_err(), "{content}");
+        }
     }
 }

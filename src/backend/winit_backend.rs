@@ -1,6 +1,5 @@
 //! Winit 后端 — 嵌套在现有桌面中运行 (开发模式)
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use smithay::{
@@ -16,20 +15,14 @@ use smithay::{
 
 use tracing::{error, info, warn};
 
-use crate::compositor::{ClientState, LingxiState};
+use super::runtime::{CompositorData, accept_client};
+use crate::compositor::LingxiState;
 use crate::renderer::scene::{self, CursorData};
 use crate::renderer::shaders::LingxiShaders;
-use smithay::wayland::compositor::CompositorClientState;
-
-/// Winit 后端事件循环数据
-pub struct WinitData {
-    pub state: LingxiState,
-    pub display: smithay::reexports::wayland_server::Display<LingxiState>,
-}
 
 /// 运行 winit 后端
 pub fn run(config: crate::config::LingxiConfig) {
-    let mut event_loop: EventLoop<WinitData> =
+    let mut event_loop: EventLoop<CompositorData> =
         EventLoop::try_new().expect("Failed to create event loop");
     let loop_signal = event_loop.get_signal();
 
@@ -102,15 +95,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     event_loop
         .handle()
         .insert_source(listening_socket, |client_stream, _, data| {
-            data.display
-                .handle()
-                .insert_client(
-                    client_stream,
-                    Arc::new(ClientState {
-                        compositor_state: CompositorClientState::default(),
-                    }),
-                )
-                .expect("Failed to insert client");
+            accept_client(&data.display, client_stream);
         })
         .expect("Failed to register listening socket");
 
@@ -120,10 +105,11 @@ pub fn run(config: crate::config::LingxiConfig) {
     // 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
     crate::backend::drm_backend::spawn_autostart(&mut state);
 
-    let mut data = WinitData { state, display };
+    let mut data = CompositorData { state, display };
     let mut running = true;
 
     while running && !data.state.shutdown_requested {
+        let mut retrying_render = false;
         let mut input_events = Vec::new();
 
         let status = winit_event_loop.dispatch_new_events(|event| match event {
@@ -165,27 +151,24 @@ pub fn run(config: crate::config::LingxiConfig) {
 
         // 按需渲染 (脏标记或动画进行中才重绘)
         if data.state.should_render() {
-            let render_ok = {
-                let (renderer, mut framebuffer) = match backend.bind() {
-                    Ok(r) => r,
-                    Err(e) => {
-                        error!("bind 失败: {}", e);
-                        continue;
-                    }
-                };
-
-                let elements =
-                    scene::build_scene(renderer, &shaders, &data.state, &output, Some(&cursor));
-
-                damage_tracker
-                    .render_output(
-                        renderer,
-                        &mut framebuffer,
-                        0,
-                        &elements,
-                        [0.1, 0.1, 0.1, 1.0],
-                    )
-                    .is_ok()
+            let render_ok = match backend.bind() {
+                Ok((renderer, mut framebuffer)) => {
+                    let elements =
+                        scene::build_scene(renderer, &shaders, &data.state, &output, Some(&cursor));
+                    damage_tracker
+                        .render_output(
+                            renderer,
+                            &mut framebuffer,
+                            0,
+                            &elements,
+                            [0.1, 0.1, 0.1, 1.0],
+                        )
+                        .is_ok()
+                }
+                Err(error) => {
+                    warn!("framebuffer bind failed: {error}");
+                    false
+                }
             };
             let submitted = render_ok
                 && match backend.submit(None) {
@@ -196,6 +179,7 @@ pub fn run(config: crate::config::LingxiConfig) {
                     }
                 };
             data.state.needs_render = !submitted;
+            retrying_render = !submitted;
             if submitted {
                 scene::send_frames(&data.state, &output);
             } else {
@@ -212,11 +196,13 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
 
         if let Err(e) = event_loop.dispatch(
-            Some(Duration::from_millis(if data.state.should_render() {
-                1
-            } else {
-                16
-            })),
+            Some(Duration::from_millis(
+                if data.state.should_render() && !retrying_render {
+                    1
+                } else {
+                    16
+                },
+            )),
             &mut data,
         ) {
             tracing::error!("event loop dispatch failed: {e}");

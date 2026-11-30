@@ -160,3 +160,22 @@ fn resize_changes_persistent_tree() {
     assert!(after[0].width > before[0].width);
     assert!(after[1].width < before[1].width);
 }
+
+#[test]
+fn keyed_tree_removes_by_identity_and_preserves_survivor_geometry() {
+    let mut tree = LayoutTree::<String>::new(0.5, 5.0);
+    for key in ["late", "first", "third"] {
+        assert!(tree.insert_key(key.into()));
+    }
+    assert!(!tree.insert_key("first".into()));
+    let before = tree.arrange_keyed(area());
+    assert!(tree.remove_key(&"third".into()));
+    let after = tree.arrange_keyed(area());
+    assert_eq!(after[0], before[0]);
+    assert_eq!(after[1].0, "first");
+    assert!(after[1].1.width >= before[1].1.width);
+    assert!(!tree.remove_key(&"missing".into()));
+    assert_eq!(tree.len(), 2);
+    assert!(tree.swap_keys(&"late".into(), &"first".into()));
+    assert_eq!(tree.arrange_keyed(area())[0].0, "first");
+}

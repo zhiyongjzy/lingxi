@@ -23,6 +23,17 @@ method authorization; screencopy/portal integration; suspend and reconnect recov
 long-running daily application tests. Position animations and client resize behavior
 must be evaluated separately; unit tests do not demonstrate smooth visuals.
 
+## Second milestone (2026-11-30)
+
+Implemented: immutable WindowId leaves; registry-owned lifetime/ownership state;
+workspace-owned floating geometry; model invariant checks and lifecycle stress;
+strict/cached configuration bindings; native activation; layer exclusive-zone
+layout; stable decoration damage; shared nested/headless runtime data; headless
+GPU CLI and repeatable native Firefox/Alacritty capture. See N100-TESTING.md.
+
+The following milestone is physical N100 interaction and recovery acceptance,
+followed by the remaining desktop features above. No laptop deployment is performed.
+
 ## Deployment boundary
 
 No deployment, login-session registration, package installation or desktop changes
