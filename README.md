@@ -19,18 +19,22 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **76 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **83 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
 实际键盘焦点与所属主窗口分开，输入法转发也记录准确事件凭证。设计与实机验收见
 [光标与菜单](CURSOR-POPUPS.md)。
 
+三个后端共享实际 EGL 设备与 DMA-BUF 导入能力的反馈发布，帮助客户端选择正确的
+GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详见 [GPU.md](GPU.md)。
+
 ## 架构
 
 ```
 src/
 ├── main.rs           # 入口，事件循环
+├── backend/          # DRM/Winit/headless，共享客户端与 GPU 能力注册
 ├── compositor/       # 核心状态机，窗口管理
 ├── layout/           # 平铺布局算法 (dwindle, master-stack)
 ├── animation/        # 动画引擎 (贝塞尔, 弹簧)
@@ -73,11 +77,14 @@ cargo build --locked --release
 
 # SSH 环境中的真正 Wayland 应用验证，不接管物理显示器
 python3 scripts/headless-smoke.py --seconds 30
+
+# 同时验证客户端硬件 EGL 和嵌套后端，目录须尚不存在
+python3 scripts/gpu-smoke.py --artifact-dir /path/to/new-artifacts --nested
 ```
 
-N100 主仓库是 `/home/jzy/code/lingxi`。本轮开发使用同一仓库的独立 worktree
-`/home/jzy/code/lingxi-cursor-popup-20261202`，分支为 `codex/cursor-popup-20261202`。
-自动测试和构建不替换当前 main 的桌面会话；切换试用版本按 CURSOR-POPUPS.md 操作。
+N100 主仓库是 `/home/jzy/code/lingxi`，光标/菜单改动已合入 main 的 `d9d85a8`。
+GPU 修复在独立 worktree `/home/jzy/code/lingxi-dmabuf-feedback-20261202`，分支为
+`codex/dmabuf-feedback-20261202`。自动测试和构建不替换当前桌面；试用按 GPU.md 操作。
 
 新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
 **Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后

@@ -11,10 +11,47 @@ The original `.bak2` files remain intact; persistent backup:
 `/home/jzy/code/lingxi-pre-main-20261130-t7e04a2x`. Subsequent development uses an
 isolated Git worktree so main and the current executable are not overwritten.
 
+## Renderer device feedback — 2026-12-02
+
+The accepted cursor/popup change was committed as `d9d85a8` and fast-forwarded
+into `/home/jzy/code/lingxi` main; this commit has not been pushed. GPU development
+uses `/home/jzy/code/lingxi-dmabuf-feedback-20261202` on
+`codex/dmabuf-feedback-20261202`, based on that exact commit.
+
+All **83 tests pass**, including seven new device-policy and real Wayland
+feedback tests, the existing GPU tests, Feibai composition/menu recovery,
+cursor/popups, key provenance, lifecycle and layout regressions. Clippy
+correctness/suspicious checks and the optimized release build pass.
+
+The three backends now share active-EGL device discovery and import-format
+publication. Smithay publishes DMA-BUF v5 with default and surface feedback,
+including correct device identifiers and sampling formats/modifiers. Legacy v3
+clients receive the same main-tranche formats. No vendor-specific code or fixed
+device path is used; missing device metadata and explicit software rendering
+have documented fallback behavior. See [GPU.md](GPU.md).
+
+Isolated 1280×720 offscreen-output validation confirmed both headless and nested Winit
+provide Intel ADL-N EGL to Alacritty, and advertised feedback matches the actual
+renderer device. One eight-second, 30 Hz text-output sample measured Alacritty
+CPU at 73.87% before the change (llvmpipe), 2.62% after it (headless), and 2.87%
+in nested Winit. All three static terminal samples were 0.00%. CPU percentages
+use one logical core as 100%; this controlled comparison is not a general
+benchmark. Other vendors remain untested. All clients stayed mapped through
+offscreen capture. Persistent logs and JSON:
+`/home/jzy/code/lingxi-gpu-validation-20261202/comparison-final`.
+
+Final release binary: 9,693,608 bytes, SHA-256
+`153ca9b7e43b45922cea1d341a391dfba06adcbc4bbd3e3fe5f24d8463b43d79`.
+
+This validation did not restart the live N100 session, replace its executable,
+install packages, or modify Feibai/company-laptop files. Physical DRM runtime
+acceptance and restarting real applications remain manual steps in GPU.md.
+
 ## Cursor and popup architecture — 2026-12-02
 
 Worktree `/home/jzy/code/lingxi-cursor-popup-20261202`, branch
 `codex/cursor-popup-20261202`, based on the accepted complete `167d0f6` revision.
+This change is now committed as `d9d85a8` and integrated into main.
 See [CURSOR-POPUPS.md](CURSOR-POPUPS.md) for state boundaries and manual acceptance.
 
 All **76 tests pass**, including real Wayland clients, three offscreen GPU tests,

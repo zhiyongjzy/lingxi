@@ -1,5 +1,6 @@
 //! 灵犀后端抽象 — Winit (开发) / DRM+KMS (生产)
 
+pub(crate) mod dmabuf;
 pub mod drm_backend;
 pub mod headless_backend;
 pub(crate) mod runtime;

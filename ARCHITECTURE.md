@@ -62,6 +62,11 @@ GPU 回归测试确认不变场景产生零损伤。圆角通过根 surface 的�
 surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决定平铺区域，普通
 覆盖层不让位，关闭状态栏后恢复区域。DMA-BUF 经当前渲染器实际导入成功后才接受。
 
+`backend::dmabuf::DmabufCapabilities` 统一从当前 EGL 渲染器取得设备与可导入格式，
+为三个后端发布 default/surface feedback。设备查询优先于后端绑定的 GBM 回退；
+软件渲染器和未知嵌套设备不会被填入任意硬件节点。客户端采样能力与 DRM 输出
+缓冲分配能力分开，没有直接扫描输出时不宣称 scanout。详见 [GPU.md](GPU.md)。
+
 `--headless` 使用 render node、GBM、EGL 和离屏 framebuffer，提供真正的 Wayland socket，
 可运行原生客户端、限时退出并导出画面。它不打开 DRM master、seat 或物理输入设备，
 不会接管显示器。它能验证协议和图像，不能证明物理输出或拖动手感已经通过验收。

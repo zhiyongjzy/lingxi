@@ -10,6 +10,7 @@ use crate::{
 use smithay::{
     backend::{
         allocator::{Fourcc, gbm::GbmDevice},
+        drm::DrmNode,
         egl::{EGLContext, EGLDisplay},
         renderer::{
             Bind, ExportMem, Offscreen, TextureMapping,
@@ -33,6 +34,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
         .read(true)
         .write(true)
         .open(&options.render_node)?;
+    let gpu_node = DrmNode::from_file(&file)?;
     let gbm = GbmDevice::new(DeviceFd::from(std::os::fd::OwnedFd::from(file)))?;
     // SAFETY: EGL retains the live GBM device; its renderer is used on this thread.
     let egl_display = unsafe { EGLDisplay::new(gbm) }?;
@@ -65,12 +67,8 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     output.set_preferred(mode);
     output.create_global::<LingxiState>(&display.handle());
     state.space.map_output(&output, (0, 0));
-    let formats = renderer.egl_context().dmabuf_render_formats().clone();
-    state.dmabuf_global = Some(
-        state
-            .dmabuf_state
-            .create_global::<LingxiState>(&display.handle(), formats),
-    );
+    super::dmabuf::DmabufCapabilities::for_renderer(&renderer, Some(gpu_node))
+        .register(&mut state, &display.handle())?;
     let socket = ListeningSocketSource::new_auto()?;
     let name = socket.socket_name().to_os_string();
     state.wayland_socket = Some(name.clone());

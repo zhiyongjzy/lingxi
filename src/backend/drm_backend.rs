@@ -183,12 +183,9 @@ pub fn run(config: crate::config::LingxiConfig) {
 
     info!("GPU 初始化完成: DRM + GBM + EGL + GLES");
 
-    let formats = renderer.egl_context().dmabuf_render_formats().clone();
-    state.dmabuf_global = Some(
-        state
-            .dmabuf_state
-            .create_global::<LingxiState>(&display.handle(), formats),
-    );
+    super::dmabuf::DmabufCapabilities::for_renderer(&renderer, Some(gpu_node))
+        .register(&mut state, &display.handle())
+        .expect("Failed to publish renderer DMA-BUF capabilities");
 
     // 6. 扫描连接器，创建输出表面
     let mut surfaces = Vec::new();
