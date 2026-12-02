@@ -182,57 +182,22 @@ impl XdgShellHandler for LingxiState {
         }
     }
 
-    fn new_popup(&mut self, surface: XdgPopupSurface, _positioner: PositionerState) {
-        // 让 PopupManager 接管这个 popup — 之后 Window::render_elements/surface_under
-        // 会自动把它渲染/参与命中检测。必须调,否则 popup 永远进不了 popup tree
-        if let Err(e) = self
-            .popup_manager
-            .track_popup(smithay::desktop::PopupKind::Xdg(surface.clone()))
-        {
-            tracing::warn!("track_popup 失败: {:?}", e);
-            return;
-        }
-        // Wayland 协议: popup 创建后必须先收到 configure 才会显示 (commit 屏幕)
-        let _ = surface.send_configure();
-        tracing::debug!("XDG popup 创建 (已 track + send_configure)");
-        self.needs_render = true;
+    fn new_popup(&mut self, surface: XdgPopupSurface, positioner: PositionerState) {
+        self.register_popup(surface, positioner);
     }
-
     fn reposition_request(
         &mut self,
         surface: XdgPopupSurface,
-        _positioner: PositionerState,
+        positioner: PositionerState,
         token: u32,
     ) {
-        // 客户端要求重定位 (带 token) — 调 send_repositioned 让客户端知道新位置
-        // 这里直接用原 positioner 重发,简单实现;Hyprland 会在此处做约束/翻转
-        surface.send_repositioned(token);
-        let _ = surface.send_configure();
-        self.needs_render = true;
+        self.reposition_popup(surface, positioner, token);
     }
-
-    fn grab(&mut self, surface: XdgPopupSurface, _seat: wl_seat::WlSeat, _serial: Serial) {
-        if self.locked {
-            return;
-        }
-        // popup 请求指针 grab — 当指针离开 popup 区域,客户端会收到 popup_done
-        // Smithay 的 PopupManager.grab_popup 会处理 keyboard focus + 串行号管理
-        // 找到 popup 的根 surface (toplevel)
-        if let Ok(wl_s) = smithay::desktop::find_popup_root_surface(
-            &smithay::desktop::PopupKind::Xdg(surface.clone()),
-        ) {
-            if let Some(root) = self.window_for_surface(&wl_s) {
-                if let Some(toplevel) = root.toplevel() {
-                    let serial = smithay::utils::SERIAL_COUNTER.next_serial();
-                    let _ = self.popup_manager.grab_popup::<Self>(
-                        toplevel.wl_surface().clone(),
-                        smithay::desktop::PopupKind::Xdg(surface),
-                        &self.seat,
-                        serial,
-                    );
-                }
-            }
-        }
+    fn grab(&mut self, surface: XdgPopupSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        self.grab_popup(surface, seat, serial);
+    }
+    fn popup_destroyed(&mut self, surface: XdgPopupSurface) {
+        LingxiState::popup_destroyed(self, &surface);
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
@@ -255,6 +220,10 @@ delegate_xdg_shell!(LingxiState);
 // ========== Layer Shell ==========
 
 impl WlrLayerShellHandler for LingxiState {
+    fn new_popup(&mut self, _parent: LayerSurface, popup: XdgPopupSurface) {
+        let positioner = popup.with_pending_state(|pending| pending.positioner);
+        self.register_popup(popup, positioner);
+    }
     fn shell_state(&mut self) -> &mut WlrLayerShellState {
         &mut self.layer_shell_state
     }
@@ -305,6 +274,7 @@ impl WlrLayerShellHandler for LingxiState {
     }
 
     fn layer_destroyed(&mut self, surface: LayerSurface) {
+        self.dismiss_popup_root(surface.wl_surface());
         tracing::info!("Layer surface destroyed");
 
         // We need to find and remove the desktop layer surface that wraps this wlr surface
@@ -326,7 +296,7 @@ impl WlrLayerShellHandler for LingxiState {
             .seat
             .get_keyboard()
             .and_then(|kb| kb.current_focus())
-            .map(|f| &f == surface.wl_surface())
+            .map(|f| &*f == surface.wl_surface())
             .unwrap_or(false);
         if was_focused {
             self.restore_workspace_focus();
@@ -352,7 +322,7 @@ delegate_shm!(LingxiState);
 // ========== Seat ==========
 
 impl SeatHandler for LingxiState {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = super::focus::KeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -360,9 +330,17 @@ impl SeatHandler for LingxiState {
         &mut self.seat_state
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&WlSurface>) {
+    fn cursor_image(
+        &mut self,
+        _seat: &Seat<Self>,
+        image: smithay::input::pointer::CursorImageStatus,
+    ) {
+        self.request_cursor(image);
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&super::focus::KeyboardFocus>) {
         let _ = seat;
-        self.set_text_input_focus(focused.cloned());
+        self.sync_keyboard_focus(focused.cloned().map(Into::into));
     }
 }
 
@@ -537,6 +515,7 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
         // A bound manager stays bound during lock and modal UI. Do not let late
         // virtual key/modifier requests reach the application behind those UIs.
         if (state.locked
+            || state.input_paused
             || state.controls.ime_suspended_for_super
             || state.controls.mode != crate::input::controls::Mode::Normal)
             && matches!(
@@ -547,11 +526,15 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
         {
             return;
         }
-        <VirtualKeyboardManagerState as Dispatch<
-            ZwpVirtualKeyboardV1,
-            VirtualKeyboardUserData<Self>,
-            Self,
-        >>::request(state, client, resource, request, data, dh, data_init);
+        state.virtual_keyboard_request(client, resource, request, data, dh, data_init);
+    }
+    fn destroyed(
+        state: &mut Self,
+        _client: smithay::reexports::wayland_server::backend::ClientId,
+        resource: &ZwpVirtualKeyboardV1,
+        _data: &VirtualKeyboardUserData<Self>,
+    ) {
+        state.virtual_keyboards.remove(resource);
     }
 }
 

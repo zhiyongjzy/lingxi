@@ -87,6 +87,7 @@ impl LingxiState {
         self.controls.repeat = None;
         self.controls.resize_status.clear();
         if changed {
+            self.refresh_pointer_focus();
             self.mark_dirty();
         }
     }
@@ -164,6 +165,9 @@ impl LingxiState {
     }
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
+        self.input_paused = true;
+        self.dismiss_all_popups();
+        self.input_serials.clear();
         self.cancel_pointer_gesture();
         self.finish_switcher();
         self.end_input_mode();
@@ -533,6 +537,7 @@ impl LingxiState {
         }
         self.end_drag();
         self.clear_pointer_focus();
+        self.refresh_pointer_focus();
         self.mark_dirty();
     }
     pub(crate) fn cancel_pointer_gesture(&mut self) {
@@ -554,6 +559,8 @@ impl LingxiState {
             }
         }
         self.end_drag();
+        self.refresh_pointer_focus();
+        self.mark_dirty();
     }
     pub(crate) fn hud_lines(&self) -> Option<Vec<String>> {
         if self.locked {

@@ -1,5 +1,7 @@
 //! Regression tests with a real Wayland connection. The client runs on a worker
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
+#[path = "cursor_popup_tests.rs"]
+mod cursor_popup;
 use super::*;
 use smithay::reexports::wayland_server::Resource;
 use std::{
@@ -8,6 +10,7 @@ use std::{
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
+use wayland_client::protocol::wl_callback;
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -16,7 +19,12 @@ use wayland_client::{
         wl_shm_pool, wl_surface,
     },
 };
-use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
+};
+use wayland_protocols::xdg::shell::client::{
+    xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
+};
 
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
@@ -41,6 +49,15 @@ enum Request {
     WantText(bool),
     TextCursor(i32, i32, i32, i32),
     VirtualKeys(Vec<(u32, u32)>),
+    NamedCursor(wp_cursor_shape_device_v1::Shape, Option<u32>),
+    CursorSurface(i32, i32, i32),
+    CursorHotspot(i32, i32),
+    HideCursor,
+    DestroyCursor,
+    Popup(u32, i32, i32, Option<u32>),
+    RepositionPopup(u32, i32, i32, u32),
+    CommitPopup(u32),
+    DestroyPopup(u32),
     Sync,
     Stop,
 }
@@ -180,6 +197,12 @@ struct ClientWindow {
     top: xdg_toplevel::XdgToplevel,
     buffer: wl_buffer::WlBuffer,
 }
+struct ClientPopup {
+    surface: wl_surface::WlSurface,
+    xdg: xdg_surface::XdgSurface,
+    popup: xdg_popup::XdgPopup,
+    buffer: wl_buffer::WlBuffer,
+}
 struct ClientLayer {
     surface: wl_surface::WlSurface,
     layer: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
@@ -244,6 +267,13 @@ struct ProtocolEvents {
     keys: Vec<(u32, bool)>,
     buttons: Vec<(u32, bool)>,
     pointer_positions: Vec<(f64, f64)>,
+    pointer_enter_serial: u32,
+    input_serial: u32,
+    keyboard_focus: Vec<u32>,
+    popup_done: Vec<u32>,
+    popup_configures: Vec<(u32, i32, i32, i32, i32)>,
+    repositioned: Vec<(u32, u32)>,
+    cursor_frames: Vec<u32>,
     close: Vec<u32>,
     commits: Vec<String>,
     preedit: Vec<String>,
@@ -260,13 +290,26 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
     ) {
         match event {
             wl_keyboard::Event::Key {
+                serial,
                 key,
                 state: key_state,
                 ..
-            } => state.events.lock().unwrap().keys.push((
-                key,
-                key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
-            )),
+            } => {
+                let mut events = state.events.lock().unwrap();
+                events.input_serial = serial;
+                events.keys.push((
+                    key,
+                    key_state == wayland_client::WEnum::Value(wl_keyboard::KeyState::Pressed),
+                ));
+            }
+            wl_keyboard::Event::Enter { surface, .. } => {
+                state
+                    .events
+                    .lock()
+                    .unwrap()
+                    .keyboard_focus
+                    .push(surface.id().protocol_id());
+            }
             wl_keyboard::Event::Keymap { fd, size, .. } => state.keymap = Some((fd.into(), size)),
             _ => {}
         }
@@ -322,26 +365,74 @@ impl Dispatch<wl_pointer::WlPointer, ()> for TestClient {
         let mut events = state.events.lock().unwrap();
         match event {
             wl_pointer::Event::Enter {
-                surface_x,
-                surface_y,
-                ..
-            }
-            | wl_pointer::Event::Motion {
+                serial,
                 surface_x,
                 surface_y,
                 ..
             } => {
+                events.pointer_enter_serial = serial;
                 events.pointer_positions.push((surface_x, surface_y));
             }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => events.pointer_positions.push((surface_x, surface_y)),
             wl_pointer::Event::Button {
+                serial,
                 button,
                 state: button_state,
                 ..
             } => {
+                events.input_serial = serial;
                 events.buttons.push((
                     button,
                     button_state == wayland_client::WEnum::Value(wl_pointer::ButtonState::Pressed),
                 ));
+            }
+            _ => {}
+        }
+    }
+}
+delegate_noop!(TestClient: ignore wp_cursor_shape_manager_v1::WpCursorShapeManagerV1);
+delegate_noop!(TestClient: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
+delegate_noop!(TestClient: ignore xdg_positioner::XdgPositioner);
+impl Dispatch<wl_callback::WlCallback, u32> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        id: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, wl_callback::Event::Done { .. }) {
+            state.events.lock().unwrap().cursor_frames.push(*id);
+        }
+    }
+}
+impl Dispatch<xdg_popup::XdgPopup, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        popup: &xdg_popup::XdgPopup,
+        event: xdg_popup::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut events = state.events.lock().unwrap();
+        match event {
+            xdg_popup::Event::PopupDone => events.popup_done.push(popup.id().protocol_id()),
+            xdg_popup::Event::Configure {
+                x,
+                y,
+                width,
+                height,
+            } => events
+                .popup_configures
+                .push((popup.id().protocol_id(), x, y, width, height)),
+            xdg_popup::Event::Repositioned { token } => {
+                events.repositioned.push((popup.id().protocol_id(), token))
             }
             _ => {}
         }
@@ -485,7 +576,11 @@ impl Harness {
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
             let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
             let _keyboard = seat.get_keyboard(&qh, ());
-            let _pointer = seat.get_pointer(&qh, ());
+            let pointer = seat.get_pointer(&qh, ());
+            let cursor_manager: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 =
+                globals.bind(&qh, 1..=1, ()).unwrap();
+            let cursor_device = cursor_manager.get_pointer(&pointer, &qh, ());
+            let mut cursor_surface: Option<(wl_surface::WlSurface, wl_buffer::WlBuffer)> = None;
             let text_manager: zwp_text_input_manager_v3::ZwpTextInputManagerV3 =
                 globals.bind(&qh, 1..=1, ()).unwrap();
             let text_input = text_manager.get_text_input(&seat, &qh, ());
@@ -497,6 +592,17 @@ impl Harness {
                 globals.bind(&qh, 1..=4, ()).unwrap();
             let mut layers = HashMap::<u32, ClientLayer>::new();
             let mut windows = HashMap::<u32, ClientWindow>::new();
+            let mut popups = HashMap::<u32, ClientPopup>::new();
+            let make_positioner = |x: i32, y: i32| {
+                let positioner = wm.create_positioner(&qh, ());
+                positioner.set_size(48, 32);
+                positioner.set_anchor_rect(x, y, 1, 1);
+                positioner.set_anchor(xdg_positioner::Anchor::BottomRight);
+                positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+                positioner.set_constraint_adjustment(xdg_positioner::ConstraintAdjustment::all());
+                positioner.set_reactive();
+                positioner
+            };
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
                 let id = match request {
@@ -638,6 +744,112 @@ impl Harness {
                             virtual_keyboard.as_ref().unwrap().key(1000, key, state);
                         }
                         0
+                    }
+                    Request::NamedCursor(shape, serial) => {
+                        cursor_device.set_shape(
+                            serial.unwrap_or(client.events.lock().unwrap().pointer_enter_serial),
+                            shape,
+                        );
+                        0
+                    }
+                    Request::CursorSurface(hx, hy, scale) => {
+                        let surface = compositor.create_surface(&qh, ());
+                        let buffer = shm_buffer(&shm, &qh, (64, 64));
+                        surface.set_buffer_scale(scale);
+                        pointer.set_cursor(
+                            client.events.lock().unwrap().pointer_enter_serial,
+                            Some(&surface),
+                            hx,
+                            hy,
+                        );
+                        surface.attach(Some(&buffer), 0, 0);
+                        surface.damage(0, 0, 64, 64);
+                        let id = surface.id().protocol_id();
+                        surface.frame(&qh, id);
+                        surface.commit();
+                        cursor_surface = Some((surface, buffer));
+                        id
+                    }
+                    Request::CursorHotspot(hx, hy) => {
+                        if let Some((surface, _)) = &cursor_surface {
+                            pointer.set_cursor(
+                                client.events.lock().unwrap().pointer_enter_serial,
+                                Some(surface),
+                                hx,
+                                hy,
+                            );
+                        }
+                        0
+                    }
+                    Request::HideCursor => {
+                        pointer.set_cursor(
+                            client.events.lock().unwrap().pointer_enter_serial,
+                            None,
+                            0,
+                            0,
+                        );
+                        0
+                    }
+                    Request::DestroyCursor => {
+                        if let Some((surface, buffer)) = cursor_surface.take() {
+                            surface.destroy();
+                            buffer.destroy();
+                        }
+                        0
+                    }
+                    Request::Popup(parent, x, y, serial) => {
+                        let surface = compositor.create_surface(&qh, ());
+                        let xdg = wm.get_xdg_surface(&surface, &qh, ());
+                        let positioner = make_positioner(x, y);
+                        let parent_xdg = windows
+                            .get(&parent)
+                            .map(|window| &window.xdg)
+                            .or_else(|| popups.get(&parent).map(|popup| &popup.xdg));
+                        let popup = xdg.get_popup(parent_xdg, &positioner, &qh, ());
+                        if let Some(layer) = layers.get(&parent) {
+                            layer.layer.get_popup(&popup);
+                        }
+                        positioner.destroy();
+                        if let Some(serial) = serial {
+                            popup.grab(&seat, serial);
+                        }
+                        surface.commit();
+                        queue.roundtrip(&mut client).unwrap();
+                        let buffer = shm_buffer(&shm, &qh, (48, 32));
+                        surface.attach(Some(&buffer), 0, 0);
+                        surface.damage(0, 0, 48, 32);
+                        surface.commit();
+                        let id = surface.id().protocol_id();
+                        popups.insert(
+                            id,
+                            ClientPopup {
+                                surface,
+                                xdg,
+                                popup,
+                                buffer,
+                            },
+                        );
+                        id
+                    }
+                    Request::RepositionPopup(id, x, y, token) => {
+                        let positioner = make_positioner(x, y);
+                        popups[&id].popup.reposition(&positioner, token);
+                        positioner.destroy();
+                        queue.roundtrip(&mut client).unwrap();
+                        popups[&id].surface.commit();
+                        id
+                    }
+                    Request::CommitPopup(id) => {
+                        popups[&id].surface.commit();
+                        id
+                    }
+                    Request::DestroyPopup(id) => {
+                        let popup = popups.remove(&id).unwrap();
+                        popup.popup.destroy();
+                        popup.xdg.destroy();
+                        popup.surface.destroy();
+                        popup.buffer.destroy();
+                        id
                     }
                     Request::Sync => 0,
                     Request::Stop => break,
@@ -1104,7 +1316,7 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
             h.state.begin_internal_lock();
         }
         let elements =
-            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, None);
+            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, false);
         let mut framebuffer = renderer.bind(&mut texture).unwrap();
         let result = tracker
             .render_output(
@@ -1126,7 +1338,7 @@ fn n100_offscreen_gpu_renders_clients_and_hides_them_when_locked() {
         drop(framebuffer);
         pixels.push(renderer.map_texture(&mapping).unwrap().to_vec());
         let unchanged =
-            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, None);
+            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, false);
         let mut framebuffer = renderer.bind(&mut texture).unwrap();
         let result = tracker
             .render_output(
@@ -1589,7 +1801,7 @@ fn n100_offscreen_gpu_pointer_geometry_matches_rendered_client() {
         assert_eq!(h.state.visible_fullscreen() == Some(&window), fullscreen);
         assert_eq!(window.geometry().loc, inset.into());
         let elements =
-            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, None);
+            crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, &output, false);
         let root = elements
             .iter()
             .find(|e| e.id() == &root_id)
@@ -2018,7 +2230,7 @@ fn capture_input_method_scene(h: &Harness, directory: &std::path::Path) {
         .unwrap();
     let output = h.state.space.outputs().next().unwrap();
     let elements =
-        crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, output, None);
+        crate::renderer::scene::build_scene(&mut renderer, &shaders, &h.state, output, false);
     let mut tracker = OutputDamageTracker::from_output(output);
     let mut framebuffer = renderer.bind(&mut texture).unwrap();
     tracker

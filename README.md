@@ -19,8 +19,12 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前版本有 **59 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **76 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
+
+标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
+实际键盘焦点与所属主窗口分开，输入法转发也记录准确事件凭证。设计与实机验收见
+[光标与菜单](CURSOR-POPUPS.md)。
 
 ## 架构
 
@@ -42,11 +46,12 @@ src/
 - [x] M3: 位置动画引擎接入渲染
 - [x] M4: 圆角/阴影特效
 - [ ] M4b: 模糊、客户内容尺寸动画和关闭快照
-- [ ] M5: DRM 后端的真实 TTY 验收
+- [ ] M5: DRM 完整实机验收（单屏基础运行已试用；VT、挂起和设备恢复仍待验收）
 - [ ] M6: 配置热重载 + IPC
 - [ ] M7: XWayland 支持
 - [ ] M8: 多显示器
 - [x] M9: GPU 离屏后端、真实应用截图和回归测试
+- [x] M10: 光标、菜单会话与输入法联动的协议／GPU 回归（真实交互待验收）
 
 ## 开发
 
@@ -70,8 +75,9 @@ cargo build --locked --release
 python3 scripts/headless-smoke.py --seconds 30
 ```
 
-N100 的独立测试仓库是 `/home/jzy/code/lingxi-hjkl-20261130`。
-原仓库 `/home/jzy/code/lingxi` 保持原样。
+N100 主仓库是 `/home/jzy/code/lingxi`。本轮开发使用同一仓库的独立 worktree
+`/home/jzy/code/lingxi-cursor-popup-20261202`，分支为 `codex/cursor-popup-20261202`。
+自动测试和构建不替换当前 main 的桌面会话；切换试用版本按 CURSOR-POPUPS.md 操作。
 
 新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
 **Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后

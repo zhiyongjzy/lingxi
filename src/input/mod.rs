@@ -19,6 +19,7 @@ use crate::compositor::LingxiState;
 use crate::config::ParsedKeyBind;
 
 pub mod controls;
+pub mod serials;
 use crate::layout::Direction;
 use controls::{Mode, Repeat};
 
@@ -119,7 +120,7 @@ impl LingxiState {
         serial: smithay::utils::Serial,
     ) {
         let surface = if self.locked { None } else { surface };
-        if let Some(window) = surface.as_ref().and_then(|s| self.window_for_surface(s)) {
+        if let Some(window) = surface.as_ref().and_then(|s| self.surface_window(s)) {
             if !self.is_visible(&window) {
                 return;
             }
@@ -127,8 +128,8 @@ impl LingxiState {
         }
         let id = surface
             .as_ref()
-            .and_then(|s| self.by_surface.get(s))
-            .map(|r| r.id);
+            .and_then(|s| self.surface_window(s))
+            .and_then(|window| self.window_id(&window));
         if self
             .controls
             .gesture
@@ -153,8 +154,39 @@ impl LingxiState {
                 self.touch_mru(id);
             }
         }
-        // 拆借为借用: 顺序执行 keyboard.set_focus, set_data_device_focus, set_primary_focus
-        // 用 DisplayHandle clone (cheap) 避免 self 同时被多借
+        if let Some(root) = self.popups.grab_root() {
+            // The previous focused leaf may already have been destroyed. The
+            // popup session retains its owner independently of that leaf.
+            if surface
+                .as_ref()
+                .map(|surface| self.surface_root(surface))
+                .as_ref()
+                != Some(root)
+            {
+                self.dismiss_all_popups();
+            }
+        }
+        if let Some(keyboard) = self.seat.get_keyboard() {
+            keyboard.set_focus(self, surface.map(Into::into), serial);
+            // Smithay 0.7 notifies focus_changed for Some, but not for None.
+            let actual = keyboard.current_focus();
+            self.sync_keyboard_focus(actual.map(Into::into));
+        }
+        self.refresh_input_method();
+    }
+
+    /// Called with delivered focus, including changes made inside Smithay grabs.
+    /// This callback must never acquire keyboard/pointer locks.
+    pub(crate) fn sync_keyboard_focus(&mut self, surface: Option<WlSurface>) {
+        let owner = surface
+            .as_ref()
+            .and_then(|surface| self.surface_window(surface))
+            .filter(|window| self.is_visible(window));
+        if let Some(window) = &owner {
+            self.workspaces[self.active_workspace].last_focus = Some(window.clone());
+        }
+        // Only synchronize dependent state here. Smithay invokes this callback
+        // with the keyboard lock held, so input handles must not be reacquired.
         let dh = self.display_handle.clone();
         // Keyboard focus and XDG activation are separate protocol state. Keep
         // them synchronized so native clients can draw their active appearance.
@@ -167,7 +199,7 @@ impl LingxiState {
             .collect::<Vec<_>>()
         {
             if let Some(toplevel) = window.toplevel() {
-                let active = surface.as_ref() == Some(toplevel.wl_surface());
+                let active = owner.as_ref() == Some(&window);
                 let changed = toplevel.with_pending_state(|pending| {
                     let before = pending.states.contains(XdgState::Activated);
                     if active {
@@ -182,10 +214,6 @@ impl LingxiState {
                 }
             }
         }
-        if let Some(keyboard) = self.seat.get_keyboard() {
-            // 1. 通知 client 它的键盘 focus 变了
-            keyboard.set_focus(self, surface.clone(), serial);
-        }
         // 2. 通知 data_device (CLIPBOARD) focus — 跨应用复制粘贴必需
         //    Resource::client() 从 WlSurface 反查它所属的 Client
         let client = surface.as_ref().and_then(|s| s.client());
@@ -198,7 +226,7 @@ impl LingxiState {
         smithay::wayland::selection::primary_selection::set_primary_focus::<Self>(
             &dh, &self.seat, client,
         );
-        self.refresh_input_method();
+        self.set_text_input_focus(surface);
     }
 
     /// 处理来自后端的输入事件
@@ -426,6 +454,9 @@ impl LingxiState {
     }
 
     pub(crate) fn execute_action(&mut self, action: Action) {
+        if !matches!(action, Action::Noop) {
+            self.dismiss_all_popups();
+        }
         if !matches!(action, Action::FocusNext | Action::FocusPrev | Action::Noop) {
             self.finish_switcher();
         }
@@ -554,6 +585,7 @@ impl LingxiState {
     }
 
     pub fn clear_pointer_focus(&mut self) {
+        self.pointer_projection = None;
         if let Some(pointer) = self.seat.get_pointer() {
             let serial = SERIAL_COUNTER.next_serial();
             let time = self.start_time.elapsed().as_millis() as u32;
@@ -569,6 +601,71 @@ impl LingxiState {
             );
             pointer.frame(self);
         }
+    }
+
+    pub(crate) fn refresh_pointer_focus(&mut self) {
+        self.update_pointer_focus(true);
+    }
+    pub(crate) fn update_pointer_focus(&mut self, force: bool) {
+        if self.locked
+            || self.input_paused
+            || self.controls.gesture.is_some()
+            || matches!(self.controls.mode, Mode::Help(_) | Mode::Quit)
+        {
+            return;
+        }
+        let target = self.surface_under(self.pointer_location);
+        if !force && target == self.pointer_projection {
+            return;
+        }
+        self.route_pointer_motion(
+            self.pointer_location,
+            SERIAL_COUNTER.next_serial(),
+            self.start_time.elapsed().as_millis() as u32,
+        );
+    }
+    fn route_pointer_motion(
+        &mut self,
+        pos: Point<f64, Logical>,
+        serial: smithay::utils::Serial,
+        time: u32,
+    ) {
+        self.pointer_location = pos;
+        if self.input_paused {
+            return;
+        }
+        if self.controls.gesture.is_some() {
+            self.update_pointer_gesture();
+            return;
+        }
+        if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
+            return;
+        }
+        if self.drag_window.is_some() {
+            self.update_drag();
+            return;
+        }
+        let target = self.surface_under(pos);
+        self.pointer_projection = target.clone();
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.motion(
+                self,
+                target,
+                &MotionEvent {
+                    location: pos,
+                    serial,
+                    time,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
+    pub(crate) fn resume_input(&mut self) {
+        self.input_paused = false;
+        self.input_serials.clear();
+        self.refresh_input_method();
+        self.refresh_pointer_focus();
+        self.mark_dirty();
     }
 
     /// 关闭当前焦点窗口
@@ -665,41 +762,7 @@ impl LingxiState {
         let new_y = (self.pointer_location.y + delta.y).clamp(0.0, output_size.1 - 1.0);
         let pos: Point<f64, Logical> = (new_x, new_y).into();
 
-        let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time_msec(&event);
-        let surface_under = self.surface_under(pos);
-
-        let pointer = match self.seat.get_pointer() {
-            Some(ptr) => ptr,
-            None => return,
-        };
-
-        self.pointer_location = pos;
-        if self.controls.gesture.is_some() {
-            self.update_pointer_gesture();
-            return;
-        }
-        if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
-            return;
-        }
-        if self.drag_window.is_some() {
-            self.update_drag();
-            return;
-        }
-        pointer.motion(
-            self,
-            surface_under,
-            &MotionEvent {
-                location: pos,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
-        self.pointer_location = pos;
-        if self.drag_window.is_some() {
-            self.update_drag();
-        }
+        self.route_pointer_motion(pos, SERIAL_COUNTER.next_serial(), Event::time_msec(&event));
     }
 
     /// 处理鼠标绝对移动 (winit 后端用绝对坐标)
@@ -719,41 +782,7 @@ impl LingxiState {
         )
             .into();
 
-        let serial = SERIAL_COUNTER.next_serial();
-        let time = Event::time_msec(&event);
-        let surface_under = self.surface_under(pos);
-
-        let pointer = match self.seat.get_pointer() {
-            Some(ptr) => ptr,
-            None => return,
-        };
-
-        self.pointer_location = pos;
-        if self.controls.gesture.is_some() {
-            self.update_pointer_gesture();
-            return;
-        }
-        if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
-            return;
-        }
-        if self.drag_window.is_some() {
-            self.update_drag();
-            return;
-        }
-        pointer.motion(
-            self,
-            surface_under,
-            &MotionEvent {
-                location: pos,
-                serial,
-                time,
-            },
-        );
-        pointer.frame(self);
-        self.pointer_location = pos;
-        if self.drag_window.is_some() {
-            self.update_drag();
-        }
+        self.route_pointer_motion(pos, SERIAL_COUNTER.next_serial(), Event::time_msec(&event));
     }
 
     /// 处理鼠标按键
@@ -763,6 +792,7 @@ impl LingxiState {
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
         let button_state = event.state();
+        self.update_pointer_focus(false);
 
         if self.controls.consumed_buttons.contains(&button) {
             if button_state == ButtonState::Released {
@@ -779,6 +809,10 @@ impl LingxiState {
             return;
         }
         if button_state == ButtonState::Pressed {
+            if self.popup_outside_click() {
+                self.controls.consumed_buttons.insert(button);
+                return;
+            }
             self.finish_switcher();
             if matches!(self.controls.mode, Mode::Quit | Mode::Help(_)) {
                 self.controls.consumed_buttons.insert(button);
@@ -839,7 +873,7 @@ impl LingxiState {
                     let window = self
                         .visible_windows()
                         .into_iter()
-                        .find(|w| w.toplevel().is_some_and(|t| t.wl_surface() == &surface));
+                        .find(|w| self.surface_window(&surface).as_ref() == Some(w));
                     if let Some(window) = window.filter(|w| self.is_floating(w)) {
                         self.raise_window(&window);
                     }
@@ -857,6 +891,7 @@ impl LingxiState {
             None => return,
         };
 
+        self.input_serials.record(serial, pointer.current_focus());
         pointer.button(
             self,
             &ButtonEvent {
@@ -943,12 +978,11 @@ impl LingxiState {
 
         // Windows follow the same top-to-bottom order as scene construction.
         for window in self.visible_windows() {
-            let Some(window_loc) = self.space.element_location(&window) else {
+            let Some(surface_origin) = self.window_surface_origin(&window) else {
                 continue;
             };
             // Space locations refer to visible window geometry. Surface-tree
             // hit testing, like rendering, is relative to the root surface.
-            let surface_origin = window_loc - window.geometry().loc;
             if let Some((surface, loc)) =
                 window.surface_under(pos - surface_origin.to_f64(), WindowSurfaceType::ALL)
             {

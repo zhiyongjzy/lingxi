@@ -88,6 +88,8 @@ impl InputMethodPolicy {
 impl LingxiState {
     pub(crate) fn input_method_active(&self) -> bool {
         if self.locked
+            || self.input_paused
+            || self.popups.is_grabbed()
             || self.controls.ime_suspended_for_super
             || self.controls.mode != crate::input::controls::Mode::Normal
         {
@@ -101,6 +103,8 @@ impl LingxiState {
     }
     pub(crate) fn set_text_input_focus(&mut self, focused: Option<WlSurface>) {
         let focused = if self.locked
+            || self.input_paused
+            || self.popups.is_grabbed()
             || self.controls.ime_suspended_for_super
             || self.controls.mode != crate::input::controls::Mode::Normal
         {
@@ -130,7 +134,7 @@ impl LingxiState {
             .seat
             .get_keyboard()
             .and_then(|keyboard| keyboard.current_focus());
-        self.set_text_input_focus(focus);
+        self.set_text_input_focus(focus.map(Into::into));
         if !self.input_method_active() {
             if let Some(keyboard) = self.seat.get_keyboard() {
                 // Only remove this grab type; application popup grabs remain.
@@ -155,7 +159,7 @@ impl LingxiState {
             .window_for_surface(&parent.surface)
             .filter(|w| self.is_visible(w))
         {
-            self.space.element_location(&window)? - window.geometry().loc
+            self.window_surface_origin(&window)?
         } else {
             let mut origin = None;
             for output in self.space.outputs() {

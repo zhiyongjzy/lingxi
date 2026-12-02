@@ -6,6 +6,7 @@
 //! - 阴影
 //! - 动画变换
 
+pub mod cursor;
 pub mod elements;
 pub mod scene;
 pub mod shaders;

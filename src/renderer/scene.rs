@@ -1,27 +1,24 @@
-//! 共享渲染场景构建 — DRM 与 winit 后端共用
+//! 共享渲染场景构建 — DRM、winit 与离屏后端共用
 //!
 //! 统一负责: 光标、layer shell、焦点发光边框、窗口圆角、投影。
-//! 两个后端都调用 build_scene() 得到 Vec<LingxiRenderElement>，再交给
+//! 后端都调用 build_scene() 得到 Vec<LingxiRenderElement>，再交给
 //! OutputDamageTracker::render_output。
 
 use std::time::Duration;
 
 use smithay::{
-    backend::{
-        allocator::Fourcc,
-        renderer::{
-            element::{
-                AsRenderElements, Id, Kind,
-                memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
-                solid::SolidColorRenderElement,
-                surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-            },
-            gles::{GlesRenderer, Uniform, element::PixelShaderElement},
+    backend::renderer::{
+        element::{
+            AsRenderElements, Id, Kind,
+            memory::MemoryRenderBufferRenderElement,
+            solid::SolidColorRenderElement,
+            surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
+        gles::{GlesRenderer, Uniform, element::PixelShaderElement},
     },
     desktop::layer_map_for_output,
     output::Output,
-    utils::{Buffer, Logical, Physical, Point as SmithayPoint, Rectangle, Scale, Size, Transform},
+    utils::{Logical, Physical, Point as SmithayPoint, Rectangle, Scale, Size},
     wayland::shell::wlr_layer::Layer,
 };
 
@@ -31,6 +28,7 @@ use crate::renderer::shaders::LingxiShaders;
 
 /// Stable identities let the damage tracker recognize unchanged decorations.
 pub struct SceneCache {
+    pub(crate) cursor: std::cell::RefCell<super::cursor::CursorThemeCache>,
     hud: std::cell::RefCell<Option<crate::renderer::hud::HudCache>>,
     font: Option<crate::renderer::hud::Font>,
     lock_ids: [Id; 32],
@@ -57,6 +55,7 @@ struct ShadowCache {
 impl SceneCache {
     pub fn new() -> Self {
         Self {
+            cursor: std::cell::RefCell::new(super::cursor::CursorThemeCache::default()),
             hud: std::cell::RefCell::new(None),
             font: crate::renderer::hud::Font::load(),
             lock_ids: std::array::from_fn(|_| Id::new()),
@@ -69,131 +68,6 @@ impl SceneCache {
     }
 }
 
-/// 光标数据 (含 hotspot 偏移)
-pub struct CursorData {
-    pub buffer: MemoryRenderBuffer,
-    pub hotspot_x: i32,
-    pub hotspot_y: i32,
-}
-
-/// 加载光标 (优先 xcursor 主题，失败回退到手绘箭头)
-pub fn create_cursor_data(cursor_size: u32) -> CursorData {
-    if let Some(data) = load_xcursor_theme(cursor_size) {
-        return data;
-    }
-    create_fallback_cursor()
-}
-
-/// 从系统 xcursor 主题加载默认指针
-fn load_xcursor_theme(cursor_size: u32) -> Option<CursorData> {
-    use xcursor::{CursorTheme, parser};
-
-    let theme_name = std::env::var("XCURSOR_THEME").unwrap_or_else(|_| "Adwaita".into());
-    let theme = CursorTheme::load(&theme_name);
-    let path = theme
-        .load_icon("left_ptr")
-        .or_else(|| theme.load_icon("default"))?;
-    let content = std::fs::read(&path).ok()?;
-    let images = parser::parse_xcursor(&content)?;
-
-    // 选最接近请求尺寸的图 (优先 >= 请求值)
-    let target = cursor_size as i32;
-    let image = images.iter().min_by_key(|img| {
-        let diff = img.size as i32 - target;
-        if diff >= 0 { diff } else { -diff + 1000 }
-    })?;
-
-    let w = image.width as i32;
-    let h = image.height as i32;
-
-    let mut buffer = MemoryRenderBuffer::new(Fourcc::Argb8888, (w, h), 1, Transform::Normal, None);
-    {
-        let mut render_ctx = buffer.render();
-        render_ctx
-            .draw(|data| {
-                // Fourcc::Argb8888 → GL BGRA_EXT，内存字节序需 [B,G,R,A]。
-                // xcursor pixels_rgba 是 [R,G,B,A]，交换 R/B。
-                let src = &image.pixels_rgba;
-                let copy_len = data.len().min(src.len());
-                for i in (0..copy_len).step_by(4) {
-                    data[i] = src[i + 2];
-                    data[i + 1] = src[i + 1];
-                    data[i + 2] = src[i];
-                    data[i + 3] = src[i + 3];
-                }
-                Ok::<Vec<Rectangle<i32, Buffer>>, ()>(vec![Rectangle::from_size((w, h).into())])
-            })
-            .unwrap();
-    }
-
-    Some(CursorData {
-        buffer,
-        hotspot_x: image.xhot as i32,
-        hotspot_y: image.yhot as i32,
-    })
-}
-
-/// 回退光标 (主题不可用时的手绘白箭头)
-fn create_fallback_cursor() -> CursorData {
-    const W: i32 = 24;
-    const H: i32 = 24;
-
-    let mut buffer = MemoryRenderBuffer::new(Fourcc::Argb8888, (W, H), 1, Transform::Normal, None);
-    {
-        let mut render_ctx = buffer.render();
-        render_ctx
-            .draw(|data| {
-                for pixel in data.chunks_exact_mut(4) {
-                    pixel[0] = 0;
-                    pixel[1] = 0;
-                    pixel[2] = 0;
-                    pixel[3] = 0;
-                }
-                let arrow: &[(i32, &[(i32, i32)])] = &[
-                    (0, &[(0, 0)]),
-                    (1, &[(0, 1)]),
-                    (2, &[(0, 2)]),
-                    (3, &[(0, 3)]),
-                    (4, &[(0, 4)]),
-                    (5, &[(0, 5)]),
-                    (6, &[(0, 6)]),
-                    (7, &[(0, 7)]),
-                    (8, &[(0, 8)]),
-                    (9, &[(0, 9)]),
-                    (10, &[(0, 10)]),
-                    (11, &[(0, 11)]),
-                    (12, &[(0, 5)]),
-                    (13, &[(0, 4), (5, 6)]),
-                    (14, &[(0, 3), (6, 7)]),
-                    (15, &[(0, 2), (7, 8)]),
-                    (16, &[(0, 1), (8, 9)]),
-                    (17, &[(0, 0), (9, 10)]),
-                ];
-                for &(y, spans) in arrow {
-                    for &(xs, xe) in spans {
-                        for x in xs..=xe {
-                            let idx = ((y * W + x) * 4) as usize;
-                            if idx + 3 < data.len() {
-                                data[idx] = 255;
-                                data[idx + 1] = 255;
-                                data[idx + 2] = 255;
-                                data[idx + 3] = 255;
-                            }
-                        }
-                    }
-                }
-                Ok::<Vec<Rectangle<i32, Buffer>>, ()>(vec![Rectangle::from_size((W, H).into())])
-            })
-            .unwrap();
-    }
-
-    CursorData {
-        buffer,
-        hotspot_x: 0,
-        hotspot_y: 0,
-    }
-}
-
 /// 构建完整渲染场景 (绘制顺序: 越靠前越在上层)
 ///
 /// 顺序: 锁屏 surface (最顶) → 光标 → 上层 layer → 焦点边框 → 窗口(圆角) → 投影 → 下层 layer
@@ -202,7 +76,7 @@ pub fn build_scene(
     shaders: &Option<LingxiShaders>,
     state: &LingxiState,
     output: &Output,
-    cursor: Option<&CursorData>,
+    draw_cursor: bool,
 ) -> Vec<LingxiRenderElement> {
     let mut elements: Vec<LingxiRenderElement> = Vec::new();
 
@@ -306,25 +180,8 @@ pub fn build_scene(
         return elements;
     }
 
-    // --- 光标 (最上层) ---
-    if let Some(cursor) = cursor {
-        let cursor_pos = state.pointer_location;
-        let cursor_render_pos = (
-            cursor_pos.x - cursor.hotspot_x as f64,
-            cursor_pos.y - cursor.hotspot_y as f64,
-        );
-        match MemoryRenderBufferRenderElement::from_buffer(
-            renderer,
-            cursor_render_pos,
-            &cursor.buffer,
-            None,
-            None,
-            None,
-            Kind::Cursor,
-        ) {
-            Ok(cursor_elem) => elements.push(LingxiRenderElement::Memory(cursor_elem)),
-            Err(e) => tracing::warn!("Cursor render element 创建失败: {:?}", e),
-        }
+    if draw_cursor {
+        super::cursor::push_cursor(renderer, state, output, &mut elements);
     }
 
     // Overlay is above applications/layers and below the cursor. Stable cached
@@ -399,7 +256,7 @@ pub fn build_scene(
         let geo = window.geometry();
         // loc 是可见内容位置; buffer 需画在 render_loc = loc - geo.loc
         // 才能让可见内容落在 loc, 与 Smithay 的命中检测 (element_under/bbox) 一致
-        let render_loc: SmithayPoint<i32, Logical> = (loc.x - geo.loc.x, loc.y - geo.loc.y).into();
+        let render_loc = state.window_surface_origin(window).unwrap_or_default();
         let win_x = loc.x;
         let win_y = loc.y;
         // 全屏窗口: 优先用 compositor 自己的 target size (animations.target),
@@ -643,6 +500,21 @@ pub fn send_frames(state: &LingxiState, output: &Output) {
             Some(Duration::from_millis(16)),
             |_, _| None,
         );
+    }
+    if let smithay::input::pointer::CursorImageStatus::Surface(surface) = state.effective_cursor() {
+        if state
+            .space
+            .output_geometry(output)
+            .is_some_and(|geometry| geometry.to_f64().contains(state.pointer_location))
+        {
+            smithay::desktop::utils::send_frames_surface_tree(
+                &surface,
+                output,
+                time,
+                Some(Duration::from_millis(16)),
+                |_, _| None,
+            );
+        }
     }
     let layer_map = layer_map_for_output(output);
     for layer_surface in layer_map.layers() {

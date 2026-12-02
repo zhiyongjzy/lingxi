@@ -35,6 +35,8 @@ serde = { version = "1", features = ["derive"] }
 
 # 光标
 xcursor = "0.3"
+# Validate immutable virtual-keyboard keymaps using the same library as Smithay.
+xkbcommon = { version = "0.8", default-features = false }
 
 # Overlay text rasterization
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }

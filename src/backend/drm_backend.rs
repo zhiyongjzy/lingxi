@@ -43,13 +43,12 @@ pub struct DrmData {
     pub renderer: GlesRenderer,
     pub shaders: Option<LingxiShaders>,
     pub surfaces: Vec<OutputSurface>,
-    pub cursor: CursorData,
     pub libinput: Libinput,
     pub session_active: bool,
 }
 
 /// 光标数据 (复用共享 scene 模块的定义)
-use crate::renderer::scene::{self, CursorData};
+use crate::renderer::scene;
 
 /// 每个输出的渲染表面
 pub struct OutputSurface {
@@ -116,6 +115,9 @@ pub fn run(config: crate::config::LingxiConfig) {
                             restored = false;
                         }
                         data.session_active = restored;
+                        if restored {
+                            data.state.resume_input();
+                        }
                         data.state.mark_dirty();
                     }
                     Err(error) => error!("DRM activation failed: {error}"),
@@ -394,8 +396,6 @@ pub fn run(config: crate::config::LingxiConfig) {
     info!("DRM 模式运行中!");
     info!("Super+Enter=终端, Super+Q=关窗, Super+Shift+E=退出确认");
 
-    let cursor = scene::create_cursor_data(state.config.general.cursor_size);
-
     let mut data = DrmData {
         state,
         display,
@@ -406,7 +406,6 @@ pub fn run(config: crate::config::LingxiConfig) {
         renderer,
         shaders,
         surfaces,
-        cursor,
         libinput: libinput_context,
         session_active: true,
     };
@@ -418,7 +417,6 @@ pub fn run(config: crate::config::LingxiConfig) {
         &data.shaders,
         &mut data.surfaces,
         &data.state,
-        &data.cursor,
     );
     for surface in &mut data.surfaces {
         let _ = surface.surface.frame_submitted();
@@ -457,7 +455,6 @@ pub fn run(config: crate::config::LingxiConfig) {
                 &data.shaders,
                 &mut data.surfaces,
                 &data.state,
-                &data.cursor,
             );
             let render_ms = render_start.elapsed().as_millis() as u64;
             data.state.needs_render = !rendered;
@@ -494,12 +491,11 @@ fn render_all(
     shaders: &Option<LingxiShaders>,
     surfaces: &mut [OutputSurface],
     state: &LingxiState,
-    cursor: &CursorData,
 ) -> bool {
     let mut success = true;
     for surface in surfaces.iter_mut() {
         let start = std::time::Instant::now();
-        success &= render_surface(renderer, shaders, surface, state, cursor);
+        success &= render_surface(renderer, shaders, surface, state);
         let ms = start.elapsed().as_millis() as u64;
         if ms > 5 {
             tracing::warn!(
@@ -519,7 +515,6 @@ fn render_surface(
     shaders: &Option<LingxiShaders>,
     surface: &mut OutputSurface,
     state: &LingxiState,
-    cursor: &CursorData,
 ) -> bool {
     // 1. 获取下一个缓冲区 (含真实 age 用于 damage 跟踪)
     let (mut dmabuf, age) = match surface.surface.next_buffer() {
@@ -539,7 +534,7 @@ fn render_surface(
     };
 
     // 3. 构建渲染场景 (共享逻辑: 光标 + layer + 边框 + 圆角窗口 + 投影)
-    let elements = scene::build_scene(renderer, shaders, state, &surface.output, Some(cursor));
+    let elements = scene::build_scene(renderer, shaders, state, &surface.output, true);
 
     // 4. 用真实 age 渲染 — damage tracker 只重绘变化区域
     let render_result = surface.damage_tracker.render_output(

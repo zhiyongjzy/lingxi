@@ -106,3 +106,13 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 Super+Alt+L。键盘路由先用 input_intercept 更新 XKB 与检查绑定，再协调文本输入焦点，
 最后 input_forward 转发未消费事件。Super 组合键期间暂时清空文本焦点、解除 IM grab，
 保证 Shift 不进入输入法的单键切换逻辑；全部修饰键松开后通过 text-input enter 重新激活。
+
+## 光标、弹窗会话与实际输入投递（2026-12-02）
+
+光标逻辑状态与绘制资源分开：`CursorState` 保存应用请求，操作光标由当前手势和
+模态状态推导，`CursorThemeCache` 缓存主题和动画帧。三个后端复用同一场景入口。
+
+`PopupPolicy` 管理 popup 的主窗口身份、定位和生命周期，Smithay 管理树和实际 grab。
+`KeyboardFocus` 表示实际接收输入的 surface，在最终键盘投递边界记录事件凭证。
+激活和工作区记忆使用所属主窗口，文本输入和选择焦点跟随实际已送达的焦点。
+根窗口坐标转换由 `window_surface_origin` 统一提供。详见 [光标与菜单设计](CURSOR-POPUPS.md)。

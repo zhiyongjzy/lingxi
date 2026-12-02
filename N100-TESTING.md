@@ -4,10 +4,54 @@ Test machine: Intel N100, Arch Linux x86_64, Rust 1.100.0, existing Mesa/GBM/EGL
 Wayland, libinput and libseat libraries. No system packages were installed or
 upgraded. No company laptop files or desktop configuration were changed.
 
-Original checkout `/home/jzy/code/lingxi` remains on `39b01e2`, with the user's
-existing map-time focus edits and `.bak2` files intact. Development uses branch
-`codex/stabilize-n100-20261128` and a separate N100 checkout at
-`/home/jzy/code/lingxi-stabilize-20261128`.
+During the initial stabilization, `/home/jzy/code/lingxi` was preserved at `39b01e2`.
+Its existing focus edits were recorded in `752d8e4`. After N100 acceptance, the
+complete history was integrated into its `main` at `167d0f6` and pushed to GitHub.
+The original `.bak2` files remain intact; persistent backup:
+`/home/jzy/code/lingxi-pre-main-20261130-t7e04a2x`. Subsequent development uses an
+isolated Git worktree so main and the current executable are not overwritten.
+
+## Cursor and popup architecture — 2026-12-02
+
+Worktree `/home/jzy/code/lingxi-cursor-popup-20261202`, branch
+`codex/cursor-popup-20261202`, based on the accepted complete `167d0f6` revision.
+See [CURSOR-POPUPS.md](CURSOR-POPUPS.md) for state boundaries and manual acceptance.
+
+All **76 tests pass**, including real Wayland clients, three offscreen GPU tests,
+real independent Feibai composition and menu-recovery trials, virtual-keyboard
+event provenance, and immutable keymap snapshots that preserve the sender's FD
+offset. Existing lifecycle/layout/shortcut/activation/IME tests remain covered.
+
+The shared logical cursor accepts named, surface and hidden requests; gesture
+appearance is derived from control state, with cached theme animation and cursor
+surface frame callbacks. Popup policy owns parent identity and constraints while
+Smithay owns the tree/grabs. Delivered keyboard focus updates window activation
+and selection/text focus consistently. Ordinary keys and the Smithay 0.7 raw virtual
+keyboard path share exact event provenance; no framework source changes are used.
+
+Menu tests cover child destruction, keyboard focus restoration, outside-click
+consumption, positioner constraints, one reposition/configure pair per token,
+reactive movement, layer-shell attachment, owner unmap/destroy, workspace movement,
+seat pause, internal lock and modal controls. GPU tests render the scaled client
+cursor, check hotspot changes without pointer movement, verify unchanged cursor
+scenes have no damage, and compare rendered popup points with real client motion.
+
+Persistent logs: `/home/jzy/code/lingxi-cursor-popup-validation-20261202`.
+Automated validation does not restart or interact with the current N100 desktop.
+
+The shared pointer projection handles relative/absolute input and scene changes.
+Stationary pointers update when a popup appears, moves or disappears; unchanged
+targets produce no extra motion events. Cached requested projection is distinct
+from Smithay's grab-filtered focus. Seat pause suppresses automatic projection
+and virtual input; successful DRM reactivation resumes it. Tests cover popup
+mapping/repositioning without mouse movement, static idle, modal exit and resume.
+
+Final Clippy correctness/suspicious checks pass; existing advisory style warnings
+remain. The optimized release passed both configuration checks and a 30-second
+isolated Firefox/Alacritty trial with both native clients mapped.
+Release binary: 9,641,168 bytes, SHA-256
+`b6643b4efbd006f25b7cad29e49b68ee385061bafe20b2ca1bfb9f162872e900`.
+Source and binary validation summary: `lingxi-cursor-popup-validation-20261202/summary.json`.
 
 ## Pointer geometry correction — 2026-11-30
 

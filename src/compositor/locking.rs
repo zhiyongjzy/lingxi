@@ -5,6 +5,8 @@ use super::LingxiState;
 
 impl LingxiState {
     pub fn begin_internal_lock(&mut self) {
+        self.dismiss_all_popups();
+        self.input_serials.clear();
         self.cancel_pointer_gesture();
         self.finish_switcher();
         self.end_input_mode();

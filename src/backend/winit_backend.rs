@@ -17,7 +17,7 @@ use tracing::{error, info, warn};
 
 use super::runtime::{CompositorData, accept_client};
 use crate::compositor::LingxiState;
-use crate::renderer::scene::{self, CursorData};
+use crate::renderer::scene;
 use crate::renderer::shaders::LingxiShaders;
 
 /// 运行 winit 后端
@@ -80,8 +80,8 @@ pub fn run(config: crate::config::LingxiConfig) {
         error!("自定义 shader 编译失败，特效已禁用 (圆角/阴影)");
     }
 
-    // 加载光标
-    let cursor: CursorData = scene::create_cursor_data(state.config.general.cursor_size);
+    // The shared scene renders the cursor; hide the host window's duplicate.
+    backend.window().set_cursor_visible(false);
 
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
 
@@ -154,7 +154,7 @@ pub fn run(config: crate::config::LingxiConfig) {
             let render_ok = match backend.bind() {
                 Ok((renderer, mut framebuffer)) => {
                     let elements =
-                        scene::build_scene(renderer, &shaders, &data.state, &output, Some(&cursor));
+                        scene::build_scene(renderer, &shaders, &data.state, &output, true);
                     damage_tracker
                         .render_output(
                             renderer,

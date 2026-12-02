@@ -93,7 +93,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
         data.state.validate_dmabuf_imports(&mut renderer);
         data.state.pre_render_tick();
         if data.state.should_render() {
-            let elements = scene::build_scene(&mut renderer, &shaders, &data.state, &output, None);
+            let elements = scene::build_scene(&mut renderer, &shaders, &data.state, &output, false);
             let mut framebuffer = renderer.bind(&mut target)?;
             let result = tracker.render_output(
                 &mut renderer,

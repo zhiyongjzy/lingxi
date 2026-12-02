@@ -1,12 +1,16 @@
 //! 灵犀合成器核心状态 — Smithay 集成
 
+pub mod cursor;
+pub mod focus;
 pub mod handlers;
 pub mod input_method;
 mod locking;
+mod popups;
 #[cfg(test)]
 mod test_input;
 #[cfg(test)]
 mod tests;
+mod virtual_keyboard;
 pub mod window;
 mod workspace;
 
@@ -80,6 +84,7 @@ pub struct LingxiState {
 
     // === Popup 管理 (xdg-popup, 如 Firefox 下载弹窗、右键菜单、下拉选择) ===
     pub popup_manager: PopupManager,
+    pub popups: popups::PopupPolicy,
 
     // === Internal lock; external session-lock is intentionally unpublished ===
     /// 当前是否锁屏
@@ -100,7 +105,16 @@ pub struct LingxiState {
 
     // === 输入状态 ===
     pub controls: crate::input::controls::Controls,
+    pub cursor: cursor::CursorState,
+    pub input_serials: crate::input::serials::InputSerials,
+    pub(crate) virtual_keyboards: virtual_keyboard::VirtualKeyboards,
     pub pointer_location: Point<f64, Logical>,
+    /// Last requested surface/origin projection, before Smithay grab filtering.
+    pub(crate) pointer_projection: Option<(
+        smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
+        Point<f64, Logical>,
+    )>,
+    pub(crate) input_paused: bool,
 
     /// 鼠标拖拽中的浮动窗口 (None = 未拖拽). review #15.
     pub drag_window: Option<Window>,
@@ -238,6 +252,7 @@ impl LingxiState {
             output_manager_state,
             ime_popup: None,
             popup_manager: PopupManager::default(),
+            popups: popups::PopupPolicy::default(),
             locked: false,
             lock_surfaces: Vec::new(),
             password_input: String::new(),
@@ -248,7 +263,12 @@ impl LingxiState {
             display_handle: dh,
             loop_signal,
             controls: crate::input::controls::Controls::default(),
+            cursor: cursor::CursorState::default(),
+            input_serials: crate::input::serials::InputSerials::default(),
+            virtual_keyboards: virtual_keyboard::VirtualKeyboards::default(),
             pointer_location: Point::from((0.0, 0.0)),
+            pointer_projection: None,
+            input_paused: false,
             drag_window: None,
             drag_offset: (0.0, 0.0),
             animations,
@@ -314,6 +334,14 @@ impl LingxiState {
         self.by_surface
             .get(surface)
             .map(|record| record.window.clone())
+    }
+
+    /// Root-buffer origin shared by rendering, hit testing and text-input placement.
+    /// Space stores the visible window-geometry origin instead.
+    pub(crate) fn window_surface_origin(&self, window: &Window) -> Option<Point<i32, Logical>> {
+        self.space
+            .element_location(window)
+            .map(|location| location - window.geometry().loc)
     }
 
     /// 是否为"已 map 的平铺窗口" (非浮动 + 已首次 commit buffer).
@@ -426,6 +454,9 @@ impl LingxiState {
 
     /// A null-buffer commit unmaps a toplevel without destroying its identity.
     fn unmap_window(&mut self, window: &Window) {
+        if let Some(top) = window.toplevel() {
+            self.dismiss_popup_root(top.wl_surface());
+        }
         let Some(owner) = self.workspace_of(window) else {
             return;
         };
@@ -809,6 +840,7 @@ impl LingxiState {
         });
         self.space.refresh();
         self.popup_manager.cleanup();
+        self.cleanup_popups();
         let mut area_changed = false;
         for output in self.space.outputs().cloned().collect::<Vec<_>>() {
             let mut map = smithay::desktop::layer_map_for_output(&output);
@@ -820,6 +852,8 @@ impl LingxiState {
             self.relayout();
         }
         self.tick_animations();
+        self.update_pointer_focus(false);
+        self.tick_cursor();
         self.refresh_input_method();
     }
 
@@ -895,7 +929,7 @@ impl LingxiState {
     pub fn focused_window(&self) -> Option<Window> {
         let keyboard = self.seat.get_keyboard()?;
         let focus_surface = keyboard.current_focus()?;
-        self.window_for_surface(&focus_surface)
+        self.surface_window(&focus_surface)
             .filter(|w| self.is_visible(w))
     }
 
@@ -913,6 +947,8 @@ impl LingxiState {
         );
 
         self.cancel_pointer_gesture();
+        self.dismiss_all_popups();
+        self.input_serials.clear();
         self.finish_switcher();
         self.end_input_mode();
         self.end_drag();
