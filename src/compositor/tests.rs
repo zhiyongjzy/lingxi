@@ -2,6 +2,8 @@
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "runtime_frame_tests.rs"]
+mod runtime_frame;
 use super::*;
 use smithay::reexports::wayland_server::Resource;
 use std::{
@@ -58,6 +60,7 @@ enum Request {
     RepositionPopup(u32, i32, i32, u32),
     CommitPopup(u32),
     DestroyPopup(u32),
+    FrameOnly(u32),
     Sync,
     Stop,
 }
@@ -744,6 +747,11 @@ impl Harness {
                             virtual_keyboard.as_ref().unwrap().key(1000, key, state);
                         }
                         0
+                    }
+                    Request::FrameOnly(id) => {
+                        windows[&id].surface.frame(&qh, id);
+                        windows[&id].surface.commit();
+                        id
                     }
                     Request::NamedCursor(shape, serial) => {
                         cursor_device.set_shape(

@@ -3,6 +3,13 @@
 
 use super::LingxiState;
 
+struct WakeOnExit(smithay::reexports::calloop::LoopSignal);
+impl Drop for WakeOnExit {
+    fn drop(&mut self) {
+        self.0.wakeup();
+    }
+}
+
 impl LingxiState {
     pub fn begin_internal_lock(&mut self) {
         self.dismiss_all_popups();
@@ -34,12 +41,17 @@ impl LingxiState {
         }
         let mut password = std::mem::take(&mut self.password_input);
         let (sender, receiver) = std::sync::mpsc::channel();
+        let wake = WakeOnExit(self.loop_signal.clone());
         match std::thread::Builder::new()
             .name("lingxi-pam".into())
             .spawn(move || {
+                let _wake = wake;
+                // Drop the channel sender before the wake guard, including on
+                // unwind, so the receiver observes a result or disconnection.
+                let result_sender = sender;
                 let result = crate::auth::verify_password(&password);
                 crate::auth::erase_password(&mut password);
-                let _ = sender.send(result);
+                let _ = result_sender.send(result);
             }) {
             Ok(_) => self.auth_pending = Some(receiver),
             Err(error) => {

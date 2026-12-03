@@ -925,6 +925,29 @@ impl LingxiState {
         self.needs_render || self.animations.has_active_animations()
     }
 
+    /// Deadlines for non-frame work. Animation cadence belongs to the output
+    /// scheduler; ordinary client commits arrive through the Wayland event fd.
+    pub(crate) fn next_cursor_deadline(
+        &self,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let elapsed = now.saturating_duration_since(self.start_time);
+        (!self.input_paused)
+            .then(|| self.scene_cache.cursor.borrow().next_frame_delay(elapsed))
+            .flatten()
+            .and_then(|delay| self.start_time.checked_add(elapsed + delay))
+    }
+
+    pub(crate) fn next_task_deadline(&self) -> Option<std::time::Instant> {
+        self.controls
+            .repeat
+            .as_ref()
+            .map(|repeat| repeat.next)
+            .into_iter()
+            .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
+            .min()
+    }
+
     /// Get the currently focused window (matching keyboard focus surface)
     pub fn focused_window(&self) -> Option<Window> {
         let keyboard = self.seat.get_keyboard()?;

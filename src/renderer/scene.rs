@@ -4,8 +4,6 @@
 //! 后端都调用 build_scene() 得到 Vec<LingxiRenderElement>，再交给
 //! OutputDamageTracker::render_output。
 
-use std::time::Duration;
-
 use smithay::{
     backend::renderer::{
         element::{
@@ -479,45 +477,111 @@ fn push_layer_surfaces(
     }
 }
 
-/// 发送 frame callback 给所有窗口和 layer surface
-pub fn send_frames(state: &LingxiState, output: &Output) {
-    if state.locked {
-        return;
-    }
-    let time = state.start_time.elapsed();
-    for window in state.space.elements() {
-        window.send_frame(output, time, Some(Duration::from_millis(16)), |_, _| None);
-    }
-    if let Some(popup) = state
-        .ime_popup
-        .as_ref()
-        .filter(|_| state.input_popup_location().is_some())
-    {
-        smithay::desktop::utils::send_frames_surface_tree(
-            popup.wl_surface(),
-            output,
-            time,
-            Some(Duration::from_millis(16)),
-            |_, _| None,
-        );
-    }
-    if let smithay::input::pointer::CursorImageStatus::Surface(surface) = state.effective_cursor() {
-        if state
+/// One primary callback output per window tree. Use its actual bounding box,
+/// including popups, and preserve output iteration order on equal coverage.
+fn callback_output(state: &LingxiState, geometry: Rectangle<i32, Logical>) -> Option<Output> {
+    let mut best = None;
+    let mut coverage = 0i64;
+    for output in state.space.outputs() {
+        let overlap = state
             .space
             .output_geometry(output)
-            .is_some_and(|geometry| geometry.to_f64().contains(state.pointer_location))
-        {
-            smithay::desktop::utils::send_frames_surface_tree(
-                &surface,
-                output,
-                time,
-                Some(Duration::from_millis(16)),
-                |_, _| None,
-            );
+            .and_then(|rect| rect.intersection(geometry));
+        if let Some(rect) = overlap {
+            let area = i64::from(rect.size.w) * i64::from(rect.size.h);
+            if area > coverage {
+                coverage = area;
+                best = Some(output.clone());
+            }
         }
     }
-    let layer_map = layer_map_for_output(output);
-    for layer_surface in layer_map.layers() {
-        layer_surface.send_frame(output, time, Some(Duration::from_millis(16)), |_, _| None);
+    best
+}
+
+fn callback_roots(
+    state: &LingxiState,
+    output: &Output,
+) -> Vec<smithay::reexports::wayland_server::protocol::wl_surface::WlSurface> {
+    use smithay::desktop::PopupManager;
+    let mut roots = Vec::new();
+    if state.locked {
+        return roots;
     }
+    for window in state.visible_windows() {
+        let primary = state
+            .space
+            .element_bbox(&window)
+            .and_then(|rect| callback_output(state, rect));
+        if primary.as_ref() != Some(output) {
+            continue;
+        }
+        if let Some(toplevel) = window.toplevel() {
+            roots.push(toplevel.wl_surface().clone());
+            for (popup, _) in PopupManager::popups_for_surface(toplevel.wl_surface()) {
+                roots.push(popup.wl_surface().clone());
+            }
+        }
+    }
+    if let (Some(popup), Some(position)) = (&state.ime_popup, state.input_popup_location()) {
+        if state.space.output_under(position.to_f64()).next() == Some(output) {
+            roots.push(popup.wl_surface().clone());
+        }
+    }
+    if let smithay::input::pointer::CursorImageStatus::Surface(surface) = state.effective_cursor() {
+        if state.space.output_under(state.pointer_location).next() == Some(output) {
+            roots.push(surface);
+        }
+    }
+    let map = layer_map_for_output(output);
+    for layer in map.layers() {
+        roots.push(layer.wl_surface().clone());
+        for (popup, _) in PopupManager::popups_for_surface(layer.wl_surface()) {
+            roots.push(popup.wl_surface().clone());
+        }
+    }
+    // Keep full resource equality (including client identity), without making
+    // interior-mutable Wayland handles keys in a transient hash collection.
+    let mut unique = Vec::new();
+    roots.retain(|surface| {
+        if unique.contains(surface) {
+            false
+        } else {
+            unique.push(surface.clone());
+            true
+        }
+    });
+    roots
+}
+
+/// Callback pacing is owned by the output scheduler, not a fixed SDK throttle.
+/// Each selected tree receives callbacks only from its primary output.
+pub fn send_frames(state: &LingxiState, output: &Output) -> usize {
+    use smithay::wayland::compositor::{
+        SurfaceAttributes, TraversalAction, with_surface_tree_downward,
+    };
+    let mut count = 0;
+    for root in callback_roots(state, output) {
+        with_surface_tree_downward(
+            &root,
+            (),
+            |_, _, _| TraversalAction::DoChildren(()),
+            |_, states, _| {
+                count += states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .frame_callbacks
+                    .len();
+            },
+            |_, _, _| true,
+        );
+        smithay::desktop::utils::send_frames_surface_tree(
+            &root,
+            output,
+            state.start_time.elapsed(),
+            None,
+            |_, _| Some(output.clone()),
+        );
+    }
+    count
 }

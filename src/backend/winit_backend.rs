@@ -1,54 +1,64 @@
-//! Winit 后端 — 嵌套在现有桌面中运行 (开发模式)
-
-use std::time::Duration;
-
+//! Nested backend. Winit and client readiness share the Calloop runtime.
+use super::{
+    frame::{FrameSchedule, wait_timeout},
+    runtime::{self, CompositorData, RuntimeData, RuntimeState, accept_client},
+};
+use crate::{
+    compositor::LingxiState,
+    renderer::{scene, shaders::LingxiShaders},
+};
 use smithay::{
     backend::{
         renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent},
     },
     output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
-    reexports::calloop::EventLoop,
+    reexports::{calloop::EventLoop, wayland_server::Display},
     utils::Transform,
     wayland::socket::ListeningSocketSource,
 };
-
+use std::time::Instant;
 use tracing::{error, info, warn};
 
-use super::runtime::{CompositorData, accept_client};
-use crate::compositor::LingxiState;
-use crate::renderer::scene;
-use crate::renderer::shaders::LingxiShaders;
-
-/// 运行 winit 后端
+struct WinitData {
+    core: CompositorData,
+    resized: bool,
+    closed: bool,
+}
+impl RuntimeData for WinitData {
+    fn runtime_parts(
+        &mut self,
+    ) -> (
+        &mut LingxiState,
+        &mut Display<LingxiState>,
+        &mut RuntimeState,
+    ) {
+        self.core.runtime_parts()
+    }
+}
 pub fn run(config: crate::config::LingxiConfig) {
-    let mut event_loop: EventLoop<CompositorData> =
+    let mut event_loop: EventLoop<WinitData> =
         EventLoop::try_new().expect("Failed to create event loop");
-    let loop_signal = event_loop.get_signal();
-
-    let display = smithay::reexports::wayland_server::Display::<LingxiState>::new()
-        .expect("Failed to create display");
-
-    let mut state = LingxiState::new(&display, loop_signal, config);
-    info!("合成器状态初始化完成");
-
-    // 初始化 Winit 后端
-    let (mut backend, mut winit_event_loop) =
+    let display = Display::<LingxiState>::new().expect("Failed to create display");
+    let mut state = LingxiState::new(&display, event_loop.get_signal(), config);
+    let (mut backend, winit_event_loop) =
         winit::init::<GlesRenderer>().expect("Failed to initialize winit backend");
-
-    let win_size = backend.window_size();
+    let refresh = backend
+        .window()
+        .current_monitor()
+        .and_then(|monitor| monitor.refresh_rate_millihertz())
+        .unwrap_or(60_000) as i32;
     let mode = OutputMode {
-        size: win_size.into(),
-        refresh: 60_000,
+        size: backend.window_size().into(),
+        refresh,
     };
-
     let output = Output::new(
-        "lingxi-winit".to_string(),
+        "lingxi-winit".into(),
         PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "lingxi".to_string(),
-            model: "winit".to_string(),
+            make: "lingxi".into(),
+            model: "winit".into(),
         },
     );
     output.change_current_state(
@@ -60,147 +70,143 @@ pub fn run(config: crate::config::LingxiConfig) {
     output.set_preferred(mode);
     output.create_global::<LingxiState>(&display.handle());
     state.space.map_output(&output, (0, 0));
-
     super::dmabuf::DmabufCapabilities::for_renderer(backend.renderer(), None)
         .register(&mut state, &display.handle())
         .expect("Failed to publish renderer DMA-BUF capabilities");
-
-    info!("✅ Winit 后端已初始化 ({}x{})", win_size.w, win_size.h);
-
-    // 编译自定义 shader (圆角/阴影)；失败则降级
     let shaders = LingxiShaders::compile(backend.renderer());
     if shaders.is_none() {
         error!("自定义 shader 编译失败，特效已禁用 (圆角/阴影)");
     }
-
-    // The shared scene renders the cursor; hide the host window's duplicate.
-    backend.window().set_cursor_visible(false);
-
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
-
-    // 注册 Wayland socket
-    let listening_socket =
-        ListeningSocketSource::new_auto().expect("Failed to create listening socket");
-    let socket_name = listening_socket.socket_name().to_os_string();
-    info!("🔌 Wayland socket: {:?}", socket_name);
+    backend.window().set_cursor_visible(false);
+    let socket = ListeningSocketSource::new_auto().expect("Failed to create listening socket");
+    let socket_name = socket.socket_name().to_os_string();
     state.wayland_socket = Some(socket_name.clone());
-
+    info!("Wayland socket: {:?}", socket_name);
     event_loop
         .handle()
-        .insert_source(listening_socket, |client_stream, _, data| {
-            accept_client(&data.state, &data.display, client_stream);
+        .insert_source(socket, |stream, _, data| {
+            accept_client(&data.core.state, &data.core.display, stream);
         })
-        .expect("Failed to register listening socket");
-
-    info!("🚀 进入主事件循环 (winit 模式)...");
-    info!("💡 运行: WAYLAND_DISPLAY={:?} cosmic-term", socket_name);
-
-    // 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
-    crate::backend::drm_backend::spawn_autostart(&mut state);
-
-    let mut data = CompositorData { state, display };
-    let mut running = true;
-
-    while running && !data.state.shutdown_requested {
-        let mut retrying_render = false;
-        let mut input_events = Vec::new();
-
-        let status = winit_event_loop.dispatch_new_events(|event| match event {
+        .expect("Failed to register socket");
+    runtime::register_display(&event_loop.handle(), &display)
+        .expect("Failed to register Wayland display");
+    let event_output = output.clone();
+    event_loop
+        .handle()
+        .insert_source(winit_event_loop, move |event, _, data| match event {
             WinitEvent::Resized { size, .. } => {
-                let new_mode = OutputMode {
-                    size: size.into(),
-                    refresh: 60_000,
-                };
-                output.change_current_state(Some(new_mode), None, None, None);
-                data.state.relayout();
-                data.state.mark_dirty();
-                damage_tracker = OutputDamageTracker::from_output(&output);
+                event_output.change_current_state(
+                    Some(OutputMode {
+                        size: size.into(),
+                        refresh,
+                    }),
+                    None,
+                    None,
+                    None,
+                );
+                data.core.state.relayout();
+                data.core.state.mark_dirty();
+                data.resized = true;
             }
-            WinitEvent::Input(event) => {
-                input_events.push(event);
-            }
+            WinitEvent::Input(event) => data.core.state.handle_input(event),
             WinitEvent::Focus(_) => {}
-            WinitEvent::Redraw => data.state.mark_dirty(),
-            WinitEvent::CloseRequested => {
-                info!("收到关闭请求，退出");
-                running = false;
-            }
-        });
-
-        if matches!(
-            status,
-            smithay::reexports::winit::platform::pump_events::PumpStatus::Exit(_)
-        ) {
-            break;
+            WinitEvent::Redraw => data.core.state.mark_dirty(),
+            WinitEvent::CloseRequested => data.closed = true,
+        })
+        .expect("Failed to register Winit event loop");
+    crate::backend::drm_backend::spawn_autostart(&mut state);
+    let mut data = WinitData {
+        core: CompositorData::new(state, display),
+        resized: false,
+        closed: false,
+    };
+    let mut schedule = FrameSchedule::new(refresh, Instant::now());
+    info!(
+        "Winit runtime ready: {}x{} refresh_millihz={refresh}",
+        mode.size.w, mode.size.h
+    );
+    while !data.closed && !data.core.state.shutdown_requested {
+        if std::mem::take(&mut data.resized) {
+            damage_tracker = OutputDamageTracker::from_output(&output);
+            schedule.set_refresh(refresh, Instant::now());
         }
-
-        for event in input_events {
-            data.state.handle_input(event);
+        data.core.state.validate_dmabuf_imports(backend.renderer());
+        data.core.state.pre_render_tick();
+        if data.core.state.should_render() {
+            schedule.request();
+            data.core.state.needs_render = false;
         }
-
-        // 共享: 刷新 space / 清 popup / arrange layer / 推进动画 (架构 F)
-        data.state.validate_dmabuf_imports(backend.renderer());
-        data.state.pre_render_tick();
-
-        // 按需渲染 (脏标记或动画进行中才重绘)
-        if data.state.should_render() {
-            let render_ok = match backend.bind() {
+        let draw_started = Instant::now();
+        if schedule.ready(draw_started) {
+            schedule.begin();
+            let rendered = match backend.bind() {
                 Ok((renderer, mut framebuffer)) => {
                     let elements =
-                        scene::build_scene(renderer, &shaders, &data.state, &output, true);
-                    damage_tracker
-                        .render_output(
-                            renderer,
-                            &mut framebuffer,
-                            0,
-                            &elements,
-                            [0.1, 0.1, 0.1, 1.0],
-                        )
-                        .is_ok()
+                        scene::build_scene(renderer, &shaders, &data.core.state, &output, true);
+                    match damage_tracker.render_output(
+                        renderer,
+                        &mut framebuffer,
+                        0,
+                        &elements,
+                        [0.1, 0.1, 0.1, 1.0],
+                    ) {
+                        Ok(_) => true,
+                        Err(error) => {
+                            warn!(%error, "Nested render failed");
+                            false
+                        }
+                    }
                 }
                 Err(error) => {
-                    warn!("framebuffer bind failed: {error}");
+                    warn!(%error, "Nested framebuffer bind failed");
                     false
                 }
             };
-            let submitted = render_ok
+            let submitted = rendered
                 && match backend.submit(None) {
                     Ok(()) => true,
                     Err(error) => {
-                        warn!("submit failed: {error}");
+                        warn!(%error, "Nested swap failed");
                         false
                     }
                 };
-            data.state.needs_render = !submitted;
-            retrying_render = !submitted;
             if submitted {
-                scene::send_frames(&data.state, &output);
+                schedule.submitted_immediately(draw_started);
+                if scene::send_frames(&data.core.state, &output) > 0 {
+                    schedule.stats.callback_batches += 1;
+                }
             } else {
+                schedule.failed(Instant::now());
                 damage_tracker = OutputDamageTracker::from_output(&output);
             }
         }
-
-        // Dispatch clients (出错不 panic, 避免单客户端打垮合成器)
-        if let Err(e) = data.display.dispatch_clients(&mut data.state) {
-            tracing::error!("dispatch_clients failed: {e}");
+        runtime::watch_children(&event_loop.handle(), &mut data);
+        if let Err(error) = data.core.display.flush_clients() {
+            error!(%error, "Wayland flush failed");
         }
-        if let Err(e) = data.display.flush_clients() {
-            tracing::error!("flush_clients failed: {e}");
+        if data.closed || data.core.state.shutdown_requested {
+            break;
         }
-
-        if let Err(e) = event_loop.dispatch(
-            Some(Duration::from_millis(
-                if data.state.should_render() && !retrying_render {
-                    1
-                } else {
-                    16
-                },
-            )),
-            &mut data,
-        ) {
-            tracing::error!("event loop dispatch failed: {e}");
+        let now = Instant::now();
+        let visual = schedule.visual_deadline(data.core.state.next_cursor_deadline(now));
+        let task = data
+            .core
+            .state
+            .next_task_deadline()
+            .into_iter()
+            .chain(visual)
+            .min();
+        let maintenance = data
+            .core
+            .runtime
+            .maintenance_deadline(&data.core.state, now);
+        let timeout = wait_timeout(now, [schedule.deadline()].into_iter(), task, maintenance);
+        if let Err(error) = event_loop.dispatch(timeout, &mut data) {
+            error!(%error, "Nested event loop failed");
+            break;
         }
+        data.core.runtime.stats.dispatches += 1;
     }
-
     info!("灵犀 compositor 已退出 (winit)");
 }

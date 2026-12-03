@@ -9,7 +9,40 @@ Its existing focus edits were recorded in `752d8e4`. After N100 acceptance, the
 complete history was integrated into its `main` at `167d0f6` and pushed to GitHub.
 The original `.bak2` files remain intact; persistent backup:
 `/home/jzy/code/lingxi-pre-main-20261130-t7e04a2x`. Subsequent development uses an
-isolated Git worktree so main and the current executable are not overwritten.
+isolated Git worktree during validation. Accepted source changes are integrated
+into main separately, without replacing the current executable.
+
+## Event runtime and output scheduling — 2026-12-03
+
+Worktree `/home/jzy/code/lingxi-runtime-scheduling-20261203`, branch
+`codex/runtime-scheduling-20261203`, based on accepted main `6c1fb3e`.
+See [RUNTIME.md](RUNTIME.md) for ownership, SDK research and manual acceptance.
+
+All **94 tests pass**: 81 main/protocol/GPU/Feibai tests and 13 algorithm tests.
+The new cases cover actual Wayland readiness, an invalid peer alongside a healthy
+client, process exit, background completion, independent refresh deadlines,
+pending-frame work, retry backoff, visual timers, callback output ownership and
+hidden workspaces. Existing cursor/menu/IME/input/GPU behavior remains covered.
+Clippy correctness/suspicious checks and release compilation pass; advisory style
+warnings remain.
+
+An eight-second isolated empty scene reduced dispatches from approximately 500
+to one, while drawing its initial scene once in both versions. A mapped SHM
+client requested frame callbacks for three seconds without changing pixels:
+about 178 callbacks completed, with two total scene redraws over the eight-second
+session. This is an event/pacing regression test, not a general CPU benchmark.
+
+Alacritty and nested Winit release trials confirmed Intel hardware EGL and
+retained mapped clients. An isolated Firefox/Alacritty release trial also passed.
+Logs and JSON live in `/home/jzy/code/lingxi-runtime-validation-20261203`.
+The user restarted this release on physical DRM and reported no apparent issues
+in initial use, then authorized integration into `/home/jzy/code/lingxi` main.
+Read-only inspection confirmed the exact validated executable, Intel GPU activity
+in Lingxi/Alacritty, and Feibai's native input-method/virtual-keyboard bindings.
+The terminal's SSH session was producing output during inspection, so those CPU
+samples do not establish physical-desktop idle savings. Actual VT recovery and
+long-duration usage still require acceptance. Automated validation and source
+integration did not replace the running executable.
 
 ## Renderer device feedback — 2026-12-02
 

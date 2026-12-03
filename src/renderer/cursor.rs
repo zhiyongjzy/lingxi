@@ -42,6 +42,27 @@ impl CursorFrames {
         }
         0
     }
+
+    fn next_frame_delay(&self, elapsed: Duration) -> Option<Duration> {
+        if self.frames.len() <= 1 {
+            return None;
+        }
+        let position = (elapsed.as_millis() % u128::from(self.duration_ms)) as u64;
+        let mut end = 0;
+        for frame in &self.frames {
+            end += frame.delay_ms;
+            if position < end {
+                // Account for sub-millisecond phase; never schedule the same
+                // already-processed frame boundary repeatedly.
+                let cycle = elapsed.as_millis() / u128::from(self.duration_ms);
+                let boundary = Duration::from_millis(
+                    (cycle * u128::from(self.duration_ms) + u128::from(end)) as u64,
+                );
+                return Some(boundary.saturating_sub(elapsed));
+            }
+        }
+        None
+    }
 }
 pub struct CursorThemeCache {
     theme: xcursor::CursorTheme,
@@ -143,6 +164,13 @@ impl CursorThemeCache {
         let index = self.images[&key].frame_index(now.saturating_sub(start));
         self.active = Some((key, start, index));
         index != old
+    }
+
+    pub fn next_frame_delay(&self, now: Duration) -> Option<Duration> {
+        let (key, start, _) = self.active?;
+        self.images
+            .get(&key)?
+            .next_frame_delay(now.saturating_sub(start))
     }
     fn frame(&mut self, icon: CursorIcon, size: u32, now: Duration) -> &CursorFrame {
         self.tick(&CursorImageStatus::Named(icon), size, now);
@@ -256,6 +284,22 @@ mod tests {
         for (time, expected) in [(0, 0), (9, 0), (10, 1), (39, 1), (40, 0)] {
             assert_eq!(frames.frame_index(Duration::from_millis(time)), expected);
         }
+        assert_eq!(
+            frames.next_frame_delay(Duration::ZERO),
+            Some(Duration::from_millis(10))
+        );
+        assert_eq!(
+            frames.next_frame_delay(Duration::from_micros(9_500)),
+            Some(Duration::from_micros(500))
+        );
+        assert_eq!(
+            frames.next_frame_delay(Duration::from_millis(10)),
+            Some(Duration::from_millis(30))
+        );
+        assert_eq!(
+            frames.next_frame_delay(Duration::from_millis(40)),
+            Some(Duration::from_millis(10))
+        );
         let mut cache = CursorThemeCache::default();
         assert!(!cache.tick(
             &CursorImageStatus::Named(CursorIcon::Text),
@@ -268,5 +312,6 @@ mod tests {
             Duration::from_secs(1)
         ));
         assert!(cache.images.contains_key(&(CursorIcon::Text, 24)));
+        assert_eq!(cache.next_frame_delay(Duration::from_secs(1)), None);
     }
 }

@@ -2,8 +2,6 @@
 //!
 //! 架构: libseat (session) → udev (设备发现) → DRM (GPU) → libinput (输入)
 
-use std::time::Duration;
-
 use smithay::{
     backend::{
         allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
@@ -30,6 +28,10 @@ use crate::renderer::shaders::LingxiShaders;
 
 use tracing::{error, info};
 
+use super::{
+    frame::{FrameSchedule, wait_timeout},
+    runtime::{self, RuntimeData, RuntimeState},
+};
 use crate::compositor::LingxiState;
 
 /// DRM 后端事件循环数据
@@ -45,6 +47,19 @@ pub struct DrmData {
     pub surfaces: Vec<OutputSurface>,
     pub libinput: Libinput,
     pub session_active: bool,
+    pub(crate) runtime: RuntimeState,
+}
+
+impl RuntimeData for DrmData {
+    fn runtime_parts(
+        &mut self,
+    ) -> (
+        &mut LingxiState,
+        &mut Display<LingxiState>,
+        &mut RuntimeState,
+    ) {
+        (&mut self.state, &mut self.display, &mut self.runtime)
+    }
 }
 
 /// 光标数据 (复用共享 scene 模块的定义)
@@ -54,8 +69,53 @@ use crate::renderer::scene;
 pub struct OutputSurface {
     pub output: Output,
     pub crtc: crtc::Handle,
-    pub surface: GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>,
+    pub surface: Option<GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>>,
+    pub mode: smithay::reexports::drm::control::Mode,
+    pub connectors: Vec<connector::Handle>,
     pub damage_tracker: OutputDamageTracker,
+    pub(crate) schedule: FrameSchedule,
+}
+
+/// Reset cancels the previous submission generation. Drain its queued events
+/// before new surfaces can submit, rather than guessing ownership from a
+/// timestamp (initial modeset timestamps can predate the ioctl's return).
+fn drain_old_events(device: &DrmDevice) -> std::io::Result<()> {
+    use smithay::reexports::drm::control::Device;
+    use std::os::fd::{AsFd, AsRawFd};
+    debug_assert!(device.is_active());
+    loop {
+        let mut descriptor = libc::pollfd {
+            fd: device.as_fd().as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: a valid one-element pollfd buffer is borrowed for this
+        // nonblocking call; the device retains ownership of its descriptor.
+        let ready = unsafe { libc::poll(&mut descriptor, 1, 0) };
+        if ready < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if ready == 0 {
+            return Ok(());
+        }
+        if descriptor.revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0 {
+            return Err(std::io::Error::other(
+                "DRM descriptor unavailable during activation",
+            ));
+        }
+        if descriptor.revents & libc::POLLIN == 0 {
+            return Ok(());
+        }
+        match device.receive_events() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => return Ok(()),
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// 运行 DRM 后端
@@ -95,18 +155,65 @@ pub fn run(config: crate::config::LingxiConfig) {
                 data.state.clear_pointer_focus();
                 data.libinput.suspend();
                 data.drm_device.pause();
+                for surface in &mut data.surfaces {
+                    surface.schedule.suspend();
+                    surface.surface.take();
+                }
             }
             SessionEvent::ActivateSession => {
+                if data.session_active {
+                    return;
+                }
                 info!("会话恢复");
-                match data.drm_device.activate(false) {
+                let already_active = data.drm_device.is_active();
+                match data.drm_device.activate(true) {
                     Ok(()) => {
+                        if already_active {
+                            if let Err(error) = data.drm_device.reset_state() {
+                                error!("DRM retry reset failed: {error}");
+                                return;
+                            }
+                        }
+                        if let Err(error) = drain_old_events(&data.drm_device) {
+                            error!("DRM old-event cleanup failed: {error}");
+                            return;
+                        }
                         let mut restored = true;
                         for surface in &mut data.surfaces {
-                            if let Err(error) = surface.surface.surface().reset_state() {
-                                error!("DRM surface restore failed: {error}");
-                                restored = false;
+                            surface.surface.take();
+                            let drm_surface = match data.drm_device.create_surface(
+                                surface.crtc,
+                                surface.mode,
+                                &surface.connectors,
+                            ) {
+                                Ok(surface) => surface,
+                                Err(error) => {
+                                    error!("DRM surface restore failed: {error}");
+                                    restored = false;
+                                    continue;
+                                }
+                            };
+                            // A cancelled flip from before seat pause must not
+                            // remain pending in the old GBM queue. New buffers
+                            // establish a fresh submission lifecycle; no fake
+                            // frame_submitted acknowledgement is needed.
+                            let allocator = GbmAllocator::new(
+                                data.gbm.clone(),
+                                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                            );
+                            let formats =
+                                data.renderer.egl_context().dmabuf_render_formats().clone();
+                            let colors = &[
+                                smithay::reexports::drm::buffer::DrmFourcc::Argb8888,
+                                smithay::reexports::drm::buffer::DrmFourcc::Xrgb8888,
+                            ];
+                            match GbmBufferedSurface::new(drm_surface, allocator, colors, formats) {
+                                Ok(replacement) => surface.surface = Some(replacement),
+                                Err(error) => {
+                                    error!("GBM queue restore failed: {error}");
+                                    restored = false;
+                                }
                             }
-                            surface.surface.reset_buffers();
                             surface.damage_tracker =
                                 OutputDamageTracker::from_output(&surface.output);
                         }
@@ -116,6 +223,9 @@ pub fn run(config: crate::config::LingxiConfig) {
                         }
                         data.session_active = restored;
                         if restored {
+                            for surface in &mut data.surfaces {
+                                surface.schedule.resume(std::time::Instant::now());
+                            }
                             data.state.resume_input();
                         }
                         data.state.mark_dirty();
@@ -129,6 +239,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     // 3. 创建 Wayland Display
     let display = Display::<LingxiState>::new().expect("Failed to create display");
     let mut state = LingxiState::new(&display, loop_signal.clone(), config);
+    runtime::register_display(&loop_handle, &display).expect("Failed to register Wayland display");
     eprintln!("[DRM] Wayland Display + State 已创建");
 
     // (dmabuf global 在 renderer 创建后注册 — 见下方)
@@ -265,8 +376,6 @@ pub fn run(config: crate::config::LingxiConfig) {
                 Some((0, 0).into()),
             );
             output.set_preferred(output_mode);
-            output.create_global::<LingxiState>(&display.handle());
-            state.space.map_output(&output, (0, 0));
 
             // 创建 DRM surface + GBM allocator
             let drm_surface = match drm_device.create_surface(crtc, mode, &[conn]) {
@@ -302,13 +411,20 @@ pub fn run(config: crate::config::LingxiConfig) {
                 }
             };
 
+            // A callback owner must have a working backend schedule. Failed
+            // connector/buffer creation must not leave a published ghost output.
+            output.create_global::<LingxiState>(&display.handle());
+            state.space.map_output(&output, (0, 0));
             let damage_tracker = OutputDamageTracker::from_output(&output);
 
             surfaces.push(OutputSurface {
                 output,
                 crtc,
-                surface: gbm_surface,
+                surface: Some(gbm_surface),
+                mode,
+                connectors: vec![conn],
                 damage_tracker,
+                schedule: FrameSchedule::new(output_mode.refresh, std::time::Instant::now()),
             });
         }
     }
@@ -327,8 +443,22 @@ pub fn run(config: crate::config::LingxiConfig) {
                     // Page flip 完成 — 告知 GBM surface 可以开始下一帧
                     for surface in &mut data.surfaces {
                         if surface.crtc == crtc {
-                            if let Err(e) = surface.surface.frame_submitted() {
-                                tracing::warn!("frame_submitted 失败: {}", e);
+                            if !surface.schedule.pending() {
+                                continue;
+                            }
+                            let Some(buffered) = surface.surface.as_mut() else {
+                                continue;
+                            };
+                            match buffered.frame_submitted() {
+                                Ok(Some(())) => {
+                                    if surface.schedule.acknowledged(std::time::Instant::now()) {
+                                        if scene::send_frames(&data.state, &surface.output) > 0 {
+                                            surface.schedule.stats.callback_batches += 1;
+                                        }
+                                    }
+                                }
+                                Ok(None) => {}
+                                Err(e) => tracing::warn!("frame_submitted 失败: {}", e),
                             }
                         }
                     }
@@ -405,94 +535,97 @@ pub fn run(config: crate::config::LingxiConfig) {
         surfaces,
         libinput: libinput_context,
         session_active: true,
+        runtime: RuntimeState::default(),
     };
 
-    // 初次渲染 + 立即 frame_submitted (首帧是 modeset，没有 VBlank 事件)
-    eprintln!("[DRM] 初次渲染...");
-    render_all(
-        &mut data.renderer,
-        &data.shaders,
-        &mut data.surfaces,
-        &data.state,
-    );
-    for surface in &mut data.surfaces {
-        let _ = surface.surface.frame_submitted();
-    }
-    eprintln!("[DRM] 初次渲染完成，进入事件循环");
-
-    let mut frame_count: u64 = 0;
+    // Initial modeset requests a real flip event too. Never fake acknowledgement
+    // or render into another queued buffer before that event has arrived.
     while !data.state.shutdown_requested {
-        // 1. Dispatch Wayland clients (出错不 panic, 避免单客户端打垮合成器)
-        if let Err(e) = data.display.dispatch_clients(&mut data.state) {
-            tracing::error!("dispatch_clients failed: {e}");
-        }
-        if let Err(e) = data.display.flush_clients() {
-            tracing::error!("flush_clients failed: {e}");
-        }
-
-        // 2. 驱动 calloop (处理 libinput、DRM vblank、socket accept 等)
-        if event_loop
-            .dispatch(Some(Duration::from_millis(16)), &mut data)
-            .is_err()
-        {
-            break;
-        }
-
-        // 3. 共享: 刷新 space / 清 popup / arrange layer / 推进动画 (架构 F)
         data.state.pre_render_tick();
-
-        // 4. 按需渲染 (脏标记或动画进行中才重绘)
+        if data.state.should_render() {
+            for surface in &mut data.surfaces {
+                surface.schedule.request();
+            }
+            data.state.needs_render = false;
+        }
         if data.session_active {
             data.state.validate_dmabuf_imports(&mut data.renderer);
-        }
-        if data.session_active && data.state.should_render() {
-            let render_start = std::time::Instant::now();
-            let rendered = render_all(
+            render_ready(
                 &mut data.renderer,
                 &data.shaders,
                 &mut data.surfaces,
                 &data.state,
             );
-            let render_ms = render_start.elapsed().as_millis() as u64;
-            data.state.needs_render = !rendered;
-
-            frame_count += 1;
-            // 调试: 渲染 > 5ms 就 warn, 找出卡顿
-            if render_ms > 5 {
-                tracing::warn!(
-                    "[perf] render {}ms (windows={}, has_anim={})",
-                    render_ms,
-                    data.state.space.elements().count(),
-                    data.state.animations.has_active_animations()
-                );
-            }
-            if frame_count <= 10 || frame_count % 300 == 0 {
-                let win_count = data.state.space.elements().count();
-                tracing::info!(
-                    "[loop] frame={} windows={} workspace={} render_ms={}",
-                    frame_count,
-                    win_count,
-                    data.state.active_workspace + 1,
-                    render_ms
-                );
-            }
         }
+        runtime::watch_children(&loop_handle, &mut data);
+        if let Err(error) = data.display.flush_clients() {
+            tracing::error!(%error, "Wayland flush failed");
+        }
+        if data.state.shutdown_requested {
+            break;
+        }
+        let now = std::time::Instant::now();
+        let cursor = data.state.next_cursor_deadline(now);
+        let visual = data
+            .surfaces
+            .iter()
+            .filter_map(|surface| surface.schedule.visual_deadline(cursor))
+            .min();
+        let task = data
+            .state
+            .next_task_deadline()
+            .into_iter()
+            .chain(visual)
+            .min();
+        let maintenance = data.runtime.maintenance_deadline(&data.state, now);
+        let timeout = wait_timeout(
+            now,
+            data.surfaces
+                .iter()
+                .map(|surface| surface.schedule.deadline()),
+            task,
+            maintenance,
+        );
+        if let Err(error) = event_loop.dispatch(timeout, &mut data) {
+            tracing::error!(%error, "DRM event loop failed");
+            break;
+        }
+        data.runtime.stats.dispatches += 1;
     }
 
+    info!(runtime = %data.runtime.stats, "DRM runtime stopped");
     info!("灵犀 compositor 已退出 (DRM)");
 }
 
-/// 渲染所有输出
-fn render_all(
+enum RenderResult {
+    Queued,
+    NoDamage,
+    Failed,
+}
+
+/// Each output independently keeps dirty work while a physical flip is pending.
+fn render_ready(
     renderer: &mut GlesRenderer,
     shaders: &Option<LingxiShaders>,
     surfaces: &mut [OutputSurface],
     state: &LingxiState,
-) -> bool {
-    let mut success = true;
+) {
     for surface in surfaces.iter_mut() {
         let start = std::time::Instant::now();
-        success &= render_surface(renderer, shaders, surface, state);
+        if !surface.schedule.ready(start) {
+            continue;
+        }
+        surface.schedule.begin();
+        match render_surface(renderer, shaders, surface, state) {
+            RenderResult::Queued => surface.schedule.queued(),
+            RenderResult::NoDamage => {
+                surface.schedule.no_damage(start);
+                if scene::send_frames(state, &surface.output) > 0 {
+                    surface.schedule.stats.callback_batches += 1;
+                }
+            }
+            RenderResult::Failed => surface.schedule.failed(std::time::Instant::now()),
+        }
         let ms = start.elapsed().as_millis() as u64;
         if ms > 5 {
             tracing::warn!(
@@ -503,7 +636,6 @@ fn render_all(
         }
         tracing::debug!("[render] surface done in {}ms", ms);
     }
-    success
 }
 
 /// 渲染单个输出到 GBM surface 并提交 page flip
@@ -512,12 +644,15 @@ fn render_surface(
     shaders: &Option<LingxiShaders>,
     surface: &mut OutputSurface,
     state: &LingxiState,
-) -> bool {
+) -> RenderResult {
+    let Some(buffered) = surface.surface.as_mut() else {
+        return RenderResult::Failed;
+    };
     // 1. 获取下一个缓冲区 (含真实 age 用于 damage 跟踪)
-    let (mut dmabuf, age) = match surface.surface.next_buffer() {
+    let (mut dmabuf, age) = match buffered.next_buffer() {
         Ok(b) => b,
         Err(_e) => {
-            return false;
+            return RenderResult::Failed;
         }
     };
 
@@ -526,7 +661,7 @@ fn render_surface(
         Ok(fb) => fb,
         Err(e) => {
             tracing::warn!("renderer bind 失败: {}", e);
-            return false;
+            return RenderResult::Failed;
         }
     };
 
@@ -555,17 +690,18 @@ fn render_surface(
                     }
                     let damage = damage.to_vec();
                     let sync = result.sync.clone();
-                    match surface.surface.queue_buffer(Some(sync), Some(damage), ()) {
+                    match buffered.queue_buffer(Some(sync), Some(damage), ()) {
                         Ok(_) => {
                             if state.locked {
                                 tracing::info!("🔒 queue_buffer OK (page flip 提交)");
                             }
+                            return RenderResult::Queued;
                         }
                         Err(e) => {
                             tracing::warn!("queue_buffer failed: {e}");
                             surface.damage_tracker =
                                 OutputDamageTracker::from_output(&surface.output);
-                            return false;
+                            return RenderResult::Failed;
                         }
                     }
                 }
@@ -577,13 +713,11 @@ fn render_surface(
         Err(e) => {
             tracing::warn!("render_output failed: {e}");
             surface.damage_tracker = OutputDamageTracker::from_output(&surface.output);
-            return false;
+            return RenderResult::Failed;
         }
     }
 
-    // 5. 发送 frame callback 给所有窗口和 layer surfaces
-    scene::send_frames(state, &surface.output);
-    true
+    RenderResult::NoDamage
 }
 
 /// 启动 autostart 脚本 (壁纸 / 状态栏 / 通知等后台服务)

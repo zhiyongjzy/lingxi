@@ -1,6 +1,9 @@
 //! Offscreen GPU backend for reproducible client tests over SSH. It opens only a
 //! render node: no DRM master, libseat, input devices, modeset or desktop session.
-use super::runtime::{CompositorData, accept_client};
+use super::{
+    frame::{FrameSchedule, wait_timeout},
+    runtime::{self, CompositorData, accept_client},
+};
 use crate::{
     cli::Options,
     compositor::LingxiState,
@@ -23,11 +26,7 @@ use smithay::{
     utils::{DeviceFd, Rectangle, Transform},
     wayland::socket::ListeningSocketSource,
 };
-use std::{
-    error::Error,
-    io::Write,
-    time::{Duration, Instant},
-};
+use std::{error::Error, io::Write, time::Instant};
 
 pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>> {
     let file = std::fs::OpenOptions::new()
@@ -45,6 +44,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     let mut event_loop: EventLoop<CompositorData> = EventLoop::try_new()?;
     let display = Display::<LingxiState>::new()?;
     let mut state = LingxiState::new(&display, event_loop.get_signal(), config);
+    runtime::register_display(&event_loop.handle(), &display)?;
     let output = Output::new(
         "lingxi-headless".into(),
         PhysicalProperties {
@@ -80,40 +80,74 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     // Machine-readable readiness goes to stdout; diagnostic logs use stderr.
     println!("LINGXI_WAYLAND_DISPLAY={}", name.to_string_lossy());
     std::io::stdout().flush()?;
-    let mut data = CompositorData { state, display };
+    let mut data = CompositorData::new(state, display);
     let mut tracker = OutputDamageTracker::from_output(&output);
     let started = Instant::now();
+    let exit_deadline = options.exit_after.map(|duration| started + duration);
+    let mut schedule = FrameSchedule::new(mode.refresh, started);
     let mut rendered = 0u64;
-    let mut frames = 0u64;
     while !data.state.shutdown_requested {
-        event_loop.dispatch(Some(Duration::from_millis(16)), &mut data)?;
-        data.display.dispatch_clients(&mut data.state)?;
         data.state.validate_dmabuf_imports(&mut renderer);
         data.state.pre_render_tick();
         if data.state.should_render() {
-            let elements = scene::build_scene(&mut renderer, &shaders, &data.state, &output, false);
-            let mut framebuffer = renderer.bind(&mut target)?;
-            let result = tracker.render_output(
-                &mut renderer,
-                &mut framebuffer,
-                if rendered == 0 { 0 } else { 1 },
-                &elements,
-                [0.1, 0.1, 0.1, 1.0],
-            )?;
-            if result.damage.is_some() {
-                rendered += 1;
-            }
+            schedule.request();
             data.state.needs_render = false;
-            scene::send_frames(&data.state, &output);
         }
+        let draw_started = Instant::now();
+        if schedule.ready(draw_started) {
+            schedule.begin();
+            let elements = scene::build_scene(&mut renderer, &shaders, &data.state, &output, false);
+            let result = (|| {
+                let mut framebuffer = renderer
+                    .bind(&mut target)
+                    .map_err(|error| std::io::Error::other(error.to_string()))?;
+                tracker
+                    .render_output(
+                        &mut renderer,
+                        &mut framebuffer,
+                        if rendered == 0 { 0 } else { 1 },
+                        &elements,
+                        [0.1, 0.1, 0.1, 1.0],
+                    )
+                    .map(|result| result.damage.is_some())
+                    .map_err(|error| std::io::Error::other(error.to_string()))
+            })();
+            match result {
+                Ok(damage) => {
+                    if damage {
+                        rendered += 1;
+                        schedule.submitted_immediately(draw_started);
+                    } else {
+                        schedule.no_damage(draw_started);
+                    }
+                    if scene::send_frames(&data.state, &output) > 0 {
+                        schedule.stats.callback_batches += 1;
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "Offscreen render failed");
+                    tracker = OutputDamageTracker::from_output(&output);
+                    schedule.failed(Instant::now());
+                }
+            }
+        }
+        runtime::watch_children(&event_loop.handle(), &mut data);
         data.display.flush_clients()?;
-        frames += 1;
-        if options
-            .exit_after
-            .is_some_and(|limit| started.elapsed() >= limit)
-        {
+        let now = Instant::now();
+        if data.state.shutdown_requested || exit_deadline.is_some_and(|deadline| now >= deadline) {
             break;
         }
+        // This backend intentionally omits the host pointer from its scene;
+        // animated cursor themes must not wake an otherwise idle test session.
+        let task = data
+            .state
+            .next_task_deadline()
+            .into_iter()
+            .chain(data.runtime.maintenance_deadline(&data.state, now))
+            .min();
+        let timeout = wait_timeout(now, [schedule.deadline()].into_iter(), task, exit_deadline);
+        event_loop.dispatch(timeout, &mut data)?;
+        data.runtime.stats.dispatches += 1;
     }
     data.state.validate_model().map_err(std::io::Error::other)?;
     if let Some(path) = &options.snapshot {
@@ -130,10 +164,14 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
         write_ppm(path, options.size, pixels, flipped)?;
     }
     println!(
-        "LINGXI_RESULT loops={frames} rendered={rendered} registered={} mapped={} elapsed_ms={}",
+        "LINGXI_RESULT loops={} rendered={rendered} registered={} mapped={} elapsed_ms={} client_wakeups={} no_damage={} callback_batches={}",
+        data.runtime.stats.dispatches,
         data.state.by_surface.len(),
         data.state.by_surface.values().filter(|r| r.mapped).count(),
-        started.elapsed().as_millis()
+        started.elapsed().as_millis(),
+        data.runtime.stats.wayland_wakeups,
+        schedule.stats.no_damage,
+        schedule.stats.callback_batches,
     );
     Ok(())
 }

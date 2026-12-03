@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **83 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **94 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
@@ -28,6 +28,9 @@ Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不�
 
 三个后端共享实际 EGL 设备与 DMA-BUF 导入能力的反馈发布，帮助客户端选择正确的
 GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详见 [GPU.md](GPU.md)。
+
+新运行时将客户端消息与宿主事件接入 Calloop，并按输出管理提交、回调与截止时间。
+空闲时不再固定 16 ms 唤醒，设计与验证范围见 [RUNTIME.md](RUNTIME.md)。
 
 ## 架构
 
@@ -80,11 +83,15 @@ python3 scripts/headless-smoke.py --seconds 30
 
 # 同时验证客户端硬件 EGL 和嵌套后端，目录须尚不存在
 python3 scripts/gpu-smoke.py --artifact-dir /path/to/new-artifacts --nested
+
+# 检查空闲唤醒与不改像素的真实客户端回调
+python3 scripts/runtime-smoke.py --artifact-dir /path/to/new-runtime-artifacts
 ```
 
-N100 主仓库是 `/home/jzy/code/lingxi`，光标/菜单改动已合入 main 的 `d9d85a8`。
-GPU 修复在独立 worktree `/home/jzy/code/lingxi-dmabuf-feedback-20261202`，分支为
-`codex/dmabuf-feedback-20261202`。自动测试和构建不替换当前桌面；试用按 GPU.md 操作。
+N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修复及本轮运行时重构。
+运行时在独立 worktree `/home/jzy/code/lingxi-runtime-scheduling-20261203` 完成开发与验证，
+分支为 `codex/runtime-scheduling-20261203`。用户已启动该版本并确认暂未发现问题；
+源码合入 main 时不替换正在运行的可执行文件。详细记录见 [RUNTIME.md](RUNTIME.md)。
 
 新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
 **Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后
