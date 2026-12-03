@@ -2,6 +2,8 @@
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "output_tests.rs"]
+mod output_lifecycle;
 #[path = "runtime_frame_tests.rs"]
 mod runtime_frame;
 use super::*;
@@ -17,7 +19,7 @@ use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
-        wl_buffer, wl_compositor, wl_keyboard, wl_pointer, wl_registry, wl_seat, wl_shm,
+        wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
         wl_shm_pool, wl_surface,
     },
 };
@@ -61,6 +63,7 @@ enum Request {
     CommitPopup(u32),
     DestroyPopup(u32),
     FrameOnly(u32),
+    BindOutput(u32),
     Sync,
     Stop,
 }
@@ -213,7 +216,7 @@ struct ClientLayer {
 }
 impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for TestClient {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         layer: &zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
         event: zwlr_layer_surface_v1::Event,
         _: &(),
@@ -222,6 +225,13 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ()> for TestClient {
     ) {
         if let zwlr_layer_surface_v1::Event::Configure { serial, .. } = event {
             layer.ack_configure(serial);
+        } else if let zwlr_layer_surface_v1::Event::Closed = event {
+            state
+                .events
+                .lock()
+                .unwrap()
+                .layer_closed
+                .push(layer.id().protocol_id());
         }
     }
 }
@@ -281,6 +291,9 @@ struct ProtocolEvents {
     commits: Vec<String>,
     preedit: Vec<String>,
     text_focus: Vec<(u32, bool)>,
+    registry_added: Vec<(u32, String)>,
+    registry_removed: Vec<u32>,
+    layer_closed: Vec<u32>,
 }
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
     fn event(
@@ -463,15 +476,30 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for TestClient {
 delegate_noop!(TestClient: ignore wl_seat::WlSeat);
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for TestClient {
     fn event(
-        _: &mut Self,
+        state: &mut Self,
         _: &wl_registry::WlRegistry,
-        _: wl_registry::Event,
+        event: wl_registry::Event,
         _: &GlobalListContents,
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        match event {
+            wl_registry::Event::Global {
+                name, interface, ..
+            } => state
+                .events
+                .lock()
+                .unwrap()
+                .registry_added
+                .push((name, interface)),
+            wl_registry::Event::GlobalRemove { name } => {
+                state.events.lock().unwrap().registry_removed.push(name)
+            }
+            _ => {}
+        }
     }
 }
+delegate_noop!(TestClient: ignore wl_output::WlOutput);
 impl Dispatch<xdg_wm_base::XdgWmBase, ()> for TestClient {
     fn event(
         _: &mut Self,
@@ -548,8 +576,7 @@ impl Harness {
             Some((0, 0).into()),
         );
         output.set_preferred(mode);
-        output.create_global::<LingxiState>(&display.handle());
-        state.space.map_output(&output, (0, 0));
+        state.reconcile_outputs(vec![("test".into(), output.clone())]);
         let (server, client) = UnixStream::pair().unwrap();
         crate::backend::runtime::accept_client(&state, &display, server);
         let (sender, receiver) = mpsc::channel();
@@ -858,6 +885,10 @@ impl Harness {
                         popup.surface.destroy();
                         popup.buffer.destroy();
                         id
+                    }
+                    Request::BindOutput(name) => {
+                        let _: wl_output::WlOutput = globals.registry().bind(name, 4, &qh, ());
+                        name
                     }
                     Request::Sync => 0,
                     Request::Stop => break,

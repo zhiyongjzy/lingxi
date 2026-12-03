@@ -64,6 +64,16 @@ flowchart TD
 队列。逻辑输出在资源成功创建后才发布，避免无实际显示能力的输出成为回调归属。
 所有循环检查退出标记，渲染失败限速重试。设计及验收范围见 [RUNTIME.md](RUNTIME.md)。
 
+`OutputRegistry` 保存后端输出键、稳定 OutputId、当前协议输出和 global 句柄；
+逻辑几何直接查询 Output/Space。三个后端统一发布输出，移除时先撤下 Space
+映射与 layer surfaces，再停用 global，五秒后回收，避免竞争 bind 断开客户端。
+`validate_model()` 同时检查登记表与 Space 输出一致、身份唯一且主输出有效。
+
+DRM 的 `DeviceLifecycle` 分别记录 seat 授权、GPU 存在、资源代际可用性和重试
+期限。连接器快照与兼容 CRTC 分配不依赖窗口策略；资源重建以同步 KMS reset
+和清理旧事件为边界。热插拔与 VT 恢复使用同一条路径，暂停期间的变化在恢复
+时重新探测；失败按 250 ms 至 2 s 退避，已知无输出状态不轮询。详见 [OUTPUTS.md](OUTPUTS.md)。
+
 `SceneCache` 保持边框、锁屏元素和阴影的稳定身份，尺寸或样式变化才更新阴影参数。
 GPU 回归测试确认不变场景产生零损伤。圆角通过根 surface 的身份识别，不假设根
 surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决定平铺区域，普通
@@ -80,7 +90,7 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 
 ## 仍需后续实现和验收
 
-多显示器布局/缩放、热插拔、完整设备恢复、XWayland、更多输入法/文本输入协议、外部锁屏、屏幕
+独立多屏工作区/窗口归属、缩放配置、热插拔与 VT 恢复实机验收、完整 GPU 迁移、XWayland、更多输入法/文本输入协议、外部锁屏、屏幕
 共享/portal、IPC 和配置热重载。尺寸动画目前只计算状态，尚未将客户内容插值绘制；
 关闭动画需要先实现窗口快照。物理 DRM、真实输入、挂起恢复和长时间日常使用仍需
 人工验证。使用 Smithay 不会自动补齐这些桌面策略。

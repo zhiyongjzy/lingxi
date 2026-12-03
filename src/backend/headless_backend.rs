@@ -65,8 +65,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
-    output.create_global::<LingxiState>(&display.handle());
-    state.space.map_output(&output, (0, 0));
+    state.reconcile_outputs(vec![("headless".into(), output.clone())]);
     super::dmabuf::DmabufCapabilities::for_renderer(&renderer, Some(gpu_node))
         .register(&mut state, &display.handle())?;
     let socket = ListeningSocketSource::new_auto()?;

@@ -231,7 +231,7 @@ impl WlrLayerShellHandler for LingxiState {
     fn new_layer_surface(
         &mut self,
         surface: LayerSurface,
-        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+        requested_output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
         _layer: Layer,
         namespace: String,
     ) {
@@ -242,13 +242,17 @@ impl WlrLayerShellHandler for LingxiState {
         // 拿到正确的几何 (swaybg 才会用 anchor + size 算全屏绘制)
         // 注意: anchor/exclusive_zone/keyboard_interactivity 是 client 控制,
         // server 不能改 (会触发协议错误)。只能建议 size。
-        let output_size = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
-            .map(|geo| (geo.size.w.max(1), geo.size.h.max(1)))
-            .unwrap_or((1920, 1080));
+        let output = match requested_output {
+            Some(resource) => smithay::output::Output::from_resource(&resource)
+                .filter(|output| self.space.outputs().any(|active| active == output)),
+            None => self.primary_output().cloned(),
+        };
+        let Some(output) = output else {
+            surface.send_close();
+            return;
+        };
+        let geometry = self.space.output_geometry(&output).unwrap();
+        let output_size = (geometry.size.w.max(1), geometry.size.h.max(1));
 
         surface.with_pending_state(|state| {
             state.size = Some((output_size.0, output_size.1).into());
@@ -260,11 +264,9 @@ impl WlrLayerShellHandler for LingxiState {
         // Wrap in desktop LayerSurface
         let desktop_surface = DesktopLayerSurface::new(surface, namespace);
 
-        // Map to the first (primary) output
-        if let Some(output) = self.space.outputs().next().cloned() {
-            let mut map = layer_map_for_output(&output);
-            let _ = map.map_layer(&desktop_surface);
-        }
+        let mut map = layer_map_for_output(&output);
+        let _ = map.map_layer(&desktop_surface);
+        drop(map);
 
         // 注意: 不在此处给键盘焦点. 创建时 keyboard_interactivity 恒为 None (协议默认),
         // 无条件 focus 会让 swaybg/waybar 抢走终端焦点. 焦点改在 commit() 里按 client

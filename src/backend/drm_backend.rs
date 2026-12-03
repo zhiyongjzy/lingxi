@@ -4,7 +4,7 @@
 
 use smithay::{
     backend::{
-        allocator::gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        allocator::gbm::{GbmAllocator, GbmDevice},
         drm::{DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, GbmBufferedSurface},
         egl::{EGLContext, EGLDisplay},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
@@ -12,15 +12,9 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{self, UdevBackend, UdevEvent},
     },
-    output::{Mode as OutputMode, Output, PhysicalProperties, Scale as OutputScale, Subpixel},
-    reexports::{
-        calloop::EventLoop,
-        drm::control::{ModeTypeFlags, connector, crtc},
-        input::Libinput,
-        rustix::fs::OFlags,
-        wayland_server::Display,
-    },
-    utils::{DeviceFd, Transform},
+    output::Output,
+    reexports::{calloop::EventLoop, input::Libinput, rustix::fs::OFlags, wayland_server::Display},
+    utils::DeviceFd,
     wayland::socket::ListeningSocketSource,
 };
 
@@ -46,7 +40,10 @@ pub struct DrmData {
     pub shaders: Option<LingxiShaders>,
     pub surfaces: Vec<OutputSurface>,
     pub libinput: Libinput,
-    pub session_active: bool,
+    pub(crate) lifecycle: super::output_lifecycle::DeviceLifecycle,
+    pub(crate) input_enabled: bool,
+    pub(crate) drm_source: Option<smithay::reexports::calloop::RegistrationToken>,
+    pub(crate) drm_source_enabled: bool,
     pub(crate) runtime: RuntimeState,
 }
 
@@ -68,10 +65,8 @@ use crate::renderer::scene;
 /// 每个输出的渲染表面
 pub struct OutputSurface {
     pub output: Output,
-    pub crtc: crtc::Handle,
     pub surface: Option<GbmBufferedSurface<GbmAllocator<DrmDeviceFd>, ()>>,
-    pub mode: smithay::reexports::drm::control::Mode,
-    pub connectors: Vec<connector::Handle>,
+    pub(crate) plan: super::drm_outputs::ScanoutPlan,
     pub damage_tracker: OutputDamageTracker,
     pub(crate) schedule: FrameSchedule,
 }
@@ -79,7 +74,7 @@ pub struct OutputSurface {
 /// Reset cancels the previous submission generation. Drain its queued events
 /// before new surfaces can submit, rather than guessing ownership from a
 /// timestamp (initial modeset timestamps can predate the ioctl's return).
-fn drain_old_events(device: &DrmDevice) -> std::io::Result<()> {
+pub(crate) fn drain_old_events(device: &DrmDevice) -> std::io::Result<()> {
     use smithay::reexports::drm::control::Device;
     use std::os::fd::{AsFd, AsRawFd};
     debug_assert!(device.is_active());
@@ -145,93 +140,22 @@ pub fn run(config: crate::config::LingxiConfig) {
     eprintln!("[DRM] libseat OK (seat: {})", session.seat());
     info!("libseat session 已创建 (seat: {})", session.seat());
 
+    let session_handle = loop_handle.clone();
     loop_handle
-        .insert_source(session_notifier, |event, _, data| match event {
+        .insert_source(session_notifier, move |event, _, data| match event {
             SessionEvent::PauseSession => {
                 info!("会话暂停 (VT 切换)");
-                data.session_active = false;
-                data.state.suspend_shortcuts();
-                data.state.end_drag();
-                data.state.clear_pointer_focus();
-                data.libinput.suspend();
-                data.drm_device.pause();
-                for surface in &mut data.surfaces {
-                    surface.schedule.suspend();
-                    surface.surface.take();
+                data.pause_outputs();
+                if let Some(token) = data.drm_source.as_ref() {
+                    if let Err(error) = session_handle.disable(token) {
+                        error!(%error, "disable DRM notifier failed");
+                    }
                 }
+                data.drm_source_enabled = false;
             }
             SessionEvent::ActivateSession => {
-                if data.session_active {
-                    return;
-                }
-                info!("会话恢复");
-                let already_active = data.drm_device.is_active();
-                match data.drm_device.activate(true) {
-                    Ok(()) => {
-                        if already_active {
-                            if let Err(error) = data.drm_device.reset_state() {
-                                error!("DRM retry reset failed: {error}");
-                                return;
-                            }
-                        }
-                        if let Err(error) = drain_old_events(&data.drm_device) {
-                            error!("DRM old-event cleanup failed: {error}");
-                            return;
-                        }
-                        let mut restored = true;
-                        for surface in &mut data.surfaces {
-                            surface.surface.take();
-                            let drm_surface = match data.drm_device.create_surface(
-                                surface.crtc,
-                                surface.mode,
-                                &surface.connectors,
-                            ) {
-                                Ok(surface) => surface,
-                                Err(error) => {
-                                    error!("DRM surface restore failed: {error}");
-                                    restored = false;
-                                    continue;
-                                }
-                            };
-                            // A cancelled flip from before seat pause must not
-                            // remain pending in the old GBM queue. New buffers
-                            // establish a fresh submission lifecycle; no fake
-                            // frame_submitted acknowledgement is needed.
-                            let allocator = GbmAllocator::new(
-                                data.gbm.clone(),
-                                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-                            );
-                            let formats =
-                                data.renderer.egl_context().dmabuf_render_formats().clone();
-                            let colors = &[
-                                smithay::reexports::drm::buffer::DrmFourcc::Argb8888,
-                                smithay::reexports::drm::buffer::DrmFourcc::Xrgb8888,
-                            ];
-                            match GbmBufferedSurface::new(drm_surface, allocator, colors, formats) {
-                                Ok(replacement) => surface.surface = Some(replacement),
-                                Err(error) => {
-                                    error!("GBM queue restore failed: {error}");
-                                    restored = false;
-                                }
-                            }
-                            surface.damage_tracker =
-                                OutputDamageTracker::from_output(&surface.output);
-                        }
-                        if let Err(error) = data.libinput.resume() {
-                            error!("libinput resume failed: {error:?}");
-                            restored = false;
-                        }
-                        data.session_active = restored;
-                        if restored {
-                            for surface in &mut data.surfaces {
-                                surface.schedule.resume(std::time::Instant::now());
-                            }
-                            data.state.resume_input();
-                        }
-                        data.state.mark_dirty();
-                    }
-                    Err(error) => error!("DRM activation failed: {error}"),
-                }
+                info!("会话恢复请求");
+                data.lifecycle.activate(std::time::Instant::now());
             }
         })
         .expect("Failed to register session notifier");
@@ -271,7 +195,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     let device_fd = DrmDeviceFd::new(DeviceFd::from(gpu_fd));
     eprintln!("[DRM] GPU fd 已打开");
 
-    let (mut drm_device, drm_notifier) =
+    let (drm_device, drm_notifier) =
         DrmDevice::new(device_fd.clone(), true).expect("Failed to create DRM device");
 
     // GBM
@@ -298,151 +222,18 @@ pub fn run(config: crate::config::LingxiConfig) {
         .register(&mut state, &display.handle())
         .expect("Failed to publish renderer DMA-BUF capabilities");
 
-    // 6. 扫描连接器，创建输出表面
-    let mut surfaces = Vec::new();
-    {
-        use smithay::reexports::drm::control::Device;
-
-        let res = drm_device
-            .resource_handles()
-            .expect("Failed to get DRM resources");
-
-        for &conn in res.connectors() {
-            let connector_info = match drm_device.get_connector(conn, true) {
-                Ok(info) => info,
-                Err(_) => continue,
-            };
-
-            if connector_info.state() != connector::State::Connected {
-                continue;
-            }
-
-            let mode = connector_info
-                .modes()
-                .iter()
-                .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-                .or_else(|| connector_info.modes().first())
-                .copied();
-
-            let mode = match mode {
-                Some(m) => m,
-                None => continue,
-            };
-
-            // 找到 CRTC
-            let crtc = connector_info
-                .current_encoder()
-                .and_then(|e| drm_device.get_encoder(e).ok())
-                .and_then(|enc| enc.crtc())
-                .or_else(|| res.crtcs().first().copied());
-
-            let crtc = match crtc {
-                Some(c) => c,
-                None => continue,
-            };
-
-            info!(
-                "发现输出: {}x{}@{}Hz (crtc: {:?})",
-                mode.size().0,
-                mode.size().1,
-                mode.vrefresh(),
-                crtc
-            );
-
-            // 创建 Smithay Output
-            let output = Output::new(
-                format!("lingxi-drm-{}", surfaces.len()),
-                PhysicalProperties {
-                    size: (
-                        connector_info.size().unwrap_or((0, 0)).0 as i32,
-                        connector_info.size().unwrap_or((0, 0)).1 as i32,
-                    )
-                        .into(),
-                    subpixel: Subpixel::Unknown,
-                    make: "lingxi".to_string(),
-                    model: "DRM".to_string(),
-                },
-            );
-
-            let output_mode = OutputMode {
-                size: (mode.size().0 as i32, mode.size().1 as i32).into(),
-                refresh: (mode.vrefresh() * 1000) as i32,
-            };
-
-            output.change_current_state(
-                Some(output_mode),
-                Some(Transform::Normal),
-                Some(OutputScale::Integer(1)),
-                Some((0, 0).into()),
-            );
-            output.set_preferred(output_mode);
-
-            // 创建 DRM surface + GBM allocator
-            let drm_surface = match drm_device.create_surface(crtc, mode, &[conn]) {
-                Ok(s) => s,
-                Err(e) => {
-                    error!("创建 DRM surface 失败: {}", e);
-                    continue;
-                }
-            };
-
-            let allocator = GbmAllocator::new(
-                gbm.clone(),
-                GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-            );
-
-            // 获取渲染器支持的格式
-            let renderer_formats = renderer.egl_context().dmabuf_render_formats().clone();
-            let color_formats = &[
-                smithay::reexports::drm::buffer::DrmFourcc::Argb8888,
-                smithay::reexports::drm::buffer::DrmFourcc::Xrgb8888,
-            ];
-
-            let gbm_surface = match GbmBufferedSurface::new(
-                drm_surface,
-                allocator,
-                color_formats,
-                renderer_formats,
-            ) {
-                Ok(s) => s,
-                Err(e) => {
-                    error!("创建 GBM surface 失败: {}", e);
-                    continue;
-                }
-            };
-
-            // A callback owner must have a working backend schedule. Failed
-            // connector/buffer creation must not leave a published ghost output.
-            output.create_global::<LingxiState>(&display.handle());
-            state.space.map_output(&output, (0, 0));
-            let damage_tracker = OutputDamageTracker::from_output(&output);
-
-            surfaces.push(OutputSurface {
-                output,
-                crtc,
-                surface: Some(gbm_surface),
-                mode,
-                connectors: vec![conn],
-                damage_tracker,
-                schedule: FrameSchedule::new(output_mode.refresh, std::time::Instant::now()),
-            });
-        }
-    }
-
-    info!("共 {} 个输出已就绪", surfaces.len());
-    if surfaces.is_empty() {
-        error!("没有找到可用输出！");
-        std::process::exit(1);
-    }
+    let surfaces = Vec::new();
 
     // 注册 DRM 事件 (VBlank)
-    loop_handle
-        .insert_source(drm_notifier, |event, _, data| {
+    let drm_handle = loop_handle.clone();
+    let drm_source = loop_handle
+        .insert_source(drm_notifier, move |event, _, data| {
             match event {
                 DrmEvent::VBlank(crtc) => {
+                    if !data.lifecycle.can_render() { return; }
                     // Page flip 完成 — 告知 GBM surface 可以开始下一帧
                     for surface in &mut data.surfaces {
-                        if surface.crtc == crtc {
+                        if surface.plan.crtc == crtc {
                             if !surface.schedule.pending() {
                                 continue;
                             }
@@ -464,7 +255,11 @@ pub fn run(config: crate::config::LingxiConfig) {
                     }
                 }
                 DrmEvent::Error(e) => {
-                    error!("DRM 错误: {}", e);
+                    if matches!(&e, smithay::backend::drm::DrmError::Access(access) if matches!(access.source.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted)) { return; }
+                    error!("DRM event source failed: {}", e);
+                    data.remove_render_device();
+                    if let Some(token) = data.drm_source.take() { drm_handle.remove(token); }
+                    data.drm_source_enabled = false;
                 }
             }
         })
@@ -480,7 +275,7 @@ pub fn run(config: crate::config::LingxiConfig) {
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
     loop_handle
         .insert_source(libinput_backend, |event, _, data| {
-            if data.session_active {
+            if data.lifecycle.seat_active && data.lifecycle.present && data.input_enabled {
                 data.state.handle_input(event);
             }
         })
@@ -488,17 +283,24 @@ pub fn run(config: crate::config::LingxiConfig) {
 
     info!("libinput 已初始化");
 
-    // 8. udev 热插拔
+    // The udev callback queues one probe; KMS changes happen at the loop boundary.
     let udev_backend = UdevBackend::new(session.seat()).expect("Failed to create udev backend");
+    let udev_handle = loop_handle.clone();
     loop_handle
-        .insert_source(udev_backend, |event, _, _data| match event {
-            UdevEvent::Added { device_id: _, path } => {
-                info!("设备连接: {:?}", path);
+        .insert_source(udev_backend, move |event, _, data| match event {
+            UdevEvent::Added { device_id, .. } | UdevEvent::Changed { device_id }
+                if device_id == data.drm_device.device_id() =>
+            {
+                data.lifecycle.request(std::time::Instant::now());
             }
-            UdevEvent::Changed { device_id: _ } => {}
-            UdevEvent::Removed { device_id } => {
-                info!("设备移除: {}", device_id);
+            UdevEvent::Removed { device_id } if device_id == data.drm_device.device_id() => {
+                data.remove_render_device();
+                if let Some(token) = data.drm_source.take() {
+                    udev_handle.remove(token);
+                }
+                data.drm_source_enabled = false;
             }
+            _ => {}
         })
         .expect("Failed to register udev");
 
@@ -534,13 +336,26 @@ pub fn run(config: crate::config::LingxiConfig) {
         shaders,
         surfaces,
         libinput: libinput_context,
-        session_active: true,
+        lifecycle: super::output_lifecycle::DeviceLifecycle::new(std::time::Instant::now()),
+        input_enabled: true,
+        drm_source: Some(drm_source),
+        drm_source_enabled: true,
         runtime: RuntimeState::default(),
     };
 
     // Initial modeset requests a real flip event too. Never fake acknowledgement
     // or render into another queued buffer before that event has arrived.
     while !data.state.shutdown_requested {
+        data.update_outputs_if_due();
+        if data.lifecycle.can_render() && !data.drm_source_enabled {
+            if let Some(token) = data.drm_source.as_ref() {
+                if let Err(error) = loop_handle.enable(token) {
+                    error!(%error, "enable DRM notifier failed");
+                    break;
+                }
+                data.drm_source_enabled = true;
+            }
+        }
         data.state.pre_render_tick();
         if data.state.should_render() {
             for surface in &mut data.surfaces {
@@ -548,7 +363,7 @@ pub fn run(config: crate::config::LingxiConfig) {
             }
             data.state.needs_render = false;
         }
-        if data.session_active {
+        if data.lifecycle.can_render() {
             data.state.validate_dmabuf_imports(&mut data.renderer);
             render_ready(
                 &mut data.renderer,
@@ -577,7 +392,12 @@ pub fn run(config: crate::config::LingxiConfig) {
             .into_iter()
             .chain(visual)
             .min();
-        let maintenance = data.runtime.maintenance_deadline(&data.state, now);
+        let maintenance = data
+            .runtime
+            .maintenance_deadline(&data.state, now)
+            .into_iter()
+            .chain(data.lifecycle.deadline())
+            .min();
         let timeout = wait_timeout(
             now,
             data.surfaces

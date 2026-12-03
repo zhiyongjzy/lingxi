@@ -68,8 +68,7 @@ pub fn run(config: crate::config::LingxiConfig) {
         Some((0, 0).into()),
     );
     output.set_preferred(mode);
-    output.create_global::<LingxiState>(&display.handle());
-    state.space.map_output(&output, (0, 0));
+    state.reconcile_outputs(vec![("winit".into(), output.clone())]);
     super::dmabuf::DmabufCapabilities::for_renderer(backend.renderer(), None)
         .register(&mut state, &display.handle())
         .expect("Failed to publish renderer DMA-BUF capabilities");
@@ -105,7 +104,7 @@ pub fn run(config: crate::config::LingxiConfig) {
                     None,
                     None,
                 );
-                data.core.state.relayout();
+                data.core.state.output_geometry_changed();
                 data.core.state.mark_dirty();
                 data.resized = true;
             }

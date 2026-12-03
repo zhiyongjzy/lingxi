@@ -12,6 +12,36 @@ The original `.bak2` files remain intact; persistent backup:
 isolated Git worktree during validation. Accepted source changes are integrated
 into main separately, without replacing the current executable.
 
+## Output lifecycle, first stage — 2026-12-03
+
+Worktree `/home/jzy/code/lingxi-output-lifecycle-20261203`, branch
+`codex/output-lifecycle-20261203`, based on accepted main `2dacc13`.
+The architecture was written in [OUTPUTS.md](OUTPUTS.md) before changing Rust code.
+
+This stage introduces a shared logical output registry, compatible unique CRTC
+allocation, staged KMS resource generations, coalesced hotplug requests and VT
+restoration retries. Output removal retains windows/workspaces, closes output
+layers and delays protocol-global reclamation. Zero connected outputs is an idle
+state. Pointer and fullscreen/tiling geometry support nonzero origins.
+
+**107 tests** include 94 protocol/main cases and 13 algorithms. New cases exercise
+real global removal and a racing bind, reconnect/callback progress, stable output
+and window identity, hidden floating-window recovery, layer closure, offset
+geometry, all 512 three-connector compatibility graphs, and device transitions.
+The ignored read-only DRM probe checks actual N100 connectors without taking DRM
+master or creating scanout surfaces. Existing Feibai tests use its unchanged
+executable and isolated per-test configuration.
+
+Validation artifacts: `/home/jzy/code/lingxi-output-validation-20261203`.
+The user restarted the physical DRM release and reported normal initial use, then
+authorized committing, integrating into `/home/jzy/code/lingxi` main and pushing.
+Read-only inspection confirmed the exact release hash, Intel GPU activity in
+Lingxi/Alacritty and Feibai's native input-method/virtual-keyboard connection.
+Unplug/reconnect and VT recovery remain separate manual acceptance cases. Source
+integration does not replace the running executable. Independent per-output
+workspaces, scaling controls and complete renderer migration between GPUs are
+outside this stage.
+
 ## Event runtime and output scheduling — 2026-12-03
 
 Worktree `/home/jzy/code/lingxi-runtime-scheduling-20261203`, branch

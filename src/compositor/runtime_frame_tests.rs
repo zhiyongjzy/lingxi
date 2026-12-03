@@ -24,7 +24,11 @@ fn second_output(h: &mut Harness) -> Output {
         Some((1280, 0).into()),
     );
     output.set_preferred(mode);
-    h.state.space.map_output(&output, (1280, 0));
+    let first = h.state.primary_output().unwrap().clone();
+    h.state.reconcile_outputs(vec![
+        ("test".into(), first),
+        ("second".into(), output.clone()),
+    ]);
     output
 }
 

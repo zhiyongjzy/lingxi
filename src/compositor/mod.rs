@@ -5,6 +5,7 @@ pub mod focus;
 pub mod handlers;
 pub mod input_method;
 mod locking;
+pub(crate) mod outputs;
 mod popups;
 #[cfg(test)]
 mod test_input;
@@ -98,6 +99,7 @@ pub struct LingxiState {
 
     // === 核心状态 ===
     pub space: Space<Window>,
+    pub(crate) outputs: outputs::OutputRegistry,
     pub seat: Seat<Self>,
     pub clock: Clock<Monotonic>,
     pub display_handle: DisplayHandle,
@@ -258,6 +260,7 @@ impl LingxiState {
             password_input: String::new(),
             password_error: None,
             space: Space::default(),
+            outputs: outputs::OutputRegistry::default(),
             seat,
             clock: Clock::new(),
             display_handle: dh,
@@ -294,12 +297,12 @@ impl LingxiState {
     pub(crate) fn usable_area(&self) -> WindowGeometry {
         let gap = self.config.general.gaps_outer as i32;
         let area = self
-            .space
-            .outputs()
-            .next()
+            .primary_output()
             .map(|output| {
                 let map = smithay::desktop::layer_map_for_output(output);
-                map.non_exclusive_zone()
+                let mut area = map.non_exclusive_zone();
+                area.loc += output.current_location();
+                area
             })
             .unwrap_or_else(|| Rectangle::from_size((1280, 720).into()));
         let xgap = gap.min((area.size.w.saturating_sub(1) / 2).max(0));
@@ -369,13 +372,14 @@ impl LingxiState {
 
     pub fn is_visible(&self, window: &Window) -> bool {
         !self.locked
+            && self.primary_output().is_some()
             && self.is_mapped(window)
             && self.workspace_of(window) == Some(self.active_workspace)
     }
 
     /// Top-to-bottom window order, shared by rendering and pointer hit testing.
     pub fn visible_windows(&self) -> Vec<Window> {
-        if self.locked {
+        if self.locked || self.primary_output().is_none() {
             return Vec::new();
         }
         let fs = self.visible_fullscreen();
@@ -508,7 +512,7 @@ impl LingxiState {
         let active = self.active_workspace;
         let ws: Vec<Window> = self.workspaces[active].windows.clone();
         self.needs_render = true;
-        if ws.is_empty() {
+        if ws.is_empty() || self.primary_output().is_none() {
             return;
         }
 
@@ -584,18 +588,15 @@ impl LingxiState {
 
     /// 输出完整区域 (不留 gap, 用于全屏)
     fn output_full_area(&self) -> WindowGeometry {
-        let (w, h) = self
-            .space
-            .outputs()
-            .next()
+        let geometry = self
+            .primary_output()
             .and_then(|o| self.space.output_geometry(o))
-            .map(|geo| (geo.size.w as f64, geo.size.h as f64))
-            .unwrap_or((2560.0, 1600.0));
+            .unwrap_or_else(|| Rectangle::from_size((1, 1).into()));
         WindowGeometry {
-            x: 0.0,
-            y: 0.0,
-            width: w,
-            height: h,
+            x: geometry.loc.x as f64,
+            y: geometry.loc.y as f64,
+            width: geometry.size.w as f64,
+            height: geometry.size.h as f64,
         }
     }
 
@@ -828,6 +829,8 @@ impl LingxiState {
     /// winit 与 drm 两个后端主循环共用, 避免重复 (架构 F).
     /// 注: dispatch_clients/flush 与 event_loop.dispatch 的顺序两后端刻意不同, 不在此统一.
     pub fn pre_render_tick(&mut self) {
+        self.outputs
+            .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();
         self.poll_authentication();
         self.children.retain_mut(|child| match child.try_wait() {
@@ -860,6 +863,7 @@ impl LingxiState {
     /// Useful for lifecycle regression tests and diagnosing a damaged model.
     /// Every registered window has one owner; each tiled leaf stores that window.
     pub fn validate_model(&self) -> Result<(), String> {
+        self.outputs.validate(&self.space)?;
         for (surface, record) in &self.by_surface {
             if record.workspace >= self.workspaces.len()
                 || record
@@ -932,7 +936,7 @@ impl LingxiState {
         now: std::time::Instant,
     ) -> Option<std::time::Instant> {
         let elapsed = now.saturating_duration_since(self.start_time);
-        (!self.input_paused)
+        (!self.input_paused && self.primary_output().is_some())
             .then(|| self.scene_cache.cursor.borrow().next_frame_delay(elapsed))
             .flatten()
             .and_then(|delay| self.start_time.checked_add(elapsed + delay))
@@ -945,6 +949,7 @@ impl LingxiState {
             .map(|repeat| repeat.next)
             .into_iter()
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
+            .chain(self.outputs.deadline())
             .min()
     }
 

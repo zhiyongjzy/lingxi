@@ -119,7 +119,11 @@ impl LingxiState {
         surface: Option<WlSurface>,
         serial: smithay::utils::Serial,
     ) {
-        let surface = if self.locked { None } else { surface };
+        let surface = if self.locked || self.primary_output().is_none() {
+            None
+        } else {
+            surface
+        };
         if let Some(window) = surface.as_ref().and_then(|s| self.surface_window(s)) {
             if !self.is_visible(&window) {
                 return;
@@ -609,6 +613,7 @@ impl LingxiState {
     pub(crate) fn update_pointer_focus(&mut self, force: bool) {
         if self.locked
             || self.input_paused
+            || self.primary_output().is_none()
             || self.controls.gesture.is_some()
             || matches!(self.controls.mode, Mode::Help(_) | Mode::Quit)
         {
@@ -631,7 +636,7 @@ impl LingxiState {
         time: u32,
     ) {
         self.pointer_location = pos;
-        if self.input_paused {
+        if self.input_paused || self.primary_output().is_none() {
             return;
         }
         if self.controls.gesture.is_some() {
@@ -749,18 +754,10 @@ impl LingxiState {
 
     /// 处理鼠标相对移动 (DRM/libinput 后端)
     fn handle_pointer_motion_relative<B: InputBackend>(&mut self, event: B::PointerMotionEvent) {
-        let output_size = self
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| self.space.output_geometry(o))
-            .map(|geo| (geo.size.w as f64, geo.size.h as f64))
-            .unwrap_or((3840.0, 2160.0));
-
         let delta = event.delta();
-        let new_x = (self.pointer_location.x + delta.x).clamp(0.0, output_size.0 - 1.0);
-        let new_y = (self.pointer_location.y + delta.y).clamp(0.0, output_size.1 - 1.0);
-        let pos: Point<f64, Logical> = (new_x, new_y).into();
+        let Some(pos) = self.project_pointer(self.pointer_location + delta) else {
+            return;
+        };
 
         self.route_pointer_motion(pos, SERIAL_COUNTER.next_serial(), Event::time_msec(&event));
     }
@@ -770,18 +767,21 @@ impl LingxiState {
         &mut self,
         event: B::PointerMotionAbsoluteEvent,
     ) {
-        let output = self.space.outputs().next().cloned();
-        let output_geo = output
-            .as_ref()
-            .map(|o| self.space.output_geometry(o).unwrap_or_default())
-            .unwrap_or_default();
+        let Some(output_geo) = self
+            .primary_output()
+            .and_then(|o| self.space.output_geometry(o))
+        else {
+            return;
+        };
 
         let pos: Point<f64, Logical> = (
-            event.x_transformed(output_geo.size.w),
-            event.y_transformed(output_geo.size.h),
+            event.x_transformed(output_geo.size.w) + f64::from(output_geo.loc.x),
+            event.y_transformed(output_geo.size.h) + f64::from(output_geo.loc.y),
         )
             .into();
-
+        let Some(pos) = self.project_pointer(pos) else {
+            return;
+        };
         self.route_pointer_motion(pos, SERIAL_COUNTER.next_serial(), Event::time_msec(&event));
     }
 

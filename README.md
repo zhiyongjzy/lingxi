@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **94 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **107 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
@@ -31,6 +31,10 @@ GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详�
 
 新运行时将客户端消息与宿主事件接入 Calloop，并按输出管理提交、回调与截止时间。
 空闲时不再固定 16 ms 唤醒，设计与验证范围见 [RUNTIME.md](RUNTIME.md)。
+
+本轮把逻辑输出身份与 DRM 资源分开，统一热插拔/VT 恢复和退避重试。显示器
+移除保留应用与工作区，输出协议对象延迟回收；坐标查询使用实际输出拓扑。
+架构、实现边界与 N100 试用步骤见 [OUTPUTS.md](OUTPUTS.md)。
 
 ## 架构
 
@@ -92,6 +96,10 @@ N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修�
 运行时在独立 worktree `/home/jzy/code/lingxi-runtime-scheduling-20261203` 完成开发与验证，
 分支为 `codex/runtime-scheduling-20261203`。用户已启动该版本并确认暂未发现问题；
 源码合入 main 时不替换正在运行的可执行文件。详细记录见 [RUNTIME.md](RUNTIME.md)。
+
+显示器生命周期在 `/home/jzy/code/lingxi-output-lifecycle-20261203` 完成开发，分支
+`codex/output-lifecycle-20261203`。用户已启动新版本并确认初步使用正常，随后授权
+合入 main 并推送；真实拔屏/重接与 VT 恢复仍分别记录验收结果，见 [OUTPUTS.md](OUTPUTS.md)。
 
 新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
 **Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后
