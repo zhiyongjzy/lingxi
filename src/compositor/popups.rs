@@ -109,7 +109,7 @@ impl LingxiState {
                 if let Some(layer) = map.layers().find(|layer| layer.wl_surface() == &surface) {
                     return map
                         .layer_geometry(layer)
-                        .map(|geometry| geometry.loc + offset);
+                        .map(|geometry| output.current_location() + geometry.loc + offset);
                 }
             }
             return None;
@@ -129,15 +129,16 @@ impl LingxiState {
         };
         let root = self.surface_root(&parent);
         let anchor = self.popup_parent_origin(&root).unwrap_or(origin);
-        let output = self
-            .space
-            .outputs()
-            .find(|output| {
-                self.space
-                    .output_geometry(output)
-                    .is_some_and(|geometry| geometry.contains(anchor))
-            })
-            .or_else(|| self.space.outputs().next());
+        let output = self.output_for_surface(&root).or_else(|| {
+            self.space
+                .outputs()
+                .find(|output| {
+                    self.space
+                        .output_geometry(output)
+                        .is_some_and(|geometry| geometry.contains(anchor))
+                })
+                .or_else(|| self.current_output())
+        });
         let Some(output) = output else {
             return positioner.get_geometry();
         };

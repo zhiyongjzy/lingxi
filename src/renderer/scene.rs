@@ -20,18 +20,18 @@ use smithay::{
     wayland::shell::wlr_layer::Layer,
 };
 
-use crate::compositor::LingxiState;
+use crate::compositor::{LingxiState, WindowId, geometry::OutputGeometry, outputs::OutputId};
 use crate::renderer::elements::{LingxiRenderElement, RoundedWindowElement};
 use crate::renderer::shaders::LingxiShaders;
 
 /// Stable identities let the damage tracker recognize unchanged decorations.
 pub struct SceneCache {
     pub(crate) cursor: std::cell::RefCell<super::cursor::CursorThemeCache>,
-    hud: std::cell::RefCell<Option<crate::renderer::hud::HudCache>>,
+    hud: std::cell::RefCell<std::collections::HashMap<OutputId, crate::renderer::hud::HudCache>>,
     font: Option<crate::renderer::hud::Font>,
     lock_ids: [Id; 32],
     focus_ids: [Id; 12],
-    shadows: std::cell::RefCell<std::collections::HashMap<smithay::desktop::Window, ShadowCache>>,
+    shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
 }
 impl Default for SceneCache {
     fn default() -> Self {
@@ -54,15 +54,21 @@ impl SceneCache {
     pub fn new() -> Self {
         Self {
             cursor: std::cell::RefCell::new(super::cursor::CursorThemeCache::default()),
-            hud: std::cell::RefCell::new(None),
+            hud: std::cell::RefCell::new(std::collections::HashMap::new()),
             font: crate::renderer::hud::Font::load(),
             lock_ids: std::array::from_fn(|_| Id::new()),
             focus_ids: std::array::from_fn(|_| Id::new()),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
-    pub fn remove_window(&self, window: &smithay::desktop::Window) {
-        self.shadows.borrow_mut().remove(window);
+    pub fn remove_window(&self, window: WindowId) {
+        self.shadows.borrow_mut().retain(|(id, _), _| *id != window);
+    }
+    pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
+        self.hud.borrow_mut().retain(|id, _| active.contains(id));
+        self.shadows
+            .borrow_mut()
+            .retain(|(_, id), _| active.contains(id));
     }
 }
 
@@ -77,17 +83,17 @@ pub fn build_scene(
     draw_cursor: bool,
 ) -> Vec<LingxiRenderElement> {
     let mut elements: Vec<LingxiRenderElement> = Vec::new();
+    let Some(coordinates) = OutputGeometry::new(&state.space, output) else {
+        return elements;
+    };
+    let Some(output_id) = state.outputs.output_id(output) else {
+        return elements;
+    };
 
     // --- 锁屏 UI (lingxi 自绘: 深色背景 + 密码圆点框) ---
     if state.locked {
         let mut ids = state.scene_cache.lock_ids.iter();
-        let output_geo = state
-            .space
-            .outputs()
-            .next()
-            .and_then(|o| state.space.output_geometry(o))
-            .map(|geo| (geo.size.w, geo.size.h))
-            .unwrap_or((3840, 2160));
+        let output_geo = (coordinates.rect.size.w, coordinates.rect.size.h);
         let (ow, oh) = output_geo;
 
         // 渲染顺序: elements[0] = 最顶层, elements[last] = 最底层
@@ -100,10 +106,10 @@ pub fn build_scene(
         let box_y = (oh - box_h) / 2;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded lock decoration count").clone(),
-            Rectangle::new(
+            coordinates.local_rectangle_to_physical(Rectangle::new(
                 SmithayPoint::from((box_x, box_y)),
                 Size::from((box_w, box_h)),
-            ),
+            )),
             0usize,
             [0.345, 0.357, 0.439, 1.0], // #585b70 Catppuccin overlay0
             Kind::Unspecified,
@@ -117,10 +123,10 @@ pub fn build_scene(
         let hint_y = box_y - 30;
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded lock decoration count").clone(),
-            Rectangle::new(
+            coordinates.local_rectangle_to_physical(Rectangle::new(
                 SmithayPoint::from((hint_x, hint_y)),
                 Size::from((hint_w, hint_h)),
-            ),
+            )),
             0usize,
             [0.537, 0.706, 0.980, 1.0], // #89b4fa Catppuccin blue
             Kind::Unspecified,
@@ -137,10 +143,10 @@ pub fn build_scene(
             let dx = dots_start_x + i as i32 * (dot_size + dot_gap);
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
                 ids.next().expect("bounded lock decoration count").clone(),
-                Rectangle::new(
+                coordinates.local_rectangle_to_physical(Rectangle::new(
                     SmithayPoint::from((dx, dots_y)),
                     Size::from((dot_size, dot_size)),
-                ),
+                )),
                 0usize,
                 [1.0, 1.0, 1.0, 1.0], // 纯白
                 Kind::Unspecified,
@@ -155,10 +161,10 @@ pub fn build_scene(
             let err_y = box_y + box_h + 15;
             elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
                 ids.next().expect("bounded lock decoration count").clone(),
-                Rectangle::new(
+                coordinates.local_rectangle_to_physical(Rectangle::new(
                     SmithayPoint::from((err_x, err_y)),
                     Size::from((err_w, err_h)),
-                ),
+                )),
                 0usize,
                 [0.953, 0.545, 0.659, 1.0], // #f38ba8 red
                 Kind::Unspecified,
@@ -168,7 +174,10 @@ pub fn build_scene(
         // 6. 全屏背景 (最底层 — 最后 push)
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded lock decoration count").clone(),
-            Rectangle::new(SmithayPoint::from((0, 0)), Size::from((ow, oh))),
+            coordinates.local_rectangle_to_physical(Rectangle::new(
+                SmithayPoint::from((0, 0)),
+                Size::from((ow, oh)),
+            )),
             0usize,
             [0.118, 0.118, 0.180, 1.0], // #1e1e2e Catppuccin base
             Kind::Unspecified,
@@ -188,21 +197,23 @@ pub fn build_scene(
         let geo = state.space.output_geometry(output).unwrap_or_default();
         let w = (geo.size.w - 24).clamp(64, 1000);
         let h = ((lines.len() as i32 * 26) + 26).min(geo.size.h.max(1));
-        let mut cache = state.scene_cache.hud.borrow_mut();
-        if cache
-            .as_ref()
-            .is_none_or(|c| c.lines != lines || c.size != (w, h))
+        let mut buffers = state.scene_cache.hud.borrow_mut();
+        if buffers
+            .get(&output_id)
+            .is_none_or(|cache| cache.lines != lines || cache.size != (w, h))
         {
-            *cache = Some(crate::renderer::hud::render(
-                lines,
-                (w, h),
-                state.scene_cache.font.as_ref(),
-            ));
+            buffers.insert(
+                output_id,
+                crate::renderer::hud::render(lines, (w, h), state.scene_cache.font.as_ref()),
+            );
         }
-        if let Some(cached) = cache.as_ref() {
-            let pos = (
-                (geo.loc.x + (geo.size.w - w) / 2) as f64,
-                (geo.loc.y + (geo.size.h - h) / 2) as f64,
+        if let Some(cached) = buffers.get(&output_id) {
+            let pos = coordinates.global_to_physical_float(
+                (
+                    (geo.loc.x + (geo.size.w - w) / 2) as f64,
+                    (geo.loc.y + (geo.size.h - h) / 2) as f64,
+                )
+                    .into(),
             );
             if let Ok(element) = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
@@ -223,8 +234,8 @@ pub fn build_scene(
         let popup_elements = render_elements_from_surface_tree(
             renderer,
             popup.wl_surface(),
-            pos.to_physical_precise_round(Scale::from(1.0f64)),
-            Scale::from(1.0f64),
+            coordinates.global_to_physical(pos),
+            coordinates.scale,
             1.0,
             Kind::Unspecified,
         );
@@ -235,7 +246,7 @@ pub fn build_scene(
     push_layer_surfaces(renderer, output, &mut elements, true);
 
     // --- 焦点发光边框 ---
-    push_focus_border(state, &mut elements);
+    push_focus_border(state, &coordinates, &mut elements);
 
     // --- 窗口 (圆角) + 投影 ---
     let rounding = state.config.decoration.rounding as f32;
@@ -259,7 +270,7 @@ pub fn build_scene(
         let win_y = loc.y;
         // 全屏窗口: 优先用 compositor 自己的 target size (animations.target),
         // 避免渲染时还用 client 旧 geometry() 导致看起来没全屏
-        let is_fs = state.visible_fullscreen() == Some(window);
+        let is_fs = state.is_window_fullscreen(window);
         let (win_w, win_h) = if is_fs {
             if let Some(target) = state.animations.get_target(window) {
                 (target.width as i32, target.height as i32)
@@ -281,8 +292,8 @@ pub fn build_scene(
 
         let window_elements = window.render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
             renderer,
-            render_loc.to_physical_precise_round(Scale::from(1.0f64)),
-            Scale::from(1.0f64),
+            coordinates.global_to_physical(render_loc),
+            coordinates.scale,
             1.0,
         );
 
@@ -299,7 +310,7 @@ pub fn build_scene(
                     elements.push(LingxiRenderElement::Rounded(RoundedWindowElement::new(
                         element,
                         sh.rounded.clone(),
-                        rounding,
+                        rounding * coordinates.scale.x as f32,
                     )));
                     continue;
                 }
@@ -317,40 +328,47 @@ pub fn build_scene(
                     )),
                     Size::from((win_w + 2 * shadow_range, win_h + 2 * shadow_range)),
                 );
+                let area = coordinates.global_rectangle_to_local(area);
+                let pixel_scale = coordinates.scale.x as f32;
                 let style = ShadowStyle {
-                    size: (win_w, win_h),
-                    radius: rounding,
-                    range: shadow_range,
+                    size: (
+                        (win_w as f32 * pixel_scale).round() as i32,
+                        (win_h as f32 * pixel_scale).round() as i32,
+                    ),
+                    radius: rounding * pixel_scale,
+                    range: (shadow_range as f32 * pixel_scale).round() as i32,
                     color: shadow_color,
-                    offset: shadow_off,
+                    offset: (shadow_off.0 * pixel_scale, shadow_off.1 * pixel_scale),
                 };
                 let uniforms = || {
                     vec![
-                        Uniform::new("shadow_size", (win_w as f32, win_h as f32)),
+                        Uniform::new("shadow_size", (style.size.0 as f32, style.size.1 as f32)),
                         Uniform::new(
                             "shadow_offset",
                             (
-                                shadow_range as f32 + shadow_off.0,
-                                shadow_range as f32 + shadow_off.1,
+                                style.range as f32 + style.offset.0,
+                                style.range as f32 + style.offset.1,
                             ),
                         ),
-                        Uniform::new("radius", rounding),
-                        Uniform::new("blur", shadow_range as f32),
+                        Uniform::new("radius", style.radius),
+                        Uniform::new("blur", style.range as f32),
                         Uniform::new("shadow_color", shadow_color),
                     ]
                 };
                 let mut cache = state.scene_cache.shadows.borrow_mut();
-                let cached = cache.entry(window.clone()).or_insert_with(|| ShadowCache {
-                    element: PixelShaderElement::new(
-                        sh.shadow.clone(),
-                        area,
-                        None,
-                        1.0,
-                        uniforms(),
-                        Kind::Unspecified,
-                    ),
-                    style,
-                });
+                let cached = cache
+                    .entry((state.window_id(window).unwrap(), output_id))
+                    .or_insert_with(|| ShadowCache {
+                        element: PixelShaderElement::new(
+                            sh.shadow.clone(),
+                            area,
+                            None,
+                            1.0,
+                            uniforms(),
+                            Kind::Unspecified,
+                        ),
+                        style,
+                    });
                 cached.element.resize(area, None);
                 if cached.style != style {
                     cached.element.update_uniforms(uniforms());
@@ -368,7 +386,11 @@ pub fn build_scene(
 }
 
 /// 焦点窗口的青色发光边框 (3 层不同 alpha)
-fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement>) {
+fn push_focus_border(
+    state: &LingxiState,
+    coordinates: &OutputGeometry,
+    elements: &mut Vec<LingxiRenderElement>,
+) {
     let focused = match state.focused_window() {
         Some(w) => w,
         None => return,
@@ -403,37 +425,40 @@ fn push_focus_border(state: &LingxiState, elements: &mut Vec<LingxiRenderElement
 
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded focus decoration count").clone(),
-            Rectangle::new(SmithayPoint::from((x, y)), Size::from((w, thickness))),
+            coordinates.global_rectangle_to_physical(Rectangle::new(
+                SmithayPoint::from((x, y)),
+                Size::from((w, thickness)),
+            )),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded focus decoration count").clone(),
-            Rectangle::new(
+            coordinates.global_rectangle_to_physical(Rectangle::new(
                 SmithayPoint::from((x, y + h - thickness)),
                 Size::from((w, thickness)),
-            ),
+            )),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded focus decoration count").clone(),
-            Rectangle::new(
+            coordinates.global_rectangle_to_physical(Rectangle::new(
                 SmithayPoint::from((x, y + thickness)),
                 Size::from((thickness, h - 2 * thickness)),
-            ),
+            )),
             0usize,
             color,
             Kind::Unspecified,
         )));
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             ids.next().expect("bounded focus decoration count").clone(),
-            Rectangle::new(
+            coordinates.global_rectangle_to_physical(Rectangle::new(
                 SmithayPoint::from((x + w - thickness, y + thickness)),
                 Size::from((thickness, h - 2 * thickness)),
-            ),
+            )),
             0usize,
             color,
             Kind::Unspecified,
@@ -449,6 +474,7 @@ fn push_layer_surfaces(
     top_layers: bool,
 ) {
     let layer_map = layer_map_for_output(output);
+    let scale = Scale::from(output.current_scale().fractional_scale());
     let layers_to_render: Vec<Layer> = if top_layers {
         vec![Layer::Overlay, Layer::Top]
     } else {
@@ -458,15 +484,12 @@ fn push_layer_surfaces(
     for layer in layers_to_render {
         for layer_surface in layer_map.layers_on(layer) {
             let loc: SmithayPoint<i32, Physical> = match layer_map.layer_geometry(layer_surface) {
-                Some(geo) => geo.loc.to_physical_precise_round(Scale::from(1.0f64)),
+                Some(geo) => geo.loc.to_physical_precise_round(scale),
                 None => (0, 0).into(),
             };
             let surface_elements = layer_surface
                 .render_elements::<WaylandSurfaceRenderElement<GlesRenderer>>(
-                    renderer,
-                    loc,
-                    Scale::from(1.0f64),
-                    1.0,
+                    renderer, loc, scale, 1.0,
                 );
             elements.extend(
                 surface_elements

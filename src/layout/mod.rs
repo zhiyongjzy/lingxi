@@ -173,6 +173,47 @@ impl<K: Clone + Eq> LayoutTree<K> {
         }
         removed
     }
+    /// Combine disjoint persistent subtrees without rebuilding their splits.
+    pub fn merge_from(&mut self, mut other: Self) -> bool {
+        if other.keys().iter().any(|key| self.contains(key)) {
+            return false;
+        }
+        self.len += other.len;
+        self.next_key = self.next_key.max(other.next_key);
+        self.root = match (self.root.take(), other.root.take()) {
+            (None, root) | (root, None) => root,
+            (Some(left), Some(right)) => Some(Box::new(LayoutNode::Split {
+                horizontal: true,
+                ratio: self.split_ratio,
+                left,
+                right,
+            })),
+        };
+        true
+    }
+    /// Change a tree slot's identity while keeping its exact split path.
+    pub fn replace_key(&mut self, old: &K, new: K) -> bool {
+        if !self.contains(old) || self.contains(&new) {
+            return false;
+        }
+        fn replace<K: Clone + Eq>(node: &mut LayoutNode<K>, old: &K, new: &K) {
+            match node {
+                LayoutNode::Leaf(key) => {
+                    if key == old {
+                        *key = new.clone();
+                    }
+                }
+                LayoutNode::Split { left, right, .. } => {
+                    replace(left, old, new);
+                    replace(right, old, new);
+                }
+            }
+        }
+        if let Some(root) = &mut self.root {
+            replace(root, old, &new);
+        }
+        true
+    }
     pub fn swap_keys(&mut self, a: &K, b: &K) -> bool {
         if a == b || !self.contains(a) || !self.contains(b) {
             return false;

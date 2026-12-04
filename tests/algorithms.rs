@@ -234,3 +234,73 @@ fn directions_use_overlapping_spans_and_do_not_wrap() {
     assert_eq!(directional_neighbor(&items, &2, Direction::Left), Some(0));
     assert_eq!(directional_neighbor(&items, &0, Direction::Left), None);
 }
+
+#[test]
+fn merging_output_layouts_preserves_each_subtrees_splits_and_rejects_duplicate_keys() {
+    let mut a = LayoutTree::new(0.5, 5.0);
+    let mut b = LayoutTree::new(0.5, 5.0);
+    for key in [1u64, 2, 3] {
+        a.insert_key(key);
+    }
+    for key in [4u64, 5, 6] {
+        b.insert_key(key);
+    }
+    a.resize_key(&3, false, 30.0, area(), |_| (1.0, 1.0));
+    b.resize_key(&5, true, 80.0, area(), |_| (1.0, 1.0));
+    let original_a = a.clone();
+    let original_b = b.clone();
+    assert!(a.merge_from(b));
+    assert_eq!(a.keys(), vec![1, 2, 3, 4, 5, 6]);
+    let merged = a.arrange_keyed(area());
+    // Bounding rectangles of the two retained roots provide their new canvases.
+    for (keys, original) in [([1, 2, 3], original_a), ([4, 5, 6], original_b)] {
+        let cells = merged
+            .iter()
+            .filter(|(key, _)| keys.contains(key))
+            .map(|(_, g)| *g)
+            .collect::<Vec<_>>();
+        let x = cells.iter().map(|g| g.x).fold(f64::INFINITY, f64::min);
+        let y = cells.iter().map(|g| g.y).fold(f64::INFINITY, f64::min);
+        let width = cells
+            .iter()
+            .map(|g| g.x + g.width)
+            .fold(f64::NEG_INFINITY, f64::max)
+            - x;
+        let height = cells
+            .iter()
+            .map(|g| g.y + g.height)
+            .fold(f64::NEG_INFINITY, f64::max)
+            - y;
+        for cell in original.arrange_keyed(WindowGeometry {
+            x,
+            y,
+            width,
+            height,
+        }) {
+            assert!(merged.contains(&cell));
+        }
+    }
+    let before = a.arrange_keyed(area());
+    let mut duplicate = LayoutTree::new(0.5, 5.0);
+    duplicate.insert_key(3);
+    assert!(!a.merge_from(duplicate));
+    assert_eq!(a.arrange_keyed(area()), before);
+}
+#[test]
+fn replacing_cross_output_slot_preserves_geometry_and_rejects_invalid_identity() {
+    let mut tree = LayoutTree::new(0.5, 5.0);
+    for key in [1u64, 2, 3] {
+        tree.insert_key(key);
+    }
+    tree.resize_key(&3, false, 30.0, area(), |_| (1.0, 1.0));
+    let before = tree.arrange_keyed(area());
+    assert!(tree.replace_key(&2, 9));
+    let expected = before
+        .into_iter()
+        .map(|(key, g)| (if key == 2 { 9 } else { key }, g))
+        .collect::<Vec<_>>();
+    assert_eq!(tree.arrange_keyed(area()), expected);
+    assert!(!tree.replace_key(&9, 3));
+    assert!(!tree.replace_key(&8, 10));
+    assert_eq!(tree.arrange_keyed(area()), expected);
+}

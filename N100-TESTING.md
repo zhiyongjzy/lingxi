@@ -12,6 +12,54 @@ The original `.bak2` files remain intact; persistent backup:
 isolated Git worktree during validation. Accepted source changes are integrated
 into main separately, without replacing the current executable.
 
+## Synchronized multi-output workspaces — 2026-12-04
+
+Worktree `/home/jzy/code/lingxi-multi-output-20261203`, branch
+`codex/multi-output-20261203`, based on accepted main `ef06e4e`. The user selected
+one global workspace, presented through separate per-output layouts. Design was
+written before implementation in [MULTI-OUTPUT.md](MULTI-OUTPUT.md).
+
+All **120 tests pass**: 105 main/protocol/GPU/input-method cases and 15 algorithms.
+New tests exercise synchronized workspace selection, creation output and delayed
+mapping, per-output fullscreen and explicit requested output, cross-output focus,
+slot swapping, moving to empty outputs, floating drag, retaining output on workspace
+moves, migration of visible and hidden layouts, fullscreen conflicts, no-output
+clients and reconnect, nonprimary layer reservations/popups and independent
+callbacks. Subtree merge and identity replacement retain persistent ratios.
+
+Real GPU tests draw two differently colored windows with negative output origins
+and simulated scales 1, 2 and 1.5. Exported pixels, physical surface extents and
+actual client pointer events agree; cursor hotspots and popup coordinates follow
+the same conversion. Unchanged windows/shadows/help HUD retain zero damage.
+An additional Feibai trial uses its unchanged executable and isolated configuration,
+checking negative nonprimary candidate bounds, bottom-edge avoidance and Chinese
+commit after cross-output movement.
+
+Format/all-target checks, Clippy correctness/suspicious checks, release compilation
+and both example/test configuration checks pass; advisory style warnings remain.
+The optimized release passes isolated hardware-EGL Alacritty trials on headless
+and nested Winit backends (Mesa Intel ADL-N). Eight seconds of an empty scene has
+one dispatch/one draw; a frame-only client receives 178 callbacks with two draws.
+A 30-second Firefox/Alacritty trial retains both mapped clients and exports its
+snapshot. These are smoke/regression results, not general performance benchmarks.
+
+Release SHA-256: `191087f98c2d8e0179be9c6aed2975ab44a06927abe6838d47d0247906591758`.
+
+Artifacts: `/home/jzy/code/lingxi-multi-validation-20261204`. Physical dual-monitor
+acceptance is deferred until a second display is available. Automated validation preserved
+the previous running desktop and main executable.
+Current DRM outputs use automatic horizontal placement at scale 1. Full output
+configuration, client fractional-scale feedback, rotation/mirroring, independent
+workspace switching, device-specific absolute input mapping and GPU migration
+remain outside this phase. Manual multi-screen steps are in MULTI-OUTPUT.md.
+
+The user manually restarted the candidate and reported normal initial use on a
+single display. Read-only inspection confirmed the running executable is
+`/home/jzy/code/lingxi-multi-output-20261203/target/release/lingxi` with the exact
+validated release SHA above. No second monitor is currently available; real
+dual-monitor interaction and hotplug acceptance are explicitly deferred.
+This observation does not establish long-duration stability or multi-screen acceptance.
+
 ## Output lifecycle, first stage — 2026-12-03
 
 Worktree `/home/jzy/code/lingxi-output-lifecycle-20261203`, branch

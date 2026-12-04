@@ -89,8 +89,8 @@ impl CompositorHandler for LingxiState {
 
         if let Some(window) = &committed_window {
             window.on_commit();
-            if self.visible_fullscreen() == Some(window) {
-                let full = self.output_full_area();
+            if self.is_window_fullscreen(window) {
+                let full = self.output_full_area_for(self.window_output_id(window));
                 if self
                     .animations
                     .get_target(window)
@@ -144,6 +144,7 @@ impl XdgShellHandler for LingxiState {
 
         // 注册到当前 workspace + surface 索引 (但不进平铺 — 等首次带 buffer commit)
         let active = self.active_workspace;
+        let output = self.current_output_id();
         self.workspaces[active].windows.push(window.clone());
         let id = self.allocate_window_id();
         self.by_surface.insert(
@@ -152,6 +153,7 @@ impl XdgShellHandler for LingxiState {
                 window: window.clone(),
                 id,
                 workspace: active,
+                output,
                 mapped: false,
             },
         );
@@ -169,9 +171,16 @@ impl XdgShellHandler for LingxiState {
     fn fullscreen_request(
         &mut self,
         surface: ToplevelSurface,
-        _output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
+        requested_output: Option<smithay::reexports::wayland_server::protocol::wl_output::WlOutput>,
     ) {
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            if let Some(output) = requested_output
+                .as_ref()
+                .and_then(smithay::output::Output::from_resource)
+                .and_then(|output| self.outputs.output_id(&output))
+            {
+                self.move_window_to_output(&window, output, false);
+            }
             self.set_fullscreen(&window, true);
         }
     }
@@ -245,7 +254,7 @@ impl WlrLayerShellHandler for LingxiState {
         let output = match requested_output {
             Some(resource) => smithay::output::Output::from_resource(&resource)
                 .filter(|output| self.space.outputs().any(|active| active == output)),
-            None => self.primary_output().cloned(),
+            None => self.current_output().cloned(),
         };
         let Some(output) = output else {
             surface.send_close();

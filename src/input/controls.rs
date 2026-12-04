@@ -196,34 +196,57 @@ impl LingxiState {
         self.clear_pointer_focus();
     }
     fn spatial_items(&self, tiled_only: bool) -> Vec<(WindowId, WindowGeometry)> {
-        let tiled = self.workspaces[self.active_workspace]
-            .layout
-            .arrange_keyed(self.usable_area());
         self.visible_windows()
             .into_iter()
-            .filter(|w| !tiled_only || self.is_tiled_window(w))
-            .filter_map(|w| {
-                let id = self.window_id(&w)?;
-                let geo = self
-                    .floating_geo(&w)
-                    .or_else(|| tiled.iter().find(|(k, _)| *k == id).map(|(_, g)| *g))?;
-                Some((id, geo))
+            .filter(|window| !tiled_only || self.is_tiled_window(window))
+            .filter_map(|window| {
+                let id = self.window_id(&window)?;
+                let fullscreen = self
+                    .window_layout(&window)?
+                    .fullscreen
+                    .as_ref()
+                    .filter(|full| self.is_window_fullscreen(full));
+                if fullscreen.is_some_and(|full| full != &window) {
+                    return None;
+                }
+                let geometry = if self.is_window_fullscreen(&window) {
+                    self.output_full_area_for(self.window_output_id(&window))
+                } else {
+                    self.floating_geo(&window)
+                        .or_else(|| self.tiled_geometry(&window))?
+                };
+                Some((id, geometry))
             })
             .collect()
     }
+    fn directional_output(
+        &self,
+        direction: Direction,
+    ) -> Option<crate::compositor::outputs::OutputId> {
+        let source = self.current_output_id()?;
+        let outputs = self
+            .outputs
+            .active_ids()
+            .into_iter()
+            .map(|id| (id, self.output_full_area_for(Some(id))))
+            .collect::<Vec<_>>();
+        directional_neighbor(&outputs, &source, direction)
+    }
     pub(crate) fn focus_direction(&mut self, direction: Direction) {
-        let Some(window) = self.focused_window() else {
-            return;
-        };
-        let Some(id) = self.window_id(&window) else {
-            return;
-        };
-        let Some(target) = directional_neighbor(&self.spatial_items(false), &id, direction)
-            .and_then(|id| self.window_by_id(id))
-        else {
-            return;
-        };
-        self.focus_window(&target);
+        if let Some(window) = self.focused_window() {
+            if let Some(id) = self.window_id(&window) {
+                if let Some(target) =
+                    directional_neighbor(&self.spatial_items(false), &id, direction)
+                        .and_then(|id| self.window_by_id(id))
+                {
+                    self.focus_window(&target);
+                    return;
+                }
+            }
+        }
+        if let Some(output) = self.directional_output(direction) {
+            self.restore_output_focus(output);
+        }
     }
     fn focus_window(&mut self, window: &Window) {
         if let Some(top) = window.toplevel() {
@@ -251,31 +274,83 @@ impl LingxiState {
         };
         if let Some(other) = directional_neighbor(&self.spatial_items(true), &id, direction) {
             self.swap_window_ids(id, other);
+        } else if let Some(output) = self.directional_output(direction) {
+            self.move_window_to_output(&window, output, false);
         }
     }
     fn swap_window_ids(&mut self, a: WindowId, b: WindowId) {
-        let ws = &mut self.workspaces[self.active_workspace];
-        let wa = self
-            .by_surface
-            .values()
-            .find(|r| r.id == a)
-            .map(|r| r.window.clone());
-        let wb = self
-            .by_surface
-            .values()
-            .find(|r| r.id == b)
-            .map(|r| r.window.clone());
-        if let (Some(wa), Some(wb)) = (wa, wb) {
-            if let (Some(ia), Some(ib)) = (
-                ws.windows.iter().position(|w| w == &wa),
-                ws.windows.iter().position(|w| w == &wb),
-            ) {
-                if ws.layout.swap_keys(&a, &b) {
-                    ws.windows.swap(ia, ib);
-                    self.relayout();
-                }
+        let Some(wa) = self.window_by_id(a) else {
+            return;
+        };
+        let Some(wb) = self.window_by_id(b) else {
+            return;
+        };
+        let Some(workspace) = self.workspace_of(&wa) else {
+            return;
+        };
+        if self.workspace_of(&wb) != Some(workspace) {
+            return;
+        }
+        let oa = self.window_output_id(&wa);
+        let ob = self.window_output_id(&wb);
+        if oa == ob {
+            if !self.workspaces[workspace]
+                .layout_mut(oa)
+                .layout
+                .swap_keys(&a, &b)
+            {
+                return;
+            }
+        } else {
+            if !self.is_tiled_window(&wa) || !self.is_tiled_window(&wb) {
+                return;
+            }
+            let fa = self.workspaces[workspace]
+                .layout(oa)
+                .is_some_and(|layout| layout.fullscreen.as_ref() == Some(&wa));
+            let fb = self.workspaces[workspace]
+                .layout(ob)
+                .is_some_and(|layout| layout.fullscreen.as_ref() == Some(&wb));
+            assert!(
+                self.workspaces[workspace]
+                    .layout_mut(oa)
+                    .layout
+                    .replace_key(&a, b)
+            );
+            assert!(
+                self.workspaces[workspace]
+                    .layout_mut(ob)
+                    .layout
+                    .replace_key(&b, a)
+            );
+            self.workspaces[workspace].layout_mut(oa).fullscreen = fb.then_some(wb.clone());
+            self.workspaces[workspace].layout_mut(ob).fullscreen = fa.then_some(wa.clone());
+            self.workspaces[workspace].layout_mut(oa).last_focus = None;
+            self.workspaces[workspace].layout_mut(ob).last_focus = None;
+            if let Some(top) = wa.toplevel() {
+                self.by_surface.get_mut(top.wl_surface()).unwrap().output = ob;
+            }
+            if let Some(top) = wb.toplevel() {
+                self.by_surface.get_mut(top.wl_surface()).unwrap().output = oa;
+            }
+            if self.focused_window().as_ref() == Some(&wa) {
+                self.focused_output = ob;
+            } else if self.focused_window().as_ref() == Some(&wb) {
+                self.focused_output = oa;
             }
         }
+        let windows = &mut self.workspaces[workspace].windows;
+        if let (Some(ia), Some(ib)) = (
+            windows.iter().position(|w| w == &wa),
+            windows.iter().position(|w| w == &wb),
+        ) {
+            windows.swap(ia, ib);
+        }
+        self.relayout();
+        if let Some(window) = self.focused_window() {
+            self.sync_keyboard_focus(window.toplevel().map(|top| top.wl_surface().clone()));
+        }
+        self.mark_dirty();
     }
     pub(crate) fn cycle_mru(&mut self, forward: bool) {
         self.controls.mode = Mode::Normal;
@@ -348,13 +423,17 @@ impl LingxiState {
         }
     }
     fn resize_tiled(&mut self, id: WindowId, dw: f64, dh: f64) {
-        let area = self.usable_area();
+        let Some(window) = self.window_by_id(id) else {
+            return;
+        };
+        let output = self.window_output_id(&window);
+        let area = self.usable_area_for(output);
         let minima = self
             .by_surface
             .values()
             .map(|r| (r.id, self.window_size_limits(&r.window).0))
             .collect::<std::collections::HashMap<_, _>>();
-        let ws = &mut self.workspaces[self.active_workspace];
+        let ws = self.workspaces[self.active_workspace].layout_mut(output);
         let mut changed = false;
         for (horizontal, delta) in [(true, dw), (false, dh)] {
             if delta != 0.0 {
@@ -420,7 +499,14 @@ impl LingxiState {
         let Some(window) = self.window_for_surface(&surface) else {
             return;
         };
-        if !self.is_visible(&window) || self.visible_fullscreen().is_some() {
+        if !self.is_visible(&window)
+            || self.window_layout(&window).is_some_and(|layout| {
+                layout
+                    .fullscreen
+                    .as_ref()
+                    .is_some_and(|full| self.is_window_fullscreen(full))
+            })
+        {
             return;
         }
         self.set_keyboard_focus_with_selection(Some(surface), serial);
@@ -460,7 +546,7 @@ impl LingxiState {
             }
         }
         let layout = if self.is_tiled_window(&window) {
-            Some(self.workspaces[self.active_workspace].layout.clone())
+            Some(self.window_layout(&window).unwrap().layout.clone())
         } else {
             None
         };
@@ -521,16 +607,23 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn finish_pointer_gesture(&mut self) {
-        if let Some(g) = self.controls.gesture.take() {
-            if matches!(g.kind, GestureKind::Move) && g.layout.is_some() {
-                if let Some((surface, _)) = self.surface_under(self.pointer_location) {
-                    if let Some(window) = self
-                        .window_for_surface(&surface)
-                        .filter(|w| self.is_tiled_window(w))
-                    {
-                        if let Some(other) = self.window_id(&window) {
-                            self.swap_window_ids(g.window, other);
+        if let Some(gesture) = self.controls.gesture.take() {
+            if matches!(gesture.kind, GestureKind::Move) {
+                if let Some(window) = self.window_by_id(gesture.window) {
+                    let output = self.output_id_under(self.pointer_location);
+                    if gesture.layout.is_some() {
+                        let other = self
+                            .surface_under(self.pointer_location)
+                            .and_then(|(surface, _)| self.window_for_surface(&surface))
+                            .filter(|other| self.is_tiled_window(other))
+                            .and_then(|other| self.window_id(&other));
+                        if let Some(other) = other.filter(|other| *other != gesture.window) {
+                            self.swap_window_ids(gesture.window, other);
+                        } else if let Some(output) = output {
+                            self.move_window_to_output(&window, output, false);
                         }
+                    } else if let Some(output) = output {
+                        self.move_window_to_output(&window, output, true);
                     }
                 }
             }
@@ -544,13 +637,18 @@ impl LingxiState {
         if let Some(g) = self.controls.gesture.take() {
             if let Some(window) = self.window_by_id(g.window).filter(|w| self.is_visible(w)) {
                 if let Some(layout) = g.layout {
-                    let current = self.workspaces[self.active_workspace]
+                    let current = self
+                        .window_layout(&window)
+                        .unwrap()
                         .layout
                         .keys()
                         .into_iter()
                         .collect::<HashSet<_>>();
                     if layout.keys().into_iter().collect::<HashSet<_>>() == current {
-                        self.workspaces[self.active_workspace].layout = layout;
+                        let output = self.window_output_id(&window);
+                        self.workspaces[self.active_workspace]
+                            .layout_mut(output)
+                            .layout = layout;
                         self.relayout();
                     }
                 } else if self.is_floating(&window) {

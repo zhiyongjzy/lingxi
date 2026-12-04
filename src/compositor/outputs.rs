@@ -11,7 +11,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct OutputId(u64);
 
 struct RegisteredOutput {
@@ -43,6 +43,24 @@ impl OutputRegistry {
             .iter()
             .find(|entry| entry.key == key)
             .map(|entry| &entry.output)
+    }
+    pub fn output(&self, id: OutputId) -> Option<&Output> {
+        self.active
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| &entry.output)
+    }
+    pub fn output_id(&self, output: &Output) -> Option<OutputId> {
+        self.active
+            .iter()
+            .find(|entry| &entry.output == output)
+            .map(|entry| entry.id)
+    }
+    pub fn primary_id(&self) -> Option<OutputId> {
+        self.primary
+    }
+    pub fn active_ids(&self) -> Vec<OutputId> {
+        self.active.iter().map(|entry| entry.id).collect()
     }
 
     #[cfg(test)]
@@ -237,51 +255,26 @@ impl LingxiState {
         self.end_input_mode();
         self.dismiss_all_popups();
         self.clear_pointer_focus();
+        self.reconcile_window_outputs();
+        self.scene_cache.retain_outputs(&self.outputs.active_ids());
+        self.focused_output = self.current_output_id();
         if let Some(point) = self.project_pointer(self.pointer_location) {
             self.pointer_location = point;
         }
-        if let Some(output) = self.primary_output() {
-            let area = self.space.output_geometry(output).unwrap();
-            // All workspaces must remain recoverable, including hidden floating
-            // windows. A resize may retain client minima larger than the screen.
-            for index in 0..self.workspaces.len() {
-                let windows = self.workspaces[index]
-                    .floating
-                    .windows()
-                    .cloned()
-                    .collect::<Vec<_>>();
-                for window in windows {
-                    if let Some(mut geo) = self.workspaces[index].floating.geo(&window) {
-                        geo.width = geo.width.min(f64::from(area.size.w)).max(1.0);
-                        geo.height = geo.height.min(f64::from(area.size.h)).max(1.0);
-                        geo = self.constrain_floating(&window, geo);
-                        geo.x = geo.x.clamp(
-                            f64::from(area.loc.x),
-                            f64::from(area.loc.x) + (f64::from(area.size.w) - geo.width).max(0.0),
-                        );
-                        geo.y = geo.y.clamp(
-                            f64::from(area.loc.y),
-                            f64::from(area.loc.y) + (f64::from(area.size.h) - geo.height).max(0.0),
-                        );
-                        self.workspaces[index].floating.set_geo(&window, geo);
-                    }
-                }
-            }
-            for window in self.workspaces[self.active_workspace].windows.clone() {
+        for window in self.workspaces[self.active_workspace].windows.clone() {
+            self.animations.remove_window(&window);
+            if self.is_visible(&window) {
                 if let Some(geo) = self.floating_geo(&window) {
-                    self.animations.remove_window(&window);
                     self.space
                         .map_element(window, (geo.x as i32, geo.y as i32), false);
                 }
+            } else {
+                self.space.unmap_elem(&window);
             }
-            self.relayout();
-            self.restore_workspace_focus();
-        } else {
-            self.set_keyboard_focus_with_selection(
-                None,
-                smithay::utils::SERIAL_COUNTER.next_serial(),
-            );
         }
+        self.relayout();
+        self.tick_animations();
+        self.restore_workspace_focus();
         self.space.refresh();
         self.mark_dirty();
     }

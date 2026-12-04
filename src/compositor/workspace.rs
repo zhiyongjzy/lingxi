@@ -1,6 +1,8 @@
 //! Workspace-owned window presentation state.
+use super::outputs::OutputId;
 use crate::layout::{LayoutTree, WindowGeometry};
 use smithay::desktop::Window;
+use std::collections::HashMap;
 
 /// Monotonic compositor identity, independent of protocol object reuse and
 /// mutable client/window state. It survives unmap/remap until destruction.
@@ -12,16 +14,57 @@ pub struct ManagedWindow {
     pub window: Window,
     pub id: WindowId,
     pub workspace: usize,
+    pub(crate) output: Option<OutputId>,
     pub mapped: bool,
 }
 
-/// A workspace owns its client order, persistent tiling tree and fullscreen intent.
+/// One global workspace owns client order; each output owns its presentation.
 pub struct Workspace {
     pub windows: Vec<Window>,
+    pub last_focus: Option<Window>,
+    pub(crate) layouts: HashMap<Option<OutputId>, OutputLayout>,
+    split_ratio: f64,
+    inner_gap: f64,
+}
+
+pub(crate) struct OutputLayout {
     pub layout: LayoutTree<WindowId>,
     pub fullscreen: Option<Window>,
     pub last_focus: Option<Window>,
     pub floating: FloatingManager,
+}
+
+impl OutputLayout {
+    fn new(split_ratio: f64, inner_gap: f64) -> Self {
+        Self {
+            layout: LayoutTree::new(split_ratio, inner_gap),
+            fullscreen: None,
+            last_focus: None,
+            floating: FloatingManager::new(),
+        }
+    }
+}
+
+impl Workspace {
+    pub fn new(split_ratio: f64, inner_gap: f64) -> Self {
+        let mut layouts = HashMap::new();
+        layouts.insert(None, OutputLayout::new(split_ratio, inner_gap));
+        Self {
+            windows: Vec::new(),
+            last_focus: None,
+            layouts,
+            split_ratio,
+            inner_gap,
+        }
+    }
+    pub(crate) fn layout(&self, output: Option<OutputId>) -> Option<&OutputLayout> {
+        self.layouts.get(&output)
+    }
+    pub(crate) fn layout_mut(&mut self, output: Option<OutputId>) -> &mut OutputLayout {
+        self.layouts
+            .entry(output)
+            .or_insert_with(|| OutputLayout::new(self.split_ratio, self.inner_gap))
+    }
 }
 
 /// 单个浮动窗口的完整状态 (窗口 + 几何 + z 序) — 合并旧 floating/floating_geo/floating_z_order 三 Vec
@@ -74,14 +117,6 @@ impl FloatingManager {
 
     pub fn geo(&self, w: &Window) -> Option<WindowGeometry> {
         self.entries.iter().find(|f| &f.window == w).map(|f| f.geo)
-    }
-
-    /// 可变几何 (移动/缩放用)
-    pub fn geo_mut(&mut self, w: &Window) -> Option<&mut WindowGeometry> {
-        self.entries
-            .iter_mut()
-            .find(|f| &f.window == w)
-            .map(|f| &mut f.geo)
     }
 
     /// 更新几何; 不存在则 add (容错, 同旧 set_floating_geo 行为)

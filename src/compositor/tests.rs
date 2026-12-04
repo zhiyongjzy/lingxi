@@ -2,6 +2,8 @@
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "multi_output_tests.rs"]
+mod multi_output;
 #[path = "output_tests.rs"]
 mod output_lifecycle;
 #[path = "runtime_frame_tests.rs"]
@@ -45,6 +47,8 @@ enum Request {
     CreateLayer(i32, bool),
     DestroyLayer(u32),
     Map(u32),
+    Paint(u32, [u8; 4]),
+    Fullscreen(u32, Option<u32>),
     Unmap(u32),
     Destroy(u32),
     Limits(u32, i32, i32, i32, i32),
@@ -142,7 +146,7 @@ fn resize_mode_changes_current_window_locally_and_consumes_releases() {
     for _ in 0..3 {
         h.request(Request::Create(true));
     }
-    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let before = h.layout(0).arrange(h.state.usable_area());
     key(&mut h, 125, true);
     key(&mut h, 19, true);
     key(&mut h, 19, false);
@@ -150,7 +154,7 @@ fn resize_mode_changes_current_window_locally_and_consumes_releases() {
     assert!(matches!(h.state.controls.mode, Mode::Resize(_)));
     key(&mut h, 36, true);
     key(&mut h, 36, false); // J grows bottom child height
-    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let after = h.layout(0).arrange(h.state.usable_area());
     assert_eq!(after[0], before[0]);
     assert_eq!(after[2].width, before[2].width);
     assert_eq!(after[2].height, before[2].height + 10.0);
@@ -162,10 +166,7 @@ fn resize_mode_changes_current_window_locally_and_consumes_releases() {
     key(&mut h, 125, true);
     key(&mut h, 29, true);
     key(&mut h, 38, true);
-    assert_eq!(
-        after,
-        h.state.workspaces[0].layout.arrange(h.state.usable_area())
-    );
+    assert_eq!(after, h.layout(0).arrange(h.state.usable_area()));
 }
 
 #[test]
@@ -242,6 +243,14 @@ fn shm_buffer(
     qh: &QueueHandle<TestClient>,
     size: (i32, i32),
 ) -> wl_buffer::WlBuffer {
+    shm_buffer_color(shm, qh, size, [0x20, 0x40, 0xe0, 0xff])
+}
+fn shm_buffer_color(
+    shm: &wl_shm::WlShm,
+    qh: &QueueHandle<TestClient>,
+    size: (i32, i32),
+    color: [u8; 4],
+) -> wl_buffer::WlBuffer {
     use std::io::Write;
     use std::os::fd::{AsFd, FromRawFd};
     let name = std::ffi::CString::new("lingxi-test").unwrap();
@@ -251,7 +260,7 @@ fn shm_buffer(
     let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
     let bytes = size.0 * size.1 * 4;
     file.set_len(bytes as u64).unwrap();
-    file.write_all(&[0x20, 0x40, 0xe0, 0xff].repeat((size.0 * size.1) as usize))
+    file.write_all(&color.repeat((size.0 * size.1) as usize))
         .unwrap();
     let pool = shm.create_pool(file.as_fd(), bytes, qh, ());
     let buffer = pool.create_buffer(
@@ -713,6 +722,25 @@ impl Harness {
                         w.surface.commit();
                         id
                     }
+                    Request::Paint(id, color) => {
+                        let w = windows.get_mut(&id).unwrap();
+                        let buffer = shm_buffer_color(&shm, &qh, (64, 64), color);
+                        w.surface.attach(Some(&buffer), 0, 0);
+                        w.surface.damage(0, 0, 64, 64);
+                        w.surface.commit();
+                        w.buffer.destroy();
+                        w.buffer = buffer;
+                        id
+                    }
+                    Request::Fullscreen(id, output) => {
+                        let output = output.map(|name| {
+                            globals
+                                .registry()
+                                .bind::<wl_output::WlOutput, _, _>(name, 3, &qh, ())
+                        });
+                        windows[&id].top.set_fullscreen(output.as_ref());
+                        id
+                    }
                     Request::Unmap(id) => {
                         let w = &windows[&id];
                         w.surface.attach(None, 0, 0);
@@ -916,6 +944,18 @@ impl Harness {
         harness.global_names = names;
         harness
     }
+    fn layout(&self, workspace: usize) -> &crate::layout::LayoutTree<WindowId> {
+        &self.state.workspaces[workspace]
+            .layout(self.state.current_output_id())
+            .unwrap()
+            .layout
+    }
+    fn floating(&self, workspace: usize) -> &super::workspace::FloatingManager {
+        &self.state.workspaces[workspace]
+            .layout(self.state.current_output_id())
+            .unwrap()
+            .floating
+    }
     fn pump(&mut self) {
         if let Some(listener) = &self.listener {
             while let Ok((stream, _)) = listener.accept() {
@@ -981,15 +1021,15 @@ impl Drop for Harness {
 fn delayed_map_keeps_original_workspace_and_background_destroy_removes_leaf() {
     let mut h = Harness::new();
     let id = h.request(Request::Create(false));
-    assert_eq!(h.state.workspaces[0].layout.len(), 0);
+    assert_eq!(h.layout(0).len(), 0);
     h.state.switch_workspace(1);
     h.request(Request::Map(id));
-    assert_eq!(h.state.workspaces[0].layout.len(), 1);
-    assert_eq!(h.state.workspaces[1].layout.len(), 0);
+    assert_eq!(h.layout(0).len(), 1);
+    assert_eq!(h.layout(1).len(), 0);
     assert!(h.state.visible_windows().is_empty());
     assert_eq!(h.focus_id(), None);
     h.request(Request::Destroy(id));
-    assert_eq!(h.state.workspaces[0].layout.len(), 0);
+    assert_eq!(h.layout(0).len(), 0);
     h.state.switch_workspace(0);
     assert!(h.state.visible_windows().is_empty());
 }
@@ -998,15 +1038,15 @@ fn delayed_map_keeps_original_workspace_and_background_destroy_removes_leaf() {
 fn null_buffer_unmaps_and_remap_has_one_layout_leaf() {
     let mut h = Harness::new();
     let id = h.request(Request::Create(true));
-    assert_eq!(h.state.workspaces[0].layout.len(), 1);
+    assert_eq!(h.layout(0).len(), 1);
     h.request(Request::Unmap(id));
-    assert_eq!(h.state.workspaces[0].layout.len(), 0);
+    assert_eq!(h.layout(0).len(), 0);
     assert_eq!(h.focus_id(), None);
     assert!(h.state.space.elements().next().is_none());
     // XDG remapping starts with a new unbuffered configure handshake.
     h.request(Request::Sync);
     h.request(Request::Map(id));
-    assert_eq!(h.state.workspaces[0].layout.len(), 1);
+    assert_eq!(h.layout(0).len(), 1);
     assert_eq!(h.state.visible_windows().len(), 1);
 }
 
@@ -1069,7 +1109,7 @@ fn mapping_out_of_creation_order_keeps_stable_layout_keys() {
     let first = h.request(Request::Create(false));
     let second = h.request(Request::Create(true));
     h.request(Request::Map(first));
-    let keys = h.state.workspaces[0].layout.keys();
+    let keys = h.layout(0).keys();
     assert_eq!(
         keys,
         [
@@ -1079,7 +1119,7 @@ fn mapping_out_of_creation_order_keeps_stable_layout_keys() {
     );
     h.request(Request::Destroy(first));
     assert_eq!(
-        h.state.workspaces[0].layout.keys(),
+        h.layout(0).keys(),
         [h.state.window_id(&h.window(second)).unwrap()]
     );
     assert!(h.state.validate_model().is_ok());
@@ -1106,12 +1146,12 @@ fn moving_floating_window_transfers_metadata_and_background_close_cleans_owner()
     h.state.toggle_floating();
     let geo = h.state.floating_geo(&window).unwrap();
     h.state.move_to_workspace(2);
-    assert!(!h.state.workspaces[0].floating.contains(&window));
-    assert!(h.state.workspaces[2].floating.contains(&window));
+    assert!(!h.floating(0).contains(&window));
+    assert!(h.floating(2).contains(&window));
     assert_eq!(h.state.floating_geo(&window), Some(geo));
     assert_eq!(h.state.workspace_of(&window), Some(2));
     h.request(Request::Destroy(id));
-    assert!(h.state.workspaces[2].floating.windows().next().is_none());
+    assert!(h.floating(2).windows().next().is_none());
     assert!(h.state.validate_model().is_ok());
 }
 
@@ -1132,12 +1172,9 @@ fn repeated_workspace_lifecycles_preserve_model_invariants() {
         assert!(h.state.validate_model().is_ok());
     }
     assert!(h.state.by_surface.is_empty());
-    assert!(
-        h.state
-            .workspaces
-            .iter()
-            .all(|ws| ws.layout.is_empty() && ws.windows.is_empty())
-    );
+    assert!(h.state.workspaces.iter().all(|ws| {
+        ws.layouts.values().all(|layout| layout.layout.is_empty()) && ws.windows.is_empty()
+    }));
 }
 
 #[test]
@@ -1267,7 +1304,7 @@ fn fullscreen_ack_does_not_shift_other_tiled_slots() {
     assert_eq!(h.state.visible_fullscreen(), Some(&window));
     let third = h.request(Request::Create(true));
     let area = h.state.usable_area();
-    let expected = h.state.workspaces[0].layout.arrange(area);
+    let expected = h.layout(0).arrange(area);
     let target = h.state.animations.get_target(&h.window(third)).unwrap();
     assert_eq!(target.x, expected[2].x);
     assert_eq!(target.y, expected[2].y);
@@ -1300,7 +1337,13 @@ fn moving_fullscreen_clears_the_targets_previous_fullscreen_state() {
             .states
             .contains(State::Fullscreen)
     );
-    assert_eq!(h.state.workspaces[1].fullscreen, Some(h.window(first)));
+    assert_eq!(
+        h.state.workspaces[1]
+            .layout(h.state.current_output_id())
+            .unwrap()
+            .fullscreen,
+        Some(h.window(first))
+    );
     assert!(h.state.validate_model().is_ok());
 }
 
@@ -1503,9 +1546,7 @@ fn spatial_focus_move_and_mru_match_display_geometry_and_focus_history() {
     tap(&mut h, 108);
     key(&mut h, 42, false); // swap top downward
     assert_eq!(h.focus_id(), Some(top));
-    let arrangement = h.state.workspaces[0]
-        .layout
-        .arrange_keyed(h.state.usable_area());
+    let arrangement = h.layout(0).arrange_keyed(h.state.usable_area());
     assert_eq!(arrangement[2].0, h.state.window_id(&h.window(top)).unwrap());
     tap(&mut h, 103);
     assert_eq!(h.focus_id(), Some(bottom));
@@ -1556,12 +1597,12 @@ fn repeat_resizes_until_release_and_modes_end_on_workspace_or_destroy() {
     key(&mut h, 125, true);
     tap(&mut h, 19);
     key(&mut h, 125, false); // resize
-    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let before = h.layout(0).arrange(h.state.usable_area());
     key(&mut h, 38, true);
     h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);
     h.state.pre_render_tick();
     key(&mut h, 38, false);
-    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let after = h.layout(0).arrange(h.state.usable_area());
     assert_eq!(after[1].width, before[1].width + 20.0);
     assert!(h.state.controls.repeat.is_none());
     h.state.switch_workspace(1);
@@ -1863,13 +1904,13 @@ fn tiled_mouse_resize_and_move_use_production_pointer_route() {
     let left = h.request(Request::Create(true));
     let top = h.request(Request::Create(true));
     let bottom = h.request(Request::Create(true));
-    let before = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let before = h.layout(0).arrange(h.state.usable_area());
     h.state.pointer_location = (before[2].x + 10.0, before[2].y + 10.0).into();
     key(&mut h, 125, true);
     button(&mut h, 0x111, true);
     motion(&mut h, 0.0, -10.0);
     button(&mut h, 0x111, false);
-    let after = h.state.workspaces[0].layout.arrange(h.state.usable_area());
+    let after = h.layout(0).arrange(h.state.usable_area());
     assert_eq!(before[0], after[0]);
     assert_eq!(before[2].width, after[2].width);
     assert_eq!(before[2].height + 10.0, after[2].height);
@@ -1879,9 +1920,7 @@ fn tiled_mouse_resize_and_move_use_production_pointer_route() {
     motion(&mut h, 0.0, after[1].y - after[2].y);
     button(&mut h, 0x110, false);
     key(&mut h, 125, false);
-    let arranged = h.state.workspaces[0]
-        .layout
-        .arrange_keyed(h.state.usable_area());
+    let arranged = h.layout(0).arrange_keyed(h.state.usable_area());
     assert_eq!(arranged[0].0, h.state.window_id(&h.window(left)).unwrap());
     assert_eq!(arranged[1].0, h.state.window_id(&h.window(bottom)).unwrap());
     assert_eq!(arranged[2].0, h.state.window_id(&h.window(top)).unwrap());
@@ -2377,9 +2416,7 @@ fn hjkl_focus_and_all_four_moves_match_spatial_geometry_and_consume_releases() {
     let left = h.request(Request::Create(true));
     let top = h.request(Request::Create(true));
     let bottom = h.request(Request::Create(true));
-    let initial = h.state.workspaces[0]
-        .layout
-        .arrange_keyed(h.state.usable_area());
+    let initial = h.layout(0).arrange_keyed(h.state.usable_area());
     h.events.lock().unwrap().keys.clear();
     key(&mut h, 125, true);
     tap(&mut h, 37);
@@ -2397,12 +2434,7 @@ fn hjkl_focus_and_all_four_moves_match_spatial_geometry_and_consume_releases() {
         assert_eq!(h.focus_id(), Some(bottom));
     }
     key(&mut h, 42, false);
-    assert_eq!(
-        h.state.workspaces[0]
-            .layout
-            .arrange_keyed(h.state.usable_area()),
-        initial
-    );
+    assert_eq!(h.layout(0).arrange_keyed(h.state.usable_area()), initial);
     // Navigation is repeatable and stops when the key is released.
     key(&mut h, 37, true);
     h.state.controls.repeat.as_mut().unwrap().next = Instant::now() - Duration::from_millis(1);

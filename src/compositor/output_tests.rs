@@ -2,7 +2,7 @@ use super::*;
 use smithay::output::{Mode, Output, PhysicalProperties, Scale, Subpixel};
 use smithay::utils::{Rectangle, Transform};
 
-fn output(name: &str, location: (i32, i32), size: (i32, i32)) -> Output {
+pub(super) fn output(name: &str, location: (i32, i32), size: (i32, i32)) -> Output {
     let output = Output::new(
         name.into(),
         PhysicalProperties {

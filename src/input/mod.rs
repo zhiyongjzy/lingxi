@@ -187,7 +187,17 @@ impl LingxiState {
             .and_then(|surface| self.surface_window(surface))
             .filter(|window| self.is_visible(window));
         if let Some(window) = &owner {
-            self.workspaces[self.active_workspace].last_focus = Some(window.clone());
+            let output = self.window_output_id(window);
+            self.focused_output = output;
+            let workspace = self.workspace_of(window).unwrap();
+            self.workspaces[workspace].last_focus = Some(window.clone());
+            self.workspaces[workspace].layout_mut(output).last_focus = Some(window.clone());
+        } else if let Some(output) = surface
+            .as_ref()
+            .and_then(|surface| self.output_for_surface(surface))
+            .and_then(|output| self.outputs.output_id(output))
+        {
+            self.focused_output = Some(output);
         }
         // Only synchronize dependent state here. Smithay invokes this callback
         // with the keyboard lock held, so input handles must not be reacquired.
@@ -694,12 +704,7 @@ impl LingxiState {
 
     /// 交换焦点窗口与相邻窗口
     ///
-    /// 关键: 交换的是 workspaces[active] 底层列表顺序, 再重 map + relayout.
-    /// 旧实现只 swap space 位置后 relayout, 而 relayout 按 space.elements() 插入序
-    /// 重新分配几何, 立刻覆盖交换 → 视觉无效果.
-    /// 交换焦点窗口与相邻 tiled 窗口.
-    /// 架构 A: relayout 读 workspaces 顺序分配树几何, 故直接交换 workspaces 里两个窗口
-    /// 的位置即可, 无需 batch2 的 unmap/remap 全部窗口.
+    /// Swap persistent layout slots on the selected output, preserving each split.
     fn swap_focused(&mut self, forward: bool) {
         let active = self.active_workspace;
         let focused = match self.focused_window() {
@@ -707,11 +712,12 @@ impl LingxiState {
             None => return,
         };
 
-        // tiled 列表 (workspaces 顺序, 排除浮动) — 与布局树槽位对齐
+        // Workspace order chooses the legacy next/previous target on this output.
+        let output = self.window_output_id(&focused);
         let tiled: Vec<_> = self.workspaces[active]
             .windows
             .iter()
-            .filter(|w| self.is_tiled_window(w))
+            .filter(|w| self.is_tiled_window(w) && self.window_output_id(w) == output)
             .cloned()
             .collect();
         if tiled.len() < 2 {
@@ -730,7 +736,7 @@ impl LingxiState {
             t - 1
         };
 
-        // 在 workspaces 里交换这两个窗口的位置 (relayout 按此顺序分配树几何, 交换生效)
+        // Swap tree identities first; list order is only focus/legacy traversal order.
         let win_a = tiled[t].clone();
         let win_b = tiled[s].clone();
         let ia = self.workspaces[active]
@@ -744,7 +750,10 @@ impl LingxiState {
             .position(|w| w == &win_b)
             .unwrap();
         if let (Some(a), Some(b)) = (self.window_id(&win_a), self.window_id(&win_b)) {
-            self.workspaces[active].layout.swap_keys(&a, &b);
+            self.workspaces[active]
+                .layout_mut(output)
+                .layout
+                .swap_keys(&a, &b);
         }
         self.workspaces[active].windows.swap(ia, ib);
 
@@ -842,6 +851,9 @@ impl LingxiState {
         }
         if button == BTN_LEFT {
             if button_state == ButtonState::Pressed {
+                if let Some(output) = self.output_id_under(self.pointer_location) {
+                    self.focused_output = Some(output);
+                }
                 let under = self.surface_under(self.pointer_location);
                 let focus = under.as_ref().map(|(s, _)| s.clone());
                 let accepts_keyboard = focus.as_ref().is_none_or(|surface| {
@@ -959,54 +971,40 @@ impl LingxiState {
         if self.locked {
             return None;
         }
-        // Check top/overlay layer surfaces first (they render above windows)
-        if let Some(output) = self.space.outputs().next().cloned() {
-            let layer_map = layer_map_for_output(&output);
-            for layer in [Layer::Overlay, Layer::Top] {
-                for layer_surface in layer_map.layers_on(layer) {
-                    if let Some(geo) = layer_map.layer_geometry(layer_surface) {
-                        let local = pos - geo.loc.to_f64();
-                        if let Some((surface, surface_loc)) =
-                            layer_surface.surface_under(local, WindowSurfaceType::ALL)
-                        {
-                            return Some((surface, (geo.loc + surface_loc).to_f64()));
+        for top in [true, false] {
+            if !top {
+                for window in self.visible_windows() {
+                    let Some(origin) = self.window_surface_origin(&window) else {
+                        continue;
+                    };
+                    if let Some((surface, location)) =
+                        window.surface_under(pos - origin.to_f64(), WindowSurfaceType::ALL)
+                    {
+                        return Some((surface, (origin + location).to_f64()));
+                    }
+                }
+            }
+            for output in self.space.output_under(pos) {
+                let map = layer_map_for_output(output);
+                let layers = if top {
+                    [Layer::Overlay, Layer::Top]
+                } else {
+                    [Layer::Bottom, Layer::Background]
+                };
+                for layer in layers {
+                    for surface in map.layers_on(layer) {
+                        if let Some(geometry) = map.layer_geometry(surface) {
+                            let origin = output.current_location() + geometry.loc;
+                            if let Some((target, location)) =
+                                surface.surface_under(pos - origin.to_f64(), WindowSurfaceType::ALL)
+                            {
+                                return Some((target, (origin + location).to_f64()));
+                            }
                         }
                     }
                 }
             }
         }
-
-        // Windows follow the same top-to-bottom order as scene construction.
-        for window in self.visible_windows() {
-            let Some(surface_origin) = self.window_surface_origin(&window) else {
-                continue;
-            };
-            // Space locations refer to visible window geometry. Surface-tree
-            // hit testing, like rendering, is relative to the root surface.
-            if let Some((surface, loc)) =
-                window.surface_under(pos - surface_origin.to_f64(), WindowSurfaceType::ALL)
-            {
-                return Some((surface, (surface_origin + loc).to_f64()));
-            }
-        }
-
-        // Finally check bottom/background layer surfaces
-        if let Some(output) = self.space.outputs().next().cloned() {
-            let layer_map = layer_map_for_output(&output);
-            for layer in [Layer::Bottom, Layer::Background] {
-                for layer_surface in layer_map.layers_on(layer) {
-                    if let Some(geo) = layer_map.layer_geometry(layer_surface) {
-                        let local = pos - geo.loc.to_f64();
-                        if let Some((surface, surface_loc)) =
-                            layer_surface.surface_under(local, WindowSurfaceType::ALL)
-                        {
-                            return Some((surface, (geo.loc + surface_loc).to_f64()));
-                        }
-                    }
-                }
-            }
-        }
-
         None
     }
 }

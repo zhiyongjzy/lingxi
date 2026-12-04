@@ -168,7 +168,9 @@ impl LingxiState {
                     .layers()
                     .find(|layer| layer.wl_surface() == &parent.surface)
                 {
-                    origin = map.layer_geometry(layer).map(|geo| geo.loc);
+                    origin = map
+                        .layer_geometry(layer)
+                        .map(|geo| output.current_location() + geo.loc);
                     break;
                 }
             }
@@ -179,7 +181,7 @@ impl LingxiState {
         if bbox.size.w <= 0 || bbox.size.h <= 0 {
             return None;
         }
-        let output = self.space.outputs().next()?;
+        let output = self.output_for_surface(&parent.surface)?;
         let screen = self.space.output_geometry(output)?;
         let x = (base.x + cursor.loc.x).clamp(
             screen.loc.x,
