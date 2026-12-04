@@ -8,6 +8,8 @@ mod multi_output;
 mod output_lifecycle;
 #[path = "runtime_frame_tests.rs"]
 mod runtime_frame;
+#[path = "window_policy_tests.rs"]
+mod window_policy;
 use super::*;
 use smithay::reexports::wayland_server::Resource;
 use std::{
@@ -35,6 +37,7 @@ use wayland_protocols::xdg::shell::client::{
 use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
+use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
@@ -49,6 +52,11 @@ enum Request {
     Map(u32),
     Paint(u32, [u8; 4]),
     Fullscreen(u32, Option<u32>),
+    Parent(u32, Option<u32>),
+    Maximize(u32, bool),
+    NativeGesture(u32, Option<xdg_toplevel::ResizeEdge>, Option<u32>),
+    ActivationToken(Option<u32>, Option<u32>),
+    Activate(u32),
     Unmap(u32),
     Destroy(u32),
     Limits(u32, i32, i32, i32, i32),
@@ -283,6 +291,7 @@ struct TestClient {
     keymap: Option<(std::fs::File, u32)>,
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     want_text: bool,
+    activation_token: Option<String>,
 }
 #[derive(Default)]
 struct ProtocolEvents {
@@ -297,6 +306,8 @@ struct ProtocolEvents {
     repositioned: Vec<(u32, u32)>,
     cursor_frames: Vec<u32>,
     close: Vec<u32>,
+    toplevel_states: Vec<(u32, i32, i32, Vec<u32>)>,
+    capabilities: Vec<Vec<u32>>,
     commits: Vec<String>,
     preedit: Vec<String>,
     text_focus: Vec<(u32, bool)>,
@@ -472,6 +483,31 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for TestClient {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let xdg_toplevel::Event::Configure {
+            width,
+            height,
+            states,
+        } = &event
+        {
+            let values = states
+                .chunks_exact(4)
+                .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                .collect();
+            state.events.lock().unwrap().toplevel_states.push((
+                top.id().protocol_id(),
+                *width,
+                *height,
+                values,
+            ));
+        }
+        if let xdg_toplevel::Event::WmCapabilities { capabilities } = &event {
+            state.events.lock().unwrap().capabilities.push(
+                capabilities
+                    .chunks_exact(4)
+                    .map(|b| u32::from_ne_bytes(b.try_into().unwrap()))
+                    .collect(),
+            );
+        }
         if let xdg_toplevel::Event::Close = event {
             state
                 .events
@@ -479,6 +515,21 @@ impl Dispatch<xdg_toplevel::XdgToplevel, ()> for TestClient {
                 .unwrap()
                 .close
                 .push(top.id().protocol_id());
+        }
+    }
+}
+delegate_noop!(TestClient: ignore xdg_activation_v1::XdgActivationV1);
+impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &xdg_activation_token_v1::XdgActivationTokenV1,
+        event: xdg_activation_token_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_activation_token_v1::Event::Done { token } = event {
+            state.activation_token = Some(token);
         }
     }
 }
@@ -627,6 +678,8 @@ impl Harness {
             let mut virtual_keyboard: Option<zwp_virtual_keyboard_v1::ZwpVirtualKeyboardV1> = None;
             let shm: wl_shm::WlShm = globals.bind(&qh, 1..=1, ()).unwrap();
             let wm: xdg_wm_base::XdgWmBase = globals.bind(&qh, 1..=6, ()).unwrap();
+            let activation: xdg_activation_v1::XdgActivationV1 =
+                globals.bind(&qh, 1..=1, ()).unwrap();
             let layer_shell: zwlr_layer_shell_v1::ZwlrLayerShellV1 =
                 globals.bind(&qh, 1..=4, ()).unwrap();
             let mut layers = HashMap::<u32, ClientLayer>::new();
@@ -739,6 +792,51 @@ impl Harness {
                                 .bind::<wl_output::WlOutput, _, _>(name, 3, &qh, ())
                         });
                         windows[&id].top.set_fullscreen(output.as_ref());
+                        id
+                    }
+                    Request::Parent(id, parent) => {
+                        windows[&id]
+                            .top
+                            .set_parent(parent.map(|p| &windows[&p].top));
+                        windows[&id].surface.commit();
+                        id
+                    }
+                    Request::Maximize(id, enabled) => {
+                        if enabled {
+                            windows[&id].top.set_maximized();
+                        } else {
+                            windows[&id].top.unset_maximized();
+                        }
+                        id
+                    }
+                    Request::NativeGesture(id, edges, serial) => {
+                        let serial =
+                            serial.unwrap_or_else(|| client.events.lock().unwrap().input_serial);
+                        if let Some(edges) = edges {
+                            windows[&id].top.resize(&seat, serial, edges);
+                        } else {
+                            windows[&id].top._move(&seat, serial);
+                        }
+                        id
+                    }
+                    Request::ActivationToken(source, serial) => {
+                        let token = activation.get_activation_token(&qh, ());
+                        if let Some(source) = source {
+                            token.set_surface(&windows[&source].surface);
+                        }
+                        if let Some(serial) = serial {
+                            token.set_serial(serial, &seat);
+                        }
+                        token.commit();
+                        queue.roundtrip(&mut client).unwrap();
+                        token.destroy();
+                        0
+                    }
+                    Request::Activate(id) => {
+                        activation.activate(
+                            client.activation_token.clone().unwrap(),
+                            &windows[&id].surface,
+                        );
                         id
                     }
                     Request::Unmap(id) => {

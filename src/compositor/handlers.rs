@@ -52,43 +52,58 @@ impl CompositorHandler for LingxiState {
     }
 
     fn commit(&mut self, surface: &WlSurface) {
-        // BufferAssignment::Removed is an unmap, not a new buffer. Read before
-        // on_commit_buffer_handler consumes the assignment.
-        if let Some(window) = self.window_for_surface(surface) {
-            use smithay::wayland::compositor::{BufferAssignment, SurfaceAttributes, with_states};
-            let assignment = with_states(surface, |states| {
-                match states
-                    .cached_state
-                    .get::<SurfaceAttributes>()
-                    .current()
-                    .buffer
-                    .as_ref()
-                {
-                    Some(BufferAssignment::NewBuffer(_)) => 1,
-                    Some(BufferAssignment::Removed) => -1,
-                    None => 0,
-                }
-            });
-            if assignment == -1 && self.is_mapped(&window) {
-                self.unmap_window(&window);
-            } else if assignment == 1 && !self.is_mapped(&window) {
-                if let Some(record) = self.by_surface.get_mut(surface) {
-                    record.mapped = true;
-                }
-                self.map_new_window(&window);
+        // Capture the assignment before the SDK consumes it; sample actual client
+        // geometry before initial placement and configure, on the same commit.
+        let committed_window = self.window_for_surface(surface);
+        let assignment = committed_window
+            .as_ref()
+            .map(|_| {
+                use smithay::wayland::compositor::{
+                    BufferAssignment, SurfaceAttributes, with_states,
+                };
+                with_states(surface, |states| {
+                    match states
+                        .cached_state
+                        .get::<SurfaceAttributes>()
+                        .current()
+                        .buffer
+                        .as_ref()
+                    {
+                        Some(BufferAssignment::NewBuffer(_)) => 1,
+                        Some(BufferAssignment::Removed) => -1,
+                        None => 0,
+                    }
+                })
+            })
+            .unwrap_or(0);
+        smithay::backend::renderer::utils::on_commit_buffer_handler::<Self>(surface);
+        if let Some(window) = &committed_window {
+            window.on_commit();
+            if assignment == -1 && self.is_mapped(window) {
+                self.unmap_window(window);
+            } else if assignment == 1 && !self.is_mapped(window) {
+                self.initialize_window_policy(window);
+                self.by_surface.get_mut(surface).unwrap().mapped = true;
+                self.map_new_window(window);
+                self.complete_window_activation(window);
             }
         }
-
-        use smithay::backend::renderer::utils::on_commit_buffer_handler;
-        on_commit_buffer_handler::<Self>(surface);
         // popup 第一次 commit 时从 unmapped 移到 mapped tree — 必须让 PopupManager 知道
         self.popup_manager.commit(surface);
 
         // Update window bounding box so element_under() works correctly
-        let committed_window = self.window_for_surface(surface);
-
         if let Some(window) = &committed_window {
-            window.on_commit();
+            if self.is_window_maximized(window) {
+                let area = self.usable_area_for(self.window_output_id(window));
+                if self.animations.get_target(window).is_none_or(|target| {
+                    target.x != area.x
+                        || target.y != area.y
+                        || target.width != area.width
+                        || target.height != area.height
+                }) {
+                    self.relayout();
+                }
+            }
             if self.is_window_fullscreen(window) {
                 let full = self.output_full_area_for(self.window_output_id(window));
                 if self
@@ -155,6 +170,7 @@ impl XdgShellHandler for LingxiState {
                 workspace: active,
                 output,
                 mapped: false,
+                policy: super::window_policy::WindowPolicy::default(),
             },
         );
 
@@ -168,6 +184,33 @@ impl XdgShellHandler for LingxiState {
         tracing::info!("新 toplevel 创建 (待首次 buffer commit 后进平铺)");
     }
 
+    fn parent_changed(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.refresh_window_parent(&window);
+        }
+    }
+    fn maximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.set_maximized(&window, true);
+        }
+    }
+    fn unmaximize_request(&mut self, surface: ToplevelSurface) {
+        if let Some(window) = self.window_for_surface(surface.wl_surface()) {
+            self.set_maximized(&window, false);
+        }
+    }
+    fn move_request(&mut self, surface: ToplevelSurface, seat: wl_seat::WlSeat, serial: Serial) {
+        self.start_client_gesture(surface, seat, serial, None);
+    }
+    fn resize_request(
+        &mut self,
+        surface: ToplevelSurface,
+        seat: wl_seat::WlSeat,
+        serial: Serial,
+        edges: smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+    ) {
+        self.start_client_gesture(surface, seat, serial, Some(edges));
+    }
     fn fullscreen_request(
         &mut self,
         surface: ToplevelSurface,
@@ -214,7 +257,11 @@ impl XdgShellHandler for LingxiState {
             if self.is_mapped(&window) {
                 self.unmap_window(&window);
             }
+            if let Some(id) = self.window_id(&window) {
+                self.forget_window_parent(id);
+            }
             self.by_surface.remove(surface.wl_surface());
+            self.relayout();
             for ws in &mut self.workspaces {
                 ws.windows.retain(|w| w != &window);
             }

@@ -223,6 +223,9 @@ impl LingxiState {
         if self.focused_window().as_ref() == Some(window) {
             self.sync_keyboard_focus(window.toplevel().map(|top| top.wl_surface().clone()));
         }
+        for child in self.children_of(window) {
+            self.move_window_to_output(&child, target, preserve_global);
+        }
         self.mark_dirty();
         true
     }

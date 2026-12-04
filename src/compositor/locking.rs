@@ -12,6 +12,7 @@ impl Drop for WakeOnExit {
 
 impl LingxiState {
     pub fn begin_internal_lock(&mut self) {
+        self.invalidate_activation();
         self.dismiss_all_popups();
         self.input_serials.clear();
         self.cancel_pointer_gesture();

@@ -481,6 +481,7 @@ impl LingxiState {
                 self.cancel_pointer_gesture();
                 self.finish_switcher();
                 self.end_input_mode();
+                self.invalidate_activation();
                 self.controls.mode = Mode::Quit;
                 self.clear_pointer_focus();
             }
@@ -548,6 +549,7 @@ impl LingxiState {
                 self.cancel_pointer_gesture();
                 self.finish_switcher();
                 self.end_input_mode();
+                self.invalidate_activation();
                 self.controls.mode = Mode::Help(0);
                 self.clear_pointer_focus();
             }
@@ -586,6 +588,11 @@ impl LingxiState {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if let Some(token) = self.launch_activation_token() {
+            command.env("XDG_ACTIVATION_TOKEN", token);
+        } else {
+            command.env_remove("XDG_ACTIVATION_TOKEN");
+        }
         if !self.config.input_method.trusted_executables.is_empty() {
             command
                 .env("GTK_IM_MODULE", "wayland")
@@ -803,6 +810,17 @@ impl LingxiState {
         let button_state = event.state();
         self.update_pointer_focus(false);
 
+        if button_state == ButtonState::Released
+            && self
+                .controls
+                .gesture
+                .as_ref()
+                .is_some_and(|g| g.client_initiated && g.button == button)
+        {
+            self.release_client_gesture_button(button);
+            self.finish_pointer_gesture();
+            return;
+        }
         if self.controls.consumed_buttons.contains(&button) {
             if button_state == ButtonState::Released {
                 self.controls.consumed_buttons.remove(&button);

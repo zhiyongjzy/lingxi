@@ -16,6 +16,7 @@ pub struct ManagedWindow {
     pub workspace: usize,
     pub(crate) output: Option<OutputId>,
     pub mapped: bool,
+    pub(crate) policy: super::window_policy::WindowPolicy,
 }
 
 /// One global workspace owns client order; each output owns its presentation.
@@ -99,11 +100,6 @@ impl FloatingManager {
         let z = self.next_z;
         self.next_z += 1;
         self.entries.push(FloatingWindow { window, geo, z });
-    }
-
-    /// 浮动 → 平铺 / 销毁. 返回是否曾浮动.
-    pub fn remove(&mut self, w: &Window) -> bool {
-        self.take(w).is_some()
     }
 
     pub fn take(&mut self, w: &Window) -> Option<FloatingWindow> {

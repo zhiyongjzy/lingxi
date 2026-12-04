@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **120 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **135 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
@@ -42,6 +42,15 @@ GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详�
 和菜单、输入法位置，见 [多屏架构与验收](MULTI-OUTPUT.md)。完整输出排列和缩放配置仍待实现。
 候选版本位于 `/home/jzy/code/lingxi-multi-output-20261203`，尚待实际双屏试用。
 
+
+原生窗口行为现在由共享 WindowPolicy 管理：对话框/固定尺寸窗口默认浮动，父子窗口
+有明确的归属和叠放，浮动与平铺往返恢复此前几何。客户端标题栏的 move/resize 请求
+经过实际输入 serial 和 seat 校验后进入共享手势；最大化与全屏分别处理，发布平铺和
+交互调整状态，未实现的最小化/系统窗口菜单不再宣称支持。
+
+已接入 xdg-activation：合法请求可以聚焦已有窗口的工作区与屏幕，尚未映射窗口在
+映射后兑现一次激活意图；凭证限制有效期与数量，锁屏/暂停后不能重放。新候选版本
+位于 `/home/jzy/code/lingxi-window-behavior-20261204`，设计与试用见 [WINDOW-BEHAVIOR.md](WINDOW-BEHAVIOR.md)。
 
 ## 架构
 

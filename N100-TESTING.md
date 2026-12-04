@@ -12,6 +12,41 @@ The original `.bak2` files remain intact; persistent backup:
 isolated Git worktree during validation. Accepted source changes are integrated
 into main separately, without replacing the current executable.
 
+## Native window behavior and activation — 2026-12-04
+
+The accepted multi-output change was committed as `3972970` and fast-forwarded
+into both local and N100 `/home/jzy/code/lingxi` main at the user's request.
+This integration preserved the existing main executable and running candidate.
+Development uses `/home/jzy/code/lingxi-window-behavior-20261204`, branch
+`codex/window-behavior-20261204`, based on that exact commit. Architecture was
+written in [WINDOW-BEHAVIOR.md](WINDOW-BEHAVIOR.md) before implementation.
+
+All **135 tests pass**: 120 main/protocol/GPU/input-method cases and 15 algorithms.
+Fifteen new cases cover floating geometry through tiling/unmap/output replacement,
+parent-owned initial placement and stacking, fixed-size windows and explicit
+placement, parent hide/remap/destroy, family workspace/output moves including
+unmapped children, independently moved children, capability publication,
+tiled/resizing/maximized/fullscreen state, native drag provenance/release,
+single-edge resize/cancel/unmap, initial fullscreen intent, hidden-window activation,
+pending-map activation, invalid/expired/replayed tokens, bounded credentials and
+pause/lock invalidation, and avoiding configure feedback on unchanged maximized
+commits/layouts. Existing GPU/Feibai/multi-output regressions pass.
+
+Format/all-target compilation and Clippy correctness/suspicious checks pass;
+advisory style warnings remain. Validation artifacts:
+`/home/jzy/code/lingxi-window-validation-20261204`. Physical single-display acceptance
+of the new candidate is pending, and true dual-display testing remains deferred
+until the user has a second monitor. The user authorized committing and integrating
+this candidate into main before manual testing; acceptance will be recorded separately.
+
+The final optimized release passes isolated headless and nested Winit Alacritty
+hardware EGL trials (Intel ADL-N). Eight idle seconds have one dispatch/one draw;
+a frame-only client receives 178 callbacks with two draws. The final 30-second
+Firefox/Alacritty trial retains both mapped clients with 316 dispatches. An initial
+trial exposed repeated maximize configuration, now fixed and regression-tested.
+These controlled samples are not a general performance benchmark.
+Release SHA-256: `4dcb61aad67678028132dc664e3221e9c10bc623e850a5c79514675d631a872b`.
+
 ## Synchronized multi-output workspaces — 2026-12-04
 
 Worktree `/home/jzy/code/lingxi-multi-output-20261203`, branch
@@ -259,7 +294,7 @@ interpret desktop Shift chords as a language toggle. Super chords end pending pr
 already committed text is retained. No Feibai source or user configuration changes.
 
 HJKL release binary: 9,547,312 bytes, SHA-256
-`41348a6c98affcf878ce500b0f1d31aa114627644434180c2085ade45d0deca0`.
+`41358a6c98affcf878ce500b0f1d31aa114627644434180c2085ade45d0deca0`.
 CLI checks confirm both HJKL and arrow aliases, Super+Alt+L lock reservation, and
 valid default/native-Feibai configurations. Full validation logs are in
 `/tmp/lingxi-hjkl-validation-20261130`.

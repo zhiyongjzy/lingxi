@@ -39,6 +39,7 @@ pub struct Gesture {
     pub original: WindowGeometry,
     pub edges: (f64, f64),
     pub layout: Option<LayoutTree<WindowId>>,
+    pub client_initiated: bool,
 }
 #[derive(Default)]
 pub struct Controls {
@@ -166,6 +167,7 @@ impl LingxiState {
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
         self.input_paused = true;
+        self.invalidate_activation();
         self.dismiss_all_popups();
         self.input_serials.clear();
         self.cancel_pointer_gesture();
@@ -211,6 +213,8 @@ impl LingxiState {
                 }
                 let geometry = if self.is_window_fullscreen(&window) {
                     self.output_full_area_for(self.window_output_id(&window))
+                } else if self.is_window_maximized(&window) {
+                    self.usable_area_for(self.window_output_id(&window))
                 } else {
                     self.floating_geo(&window)
                         .or_else(|| self.tiled_geometry(&window))?
@@ -345,6 +349,13 @@ impl LingxiState {
             windows.iter().position(|w| w == &wb),
         ) {
             windows.swap(ia, ib);
+        }
+        for parent in [&wa, &wb] {
+            if let Some(output) = self.window_output_id(parent) {
+                for child in self.children_of(parent) {
+                    self.move_window_to_output(&child, output, false);
+                }
+            }
         }
         self.relayout();
         if let Some(window) = self.focused_window() {
@@ -499,6 +510,95 @@ impl LingxiState {
         let Some(window) = self.window_for_surface(&surface) else {
             return;
         };
+        self.begin_window_gesture(&window, action, button, serial, None, false);
+    }
+    pub(crate) fn start_client_gesture(
+        &mut self,
+        surface: smithay::wayland::shell::xdg::ToplevelSurface,
+        seat: smithay::reexports::wayland_server::protocol::wl_seat::WlSeat,
+        serial: smithay::utils::Serial,
+        resize: Option<
+            smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
+        >,
+    ) {
+        if smithay::input::Seat::<Self>::from_resource(&seat).as_ref() != Some(&self.seat) {
+            return;
+        }
+        let Some(window) = self.window_for_surface(surface.wl_surface()) else {
+            return;
+        };
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        if !pointer.has_grab(serial)
+            || !pointer
+                .with_grab(|_, g| g.is::<smithay::input::pointer::ClickGrab<Self>>())
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let Some(start) = pointer.grab_start_data() else {
+            return;
+        };
+        if start
+            .focus
+            .as_ref()
+            .and_then(|(s, _)| self.surface_window(s))
+            .as_ref()
+            != Some(&window)
+            || self
+                .input_serials
+                .surface(serial)
+                .and_then(|s| self.surface_window(s))
+                .as_ref()
+                != Some(&window)
+        {
+            return;
+        }
+        use smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge as E;
+        let edges = match resize {
+            None => None,
+            Some(E::Top) => Some((0.0, -1.0)),
+            Some(E::Bottom) => Some((0.0, 1.0)),
+            Some(E::Left) => Some((-1.0, 0.0)),
+            Some(E::Right) => Some((1.0, 0.0)),
+            Some(E::TopLeft) => Some((-1.0, -1.0)),
+            Some(E::TopRight) => Some((1.0, -1.0)),
+            Some(E::BottomLeft) => Some((-1.0, 1.0)),
+            Some(E::BottomRight) => Some((1.0, 1.0)),
+            _ => return,
+        };
+        self.begin_window_gesture(
+            &window,
+            if resize.is_some() {
+                Action::PointerResize
+            } else {
+                Action::PointerMove
+            },
+            start.button,
+            serial,
+            edges,
+            true,
+        );
+    }
+    fn begin_window_gesture(
+        &mut self,
+        window: &Window,
+        action: Action,
+        button: u32,
+        serial: smithay::utils::Serial,
+        requested_edges: Option<(f64, f64)>,
+        client_initiated: bool,
+    ) {
+        if self.locked
+            || self.input_paused
+            || self.controls.mode != Mode::Normal
+            || self.controls.gesture.is_some()
+            || self.popups.grab_root().is_some()
+            || self.geometry_overridden(window)
+        {
+            return;
+        }
         if !self.is_visible(&window)
             || self.window_layout(&window).is_some_and(|layout| {
                 layout
@@ -509,7 +609,10 @@ impl LingxiState {
         {
             return;
         }
-        self.set_keyboard_focus_with_selection(Some(surface), serial);
+        self.set_keyboard_focus_with_selection(
+            window.toplevel().map(|t| t.wl_surface().clone()),
+            serial,
+        );
         let Some(id) = self.window_id(&window) else {
             return;
         };
@@ -522,7 +625,7 @@ impl LingxiState {
             return;
         };
         let pos = (self.pointer_location.x, self.pointer_location.y);
-        let edges = (
+        let edges = requested_edges.unwrap_or((
             if pos.0 < original.x + original.width / 2.0 {
                 -1.0
             } else {
@@ -533,7 +636,7 @@ impl LingxiState {
             } else {
                 1.0
             },
-        );
+        ));
         let kind = if matches!(action, Action::PointerMove) {
             GestureKind::Move
         } else {
@@ -550,6 +653,9 @@ impl LingxiState {
         } else {
             None
         };
+        if matches!(kind, GestureKind::Resize) {
+            self.set_resizing_state(window, true);
+        }
         self.controls.gesture = Some(Gesture {
             window: id,
             button,
@@ -559,8 +665,11 @@ impl LingxiState {
             original,
             edges,
             layout,
+            client_initiated,
         });
-        self.clear_pointer_focus();
+        if !client_initiated {
+            self.clear_pointer_focus();
+        }
         self.mark_dirty();
     }
     pub(crate) fn update_pointer_gesture(&mut self) {
@@ -606,8 +715,25 @@ impl LingxiState {
         self.controls.gesture = Some(g);
         self.mark_dirty();
     }
+    pub(crate) fn release_client_gesture_button(&mut self, button: u32) {
+        if let Some(pointer) = self.seat.get_pointer() {
+            pointer.button(
+                self,
+                &smithay::input::pointer::ButtonEvent {
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time: self.start_time.elapsed().as_millis() as u32,
+                    button,
+                    state: smithay::backend::input::ButtonState::Released,
+                },
+            );
+            pointer.frame(self);
+        }
+    }
     pub(crate) fn finish_pointer_gesture(&mut self) {
         if let Some(gesture) = self.controls.gesture.take() {
+            if let Some(window) = self.window_by_id(gesture.window) {
+                self.set_resizing_state(&window, false);
+            }
             if matches!(gesture.kind, GestureKind::Move) {
                 if let Some(window) = self.window_by_id(gesture.window) {
                     let output = self.output_id_under(self.pointer_location);
@@ -635,6 +761,13 @@ impl LingxiState {
     }
     pub(crate) fn cancel_pointer_gesture(&mut self) {
         if let Some(g) = self.controls.gesture.take() {
+            if g.client_initiated {
+                self.release_client_gesture_button(g.button);
+                self.controls.consumed_buttons.insert(g.button);
+            }
+            if let Some(window) = self.window_by_id(g.window) {
+                self.set_resizing_state(&window, false);
+            }
             if let Some(window) = self.window_by_id(g.window).filter(|w| self.is_visible(w)) {
                 if let Some(layout) = g.layout {
                     let current = self
