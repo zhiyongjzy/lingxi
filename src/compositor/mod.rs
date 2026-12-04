@@ -3,6 +3,7 @@
 mod activation;
 pub mod cursor;
 pub mod focus;
+mod foreign;
 pub(crate) mod geometry;
 pub mod handlers;
 pub mod input_method;
@@ -78,6 +79,7 @@ pub struct LingxiState {
     pub xdg_decoration_state: XdgDecorationState,
     pub cursor_shape_state: CursorShapeManagerState,
     pub(crate) activation_state: smithay::wayland::xdg_activation::XdgActivationState,
+    pub(crate) foreign: foreign::ForeignState,
     pub input_method_state: InputMethodManagerState,
     pub text_input_state: TextInputManagerState,
     pub virtual_keyboard_state: VirtualKeyboardManagerState,
@@ -189,6 +191,7 @@ impl LingxiState {
         let cursor_shape_state = CursorShapeManagerState::new::<Self>(&dh);
         let activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
+        let foreign = foreign::ForeignState::new(&dh);
 
         let input_method_policy =
             input_method::InputMethodPolicy::from_paths(&config.input_method.trusted_executables)
@@ -250,6 +253,7 @@ impl LingxiState {
             xdg_decoration_state,
             cursor_shape_state,
             activation_state,
+            foreign,
             input_method_state,
             text_input_state,
             virtual_keyboard_state,

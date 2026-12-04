@@ -15,6 +15,46 @@ fn point_at_window(h: &mut Harness, id: u32) {
     motion(h, delta.x, delta.y);
     h.request(Request::Sync);
 }
+
+#[test]
+fn ungrabbed_popup_click_keeps_keyboard_on_owner_and_delivers_button_pair() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.state.set_window_floating(&h.window(id), true, true);
+    let popup = h.request(Request::Popup(id, 10, 10, None));
+    let root = h.window(id).toplevel().unwrap().wl_surface().clone();
+    let origin = popup_origin(&h, &root, popup);
+    let target = origin.to_f64() + Point::from((10.0, 10.0));
+    let delta = target - h.state.pointer_location;
+    motion(&mut h, delta.x, delta.y);
+    h.request(Request::Sync);
+    assert_eq!(
+        h.state
+            .seat
+            .get_pointer()
+            .unwrap()
+            .current_focus()
+            .unwrap()
+            .id()
+            .protocol_id(),
+        popup
+    );
+    h.events.lock().unwrap().keyboard_focus.clear();
+    h.events.lock().unwrap().buttons.clear();
+    button(&mut h, 0x110, true);
+    button(&mut h, 0x110, false);
+    h.request(Request::Sync);
+    assert_eq!(
+        h.focus_id(),
+        Some(id),
+        "pointer leaf must not become keyboard focus without a popup grab"
+    );
+    assert!(h.events.lock().unwrap().keyboard_focus.is_empty());
+    assert_eq!(
+        h.events.lock().unwrap().buttons,
+        vec![(0x110, true), (0x110, false)]
+    );
+}
 fn menu_serial(h: &mut Harness) -> u32 {
     button(h, 0x111, true);
     h.request(Request::Sync);
@@ -235,6 +275,43 @@ fn nested_popups_route_input_and_outside_click_does_not_click_through() {
     button(&mut h, 0x110, false);
     h.request(Request::Sync);
     assert_eq!(h.focus_id(), Some(other));
+}
+
+#[test]
+fn floating_menu_item_click_delivers_press_and_release_with_geometry_insets() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    h.state.toggle_floating();
+    float_at(&mut h, id, 260.0, 180.0);
+    h.request(Request::Geometry(id, 12, 8, 40, 40));
+    let root = h.window(id).toplevel().unwrap().wl_surface().clone();
+    point_at_window(&mut h, id);
+    let serial = menu_serial(&mut h);
+    let popup = h.request(Request::Popup(id, 20, 20, Some(serial)));
+    h.request(Request::Geometry(popup, 8, 8, 32, 16));
+    let surface = popup_surface(&h, &root, popup);
+    let offset = PopupManager::popups_for_surface(&root)
+        .find(|(p, _)| p.wl_surface() == &surface)
+        .unwrap()
+        .1;
+    let target = (h.state.space.element_location(&h.window(id)).unwrap() + offset
+        - Point::from((8, 8)))
+    .to_f64()
+        + Point::from((16.0, 16.0));
+    let delta = target - h.state.pointer_location;
+    motion(&mut h, delta.x, delta.y);
+    h.request(Request::Sync);
+    assert_eq!(h.state.surface_under(target).unwrap().0, surface);
+    h.events.lock().unwrap().buttons.clear();
+    button(&mut h, 0x110, true);
+    button(&mut h, 0x110, false);
+    h.request(Request::Sync);
+    assert_eq!(
+        h.events.lock().unwrap().buttons,
+        vec![(0x110, true), (0x110, false)]
+    );
+    assert!(h.state.popups.is_grabbed());
+    assert!(h.events.lock().unwrap().popup_done.is_empty());
 }
 
 #[test]

@@ -7,4 +7,5 @@ pub(crate) mod frame;
 pub mod headless_backend;
 mod output_lifecycle;
 pub(crate) mod runtime;
+mod session_environment;
 pub mod winit_backend;

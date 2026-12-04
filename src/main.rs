@@ -103,7 +103,7 @@ fn main() {
             }
         }
         cli::Backend::Winit => backend::winit_backend::run(config),
-        cli::Backend::Drm => backend::drm_backend::run(config),
+        cli::Backend::Drm => backend::drm_backend::run(config, options.session),
         cli::Backend::Auto => unreachable!(),
     }
 }

@@ -19,12 +19,16 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **135 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前开发版本有 **150 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
 实际键盘焦点与所属主窗口分开，输入法转发也记录准确事件凭证。设计与实机验收见
 [光标与菜单](CURSOR-POPUPS.md)。
+
+跨进程文件选择对话框通过 xdg-foreign-v2 关联父窗口，沿用相同的工作区、屏幕与
+叠放管理。普通菜单点击保持根窗口键盘焦点，避免 Firefox 提前关闭菜单。
+新候选的验证、启动和回退方式见 [对话框与菜单](DIALOG-MENU.md)。
 
 三个后端共享实际 EGL 设备与 DMA-BUF 导入能力的反馈发布，帮助客户端选择正确的
 GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详见 [GPU.md](GPU.md)。
@@ -51,6 +55,10 @@ GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详�
 已接入 xdg-activation：合法请求可以聚焦已有窗口的工作区与屏幕，尚未映射窗口在
 映射后兑现一次激活意图；凭证限制有效期与数量，锁屏/暂停后不能重放。新候选版本
 位于 `/home/jzy/code/lingxi-window-behavior-20261204`，设计与试用见 [WINDOW-BEHAVIOR.md](WINDOW-BEHAVIOR.md)。
+
+Super 鼠标手势与原生请求现在统一解析子表面的所属窗口，支持浏览器的渲染子表面。
+TTY 原生会话可用 `--drm --session` 把实际 Wayland socket 导出到 D-Bus/systemd 用户
+服务，帮助 portal 获得显示环境；嵌套/离屏不导出。见 [会话环境与手势修复](SESSION-ENV.md)。
 
 ## 架构
 

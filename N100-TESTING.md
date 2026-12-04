@@ -12,6 +12,97 @@ The original `.bak2` files remain intact; persistent backup:
 isolated Git worktree during validation. Accepted source changes are integrated
 into main separately, without replacing the current executable.
 
+## Cross-process dialogs and ungrabbed menu input — 2026-12-04
+
+Acceptance: the user restarted the candidate and confirmed the floating Ctrl+O
+dialog and Firefox menu actions work, then requested committing all candidate
+changes to main. The pointer/session changes are included. Physical dual-monitor
+testing remains deferred until another monitor is available.
+
+The user confirmed Ctrl+O works after the earlier session environment repair.
+Remaining symptoms: the portal chooser appears under a floating Firefox, and
+hamburger menu actions do nothing. The current worktree is on
+`codex/dialog-menu-20261204`, retaining every pointer/session change based on
+main `861db2b`. Main integration and a running desktop restart are separate.
+
+The portal reported `Failed to associate portal window with parent window` and
+`Unhandled parent window type`; no foreign globals existed. Added xdg-foreign-v2
+with a protocol adapter feeding the existing WindowPolicy. Parent attachment
+before/after mapping shares workspace/output placement and descendant stacking.
+Explicit user placement is retained; handles and all related imports are revoked
+on object/toplevel/surface destruction. The N100 GTK library exposes both v2
+exporter/importer interfaces. A protocol test exposed a self-parent deadlock in
+Smithay 0.7's dispatcher, so shell validation runs outside surface locks. This
+adapter also tracks multiple children per handle rather than a single child.
+
+An independent Firefox 161 profile reproduced Settings clicks failing. The
+pointer hit the popup with correct coordinates, but the compositor moved keyboard
+focus from root to popup before button press. Firefox destroyed the popup and
+received release on its root. Ordinary click focus now selects the root while
+pointer events still select the hit leaf; explicit popup grabs retain their focus.
+The new protocol case fails before the fix; the actual browser trial opens the
+Settings page afterward. Production logic has no Firefox/toolkit/hardware name
+conditions.
+
+All **150 tests pass**: 135 main/protocol/GPU/IME/application tests and 15 algorithms,
+including all ignored environment tests run sequentially on N100. Six new foreign
+cases cover separate clients, early/late attachment, negative/secondary outputs,
+hidden parents, explicit placement, invalid handles, self-parent rejection,
+revocation and multiple dialogs sharing a handle. Existing nested popup,
+hardware-rendering, input-method and frame scheduling cases pass. Fmt and Clippy
+correctness/suspicious pass; advisory style warnings remain.
+
+Artifacts: `/home/jzy/code/lingxi-dialog-menu-validation-20261204`.
+Optimized release and configuration checks pass; candidate SHA-256:
+`07348618e22f5f1bf610bbff4559dc88b923d622136e9319332fb2c2a22e7061`.
+During automated validation, the live process remained on ac1; main and Feibai
+binary hashes were unchanged.
+The previous ac1 binary is separately preserved at
+`/home/jzy/code/lingxi-pointer-session-validation-20261204/baseline-ac1/lingxi`;
+its full source including untracked files is archived locally. The new source
+includes every earlier candidate change. No system packages or Feibai source
+were modified. The user subsequently confirmed real Ctrl+O stacking after restart.
+Physical dual-monitor testing remains deferred. See DIALOG-MENU.md
+for startup and rollback instructions.
+
+## Render-subsurface gestures and native session environment — 2026-12-04
+
+Worktree `/home/jzy/code/lingxi-pointer-session-20261204`, branch
+`codex/pointer-session-20261204`, based on main `861db2b`. The user reports that
+native dragging/resizing, maximize and fullscreen work on the previous candidate.
+Launching Firefox opens a new window on the current workspace, which the user
+explicitly prefers. This behavior is retained; explicit xdg activation remains
+separate from ordinary creation.
+
+Super mouse gestures were reproduced failing when a real client subsurface was
+hit; the old direct root registry lookup returned no window. The fix uses the
+existing surface_window ownership resolver. Two new real Wayland tests cover
+Super move/resize without leaking buttons and native subsurface dragging with
+its complete button pair. The window model/input coordinate chain is unchanged.
+
+Ctrl+O correlated with xdg-desktop-portal-gtk failing because the user service
+activation environment lacked WAYLAND_DISPLAY. Current N100 D-Bus/systemd user
+environment was updated and the failed GTK portal reset/started. It is active,
+and a public Settings.Read request succeeds. No packages were installed and the
+live compositor/browser were not restarted; actual Ctrl+O retry remains manual.
+
+The candidate adds explicit --drm --session export, after the Wayland socket is
+registered and before autostart. A dedicated adapter invokes the existing helper
+with literal argv, exports only session display/type/desktop values, bounds startup
+waiting to two seconds and reaps timeout failures. Headless/winit/default starts
+and configuration checks do not export. Three isolated helper tests and a CLI
+scope test run without changing the real user service environment.
+
+All **141 tests pass**: 126 main/protocol/GPU/input-method tests and 15 algorithms.
+Validation artifacts: `/home/jzy/code/lingxi-pointer-session-validation-20261204`.
+Architecture and manual startup are documented in SESSION-ENV.md.
+Format, all-target, Clippy correctness/suspicious and release configuration checks
+pass; advisory warnings remain. A 30-second isolated Firefox/Alacritty trial retains
+both mapped clients with 308 dispatches. Idle and callback pacing retain the
+previous one-draw idle and 178-callback/two-draw results. Release SHA-256:
+`ac1e63ed25b02210ecd945c193a9b911fe8c5ea8c5c614892795b5c225c3bfc2`.
+
+
 ## Native window behavior and activation — 2026-12-04
 
 The accepted multi-output change was committed as `3972970` and fast-forwarded

@@ -504,3 +504,93 @@ fn acknowledged_maximize_commits_and_unchanged_layout_do_not_reconfigure_clients
     );
     h.state.validate_model().unwrap();
 }
+
+#[test]
+fn super_mouse_gestures_resolve_render_subsurface_to_owning_toplevel() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    float(&mut h, id, 200.0, 160.0);
+    let child = h.request(Request::Subsurface(id));
+    let point = |h: &mut Harness| {
+        let origin = h
+            .state
+            .window_surface_origin(&h.window(id))
+            .unwrap()
+            .to_f64();
+        let target = origin + Point::from((28.0, 28.0));
+        let delta = target - h.state.pointer_location;
+        motion(h, delta.x, delta.y);
+        h.request(Request::Sync);
+        assert_eq!(
+            h.state.surface_under(target).unwrap().0.id().protocol_id(),
+            child
+        );
+    };
+    point(&mut h);
+    h.events.lock().unwrap().buttons.clear();
+    key(&mut h, 125, true);
+    button(&mut h, 0x110, true);
+    assert!(
+        h.state.controls.gesture.is_some(),
+        "Super click on GPU/render subsurface must select its owning window"
+    );
+    motion(&mut h, 60.0, 30.0);
+    button(&mut h, 0x110, false);
+    key(&mut h, 125, false);
+    let geo = h.state.floating_geo(&h.window(id)).unwrap();
+    assert_eq!((geo.x, geo.y), (260.0, 190.0));
+    point(&mut h);
+    key(&mut h, 125, true);
+    button(&mut h, 0x111, true);
+    assert!(h.state.controls.gesture.is_some());
+    motion(&mut h, -40.0, -30.0);
+    button(&mut h, 0x111, false);
+    key(&mut h, 125, false);
+    let resized = h.state.floating_geo(&h.window(id)).unwrap();
+    assert_eq!(
+        (resized.width, resized.height),
+        (geo.width + 40.0, geo.height + 30.0)
+    );
+    h.request(Request::Sync);
+    assert!(
+        h.events.lock().unwrap().buttons.is_empty(),
+        "consumed Super gesture buttons must not reach child surface"
+    );
+    h.state.validate_model().unwrap();
+}
+
+#[test]
+fn native_drag_from_subsurface_keeps_its_delivered_button_pair() {
+    let mut h = Harness::new();
+    let id = h.request(Request::Create(true));
+    float(&mut h, id, 200.0, 160.0);
+    h.request(Request::Subsurface(id));
+    let target = h
+        .state
+        .window_surface_origin(&h.window(id))
+        .unwrap()
+        .to_f64()
+        + Point::from((28.0, 28.0));
+    let delta = target - h.state.pointer_location;
+    motion(&mut h, delta.x, delta.y);
+    button(&mut h, 0x110, true);
+    h.request(Request::Sync);
+    h.request(Request::NativeGesture(id, None, None));
+    assert!(
+        h.state
+            .controls
+            .gesture
+            .as_ref()
+            .is_some_and(|g| g.client_initiated)
+    );
+    motion(&mut h, 40.0, 20.0);
+    button(&mut h, 0x110, false);
+    h.request(Request::Sync);
+    assert_eq!(
+        h.events.lock().unwrap().buttons,
+        vec![(0x110, true), (0x110, false)]
+    );
+    let geo = h.state.floating_geo(&h.window(id)).unwrap();
+    assert_eq!((geo.x, geo.y), (240.0, 180.0));
+    h.state.validate_model().unwrap();
+}

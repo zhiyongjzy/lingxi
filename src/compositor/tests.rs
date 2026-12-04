@@ -2,6 +2,10 @@
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "firefox_tests.rs"]
+mod firefox;
+#[path = "foreign_dialog_tests.rs"]
+mod foreign_dialog;
 #[path = "multi_output_tests.rs"]
 mod multi_output;
 #[path = "output_tests.rs"]
@@ -24,7 +28,7 @@ use wayland_client::{
     globals::{GlobalListContents, registry_queue_init},
     protocol::{
         wl_buffer, wl_compositor, wl_keyboard, wl_output, wl_pointer, wl_registry, wl_seat, wl_shm,
-        wl_shm_pool, wl_surface,
+        wl_shm_pool, wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::wp::cursor_shape::v1::client::{
@@ -38,6 +42,9 @@ use wayland_protocols::wp::text_input::zv3::client::{
     zwp_text_input_manager_v3, zwp_text_input_v3,
 };
 use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
+use wayland_protocols::xdg::foreign::zv2::client::{
+    zxdg_exported_v2, zxdg_exporter_v2, zxdg_imported_v2, zxdg_importer_v2,
+};
 use wayland_protocols_misc::zwp_input_method_v2::client::zwp_input_method_manager_v2;
 use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
     zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1,
@@ -53,7 +60,10 @@ enum Request {
     Paint(u32, [u8; 4]),
     Fullscreen(u32, Option<u32>),
     Parent(u32, Option<u32>),
+    Export(u32),
+    RevokeExport(u32),
     Maximize(u32, bool),
+    Subsurface(u32),
     NativeGesture(u32, Option<xdg_toplevel::ResizeEdge>, Option<u32>),
     ActivationToken(Option<u32>, Option<u32>),
     Activate(u32),
@@ -313,7 +323,39 @@ struct ProtocolEvents {
     text_focus: Vec<(u32, bool)>,
     registry_added: Vec<(u32, String)>,
     registry_removed: Vec<u32>,
+    foreign_handles: Vec<String>,
+    foreign_destroyed: usize,
     layer_closed: Vec<u32>,
+}
+delegate_noop!(TestClient: ignore zxdg_exporter_v2::ZxdgExporterV2);
+delegate_noop!(TestClient: ignore zxdg_importer_v2::ZxdgImporterV2);
+impl Dispatch<zxdg_exported_v2::ZxdgExportedV2, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_exported_v2::ZxdgExportedV2,
+        event: zxdg_exported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let zxdg_exported_v2::Event::Handle { handle } = event {
+            state.events.lock().unwrap().foreign_handles.push(handle);
+        }
+    }
+}
+impl Dispatch<zxdg_imported_v2::ZxdgImportedV2, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_imported_v2::ZxdgImportedV2,
+        event: zxdg_imported_v2::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if matches!(event, zxdg_imported_v2::Event::Destroyed) {
+            state.events.lock().unwrap().foreign_destroyed += 1;
+        }
+    }
 }
 impl Dispatch<wl_keyboard::WlKeyboard, ()> for TestClient {
     fn event(
@@ -533,6 +575,8 @@ impl Dispatch<xdg_activation_token_v1::XdgActivationTokenV1, ()> for TestClient 
         }
     }
 }
+delegate_noop!(TestClient: ignore wl_subcompositor::WlSubcompositor);
+delegate_noop!(TestClient: ignore wl_subsurface::WlSubsurface);
 delegate_noop!(TestClient: ignore wl_seat::WlSeat);
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for TestClient {
     fn event(
@@ -664,6 +708,9 @@ impl Harness {
                 .unwrap();
             let qh = queue.handle();
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
+            let subcompositor: wl_subcompositor::WlSubcompositor =
+                globals.bind(&qh, 1..=1, ()).unwrap();
+            let mut subsurfaces = Vec::new();
             let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
             let _keyboard = seat.get_keyboard(&qh, ());
             let pointer = seat.get_pointer(&qh, ());
@@ -684,6 +731,8 @@ impl Harness {
                 globals.bind(&qh, 1..=4, ()).unwrap();
             let mut layers = HashMap::<u32, ClientLayer>::new();
             let mut windows = HashMap::<u32, ClientWindow>::new();
+            let exporter: zxdg_exporter_v2::ZxdgExporterV2 = globals.bind(&qh, 1..=1, ()).unwrap();
+            let mut exports = HashMap::<u32, zxdg_exported_v2::ZxdgExportedV2>::new();
             let mut popups = HashMap::<u32, ClientPopup>::new();
             let make_positioner = |x: i32, y: i32| {
                 let positioner = wm.create_positioner(&qh, ());
@@ -794,11 +843,39 @@ impl Harness {
                         windows[&id].top.set_fullscreen(output.as_ref());
                         id
                     }
+                    Request::Subsurface(parent) => {
+                        let surface = compositor.create_surface(&qh, ());
+                        let subsurface = subcompositor.get_subsurface(
+                            &surface,
+                            &windows[&parent].surface,
+                            &qh,
+                            (),
+                        );
+                        subsurface.set_position(8, 8);
+                        subsurface.set_desync();
+                        let buffer = shm_buffer(&shm, &qh, (32, 32));
+                        surface.attach(Some(&buffer), 0, 0);
+                        surface.damage(0, 0, 32, 32);
+                        surface.commit();
+                        windows[&parent].surface.commit();
+                        let id = surface.id().protocol_id();
+                        subsurfaces.push((surface, subsurface, buffer));
+                        id
+                    }
                     Request::Parent(id, parent) => {
                         windows[&id]
                             .top
                             .set_parent(parent.map(|p| &windows[&p].top));
                         windows[&id].surface.commit();
+                        id
+                    }
+                    Request::Export(id) => {
+                        exports
+                            .insert(id, exporter.export_toplevel(&windows[&id].surface, &qh, ()));
+                        id
+                    }
+                    Request::RevokeExport(id) => {
+                        exports.remove(&id).unwrap().destroy();
                         id
                     }
                     Request::Maximize(id, enabled) => {
@@ -861,9 +938,14 @@ impl Harness {
                         id
                     }
                     Request::Geometry(id, x, y, width, height) => {
-                        let w = &windows[&id];
-                        w.xdg.set_window_geometry(x, y, width, height);
-                        w.surface.commit();
+                        if let Some(w) = windows.get(&id) {
+                            w.xdg.set_window_geometry(x, y, width, height);
+                            w.surface.commit();
+                        } else {
+                            let popup = &popups[&id];
+                            popup.xdg.set_window_geometry(x, y, width, height);
+                            popup.surface.commit();
+                        }
                         id
                     }
                     Request::WantText(enabled) => {
@@ -2380,6 +2462,10 @@ fn feibai_native_composition_focus_forwarding_and_candidate_placement() {
 }
 
 fn capture_input_method_scene(h: &Harness, directory: &std::path::Path) {
+    capture_scene(h, &directory.join("feibai-candidates.ppm"));
+}
+
+fn capture_scene(h: &Harness, path: &std::path::Path) {
     use smithay::backend::{
         allocator::{Fourcc, gbm::GbmDevice},
         egl::{EGLContext, EGLDisplay},
@@ -2434,8 +2520,8 @@ fn capture_input_method_scene(h: &Harness, directory: &std::path::Path) {
     for pixel in pixels.chunks_exact(4) {
         ppm.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
-    std::fs::create_dir_all(directory).unwrap();
-    std::fs::write(directory.join("feibai-candidates.ppm"), ppm).unwrap();
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, ppm).unwrap();
 }
 
 #[test]

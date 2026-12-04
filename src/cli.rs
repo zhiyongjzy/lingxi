@@ -13,6 +13,7 @@ pub struct Options {
     pub backend: Backend,
     pub config: Option<PathBuf>,
     pub no_autostart: bool,
+    pub session: bool,
     pub check_config: bool,
     pub list_keybinds: bool,
     pub exit_after: Option<Duration>,
@@ -28,6 +29,7 @@ pub enum Command {
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
+--drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
 Headless uses a GPU render node and does not take over a monitor or TTY.";
 
@@ -36,6 +38,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         backend: Backend::Auto,
         config: None,
         no_autostart: false,
+        session: false,
         check_config: false,
         list_keybinds: false,
         exit_after: None,
@@ -61,6 +64,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             }
             "--config" => options.config = Some(take_value(&mut args, &arg)?.into()),
             "--no-autostart" => options.no_autostart = true,
+            "--session" => options.session = true,
             "--list-keybinds" => options.list_keybinds = true,
             "--check-config" => options.check_config = true,
             "--snapshot" => {
@@ -99,6 +103,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
             _ => return Err(format!("Unknown option: {arg}")),
         }
     }
+    if options.session && options.backend != Backend::Drm {
+        return Err("--session requires --drm".into());
+    }
     if headless_option && options.backend != Backend::Headless {
         return Err("GPU capture/timeout options require --headless".into());
     }
@@ -132,6 +139,20 @@ mod tests {
             assert!(parse(args(s)).is_err(), "{s}");
         }
         assert!(matches!(parse(args("--help")).unwrap(), Command::Help));
+    }
+    #[test]
+    fn session_export_is_explicit_and_native_only() {
+        for line in ["--session", "--winit --session", "--headless --session"] {
+            assert!(parse(args(line)).is_err());
+        }
+        let Command::Run(options) = parse(args("--drm --session --no-autostart")).unwrap() else {
+            panic!()
+        };
+        assert!(options.session && options.no_autostart);
+        let Command::Run(options) = parse(args("--drm")).unwrap() else {
+            panic!()
+        };
+        assert!(!options.session);
     }
     #[test]
     fn headless_is_isolated_and_parses_capture_options() {

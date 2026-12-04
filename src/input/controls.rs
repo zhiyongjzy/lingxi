@@ -507,7 +507,7 @@ impl LingxiState {
         let Some((surface, _)) = self.surface_under(self.pointer_location) else {
             return;
         };
-        let Some(window) = self.window_for_surface(&surface) else {
+        let Some(window) = self.surface_window(&surface) else {
             return;
         };
         self.begin_window_gesture(&window, action, button, serial, None, false);

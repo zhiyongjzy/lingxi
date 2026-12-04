@@ -873,7 +873,11 @@ impl LingxiState {
                     self.focused_output = Some(output);
                 }
                 let under = self.surface_under(self.pointer_location);
-                let focus = under.as_ref().map(|(s, _)| s.clone());
+                // Pointer focus is the hit leaf, but an ordinary click selects
+                // its owning window. Entering an ungrabbed menu with the keyboard
+                // can make a toolkit dismiss it before processing the button.
+                // Explicit PopupKeyboardGrab continues to choose its own focus.
+                let focus = under.as_ref().map(|(s, _)| self.surface_root(s));
                 let accepts_keyboard = focus.as_ref().is_none_or(|surface| {
                     for output in self.space.outputs() {
                         let map = layer_map_for_output(output);

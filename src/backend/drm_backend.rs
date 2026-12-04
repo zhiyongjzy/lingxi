@@ -114,7 +114,7 @@ pub(crate) fn drain_old_events(device: &DrmDevice) -> std::io::Result<()> {
 }
 
 /// 运行 DRM 后端
-pub fn run(config: crate::config::LingxiConfig) {
+pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     eprintln!("[DRM] >>> run() 进入");
     info!("启动 DRM/KMS 后端 (直接 TTY 模式)");
 
@@ -316,6 +316,12 @@ pub fn run(config: crate::config::LingxiConfig) {
             super::runtime::accept_client(&data.state, &data.display, client_stream);
         })
         .expect("Failed to register socket");
+    if export_session {
+        match super::session_environment::export(&socket_name) {
+            Ok(()) => info!("Native session environment exported for user services"),
+            Err(error) => tracing::warn!(%error,"User service environment export failed"),
+        }
+    }
 
     // 10. 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
     spawn_autostart(&mut state);

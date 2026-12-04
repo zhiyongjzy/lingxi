@@ -51,6 +51,10 @@ impl CompositorHandler for LingxiState {
         &client.get_data::<ClientState>().unwrap().compositor_state
     }
 
+    fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_foreign_surface(surface);
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         // Capture the assignment before the SDK consumes it; sample actual client
         // geometry before initial placement and configure, on the same commit.
@@ -253,6 +257,7 @@ impl XdgShellHandler for LingxiState {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        self.forget_foreign_surface(surface.wl_surface());
         if let Some(window) = self.window_for_surface(surface.wl_surface()) {
             if self.is_mapped(&window) {
                 self.unmap_window(&window);

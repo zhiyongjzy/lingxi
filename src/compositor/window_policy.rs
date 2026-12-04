@@ -58,18 +58,60 @@ impl LingxiState {
         let parent = parent
             .filter(|_| valid)
             .and_then(|window| self.window_id(&window));
+        let automatically_place = parent.is_some()
+            && self.is_mapped(window)
+            && self
+                .window_policy(window)
+                .is_some_and(|p| p.parent != parent && p.initialized && !p.explicit_placement);
         if let Some(policy) = self.window_policy_mut(window) {
             policy.parent = parent;
         }
-        if self.is_mapped(window)
-            && parent.is_some()
-            && self
-                .window_policy(window)
-                .is_some_and(|p| p.initialized && !p.explicit_placement && !p.floating)
-        {
-            self.set_window_floating(window, true, false);
+        if automatically_place {
+            let parent = self.known_window(parent.unwrap()).unwrap();
+            self.place_attached_dialog(window, &parent);
+        }
+        if self.is_mapped(window) {
+            self.relayout();
+            let hidden_focus = self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .and_then(|surface| self.surface_window(&surface))
+                .is_some_and(|window| !self.is_visible(&window));
+            if hidden_focus {
+                self.restore_workspace_focus();
+                self.clear_pointer_focus();
+            }
         }
         self.mark_dirty();
+    }
+    /// A portal may attach its parent after its first buffered commit. Reuse
+    /// ordinary transfers so ownership, focus and layout entries remain coherent.
+    fn place_attached_dialog(&mut self, window: &Window, parent: &Window) {
+        let size = window.geometry().size;
+        let maximized = self.window_policy(window).is_some_and(|p| p.maximized);
+        self.move_window_to_workspace(window, self.workspace_of(parent).unwrap());
+        if let Some(output) = self.window_output_id(parent) {
+            self.move_window_to_output(window, output, false);
+        }
+        self.set_window_floating(window, true, false);
+        let area = self.usable_area_for(self.window_output_id(window));
+        let parent_geo = self.window_screen_geometry(parent);
+        let width = (size.w as f64).max(1.0).min(area.width);
+        let height = (size.h as f64).max(1.0).min(area.height);
+        self.set_floating_geo(
+            window,
+            WindowGeometry {
+                x: parent_geo.loc.x as f64 + (parent_geo.size.w as f64 - width) / 2.0,
+                y: parent_geo.loc.y as f64 + (parent_geo.size.h as f64 - height) / 2.0,
+                width,
+                height,
+            },
+            true,
+        );
+        if maximized {
+            self.set_maximized(window, true);
+        }
     }
     pub(crate) fn initialize_window_policy(&mut self, window: &Window) {
         self.refresh_window_parent(window);
