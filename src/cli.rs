@@ -25,15 +25,21 @@ pub enum Command {
     Help,
     Version,
     Run(Options),
+    Message(crate::control::ipc::MessageOptions),
 }
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
+       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
 Headless uses a GPU render node and does not take over a monitor or TTY.";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let collected: Vec<_> = args.into_iter().collect();
+    if collected.first().is_some_and(|arg| arg == "msg") {
+        return parse_message(collected.into_iter().skip(1));
+    }
     let mut options = Options {
         backend: Backend::Auto,
         config: None,
@@ -46,7 +52,7 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         render_node: "/dev/dri/renderD128".into(),
         size: (1280, 720),
     };
-    let mut args = args.into_iter();
+    let mut args = collected.into_iter();
     let mut headless_option = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -113,6 +119,32 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         options.no_autostart = true;
     }
     Ok(Command::Run(options))
+}
+
+fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
+    let mut socket = std::env::var_os("LINGXI_SOCKET").map(PathBuf::from);
+    let mut json = false;
+    let mut command = None;
+    let mut args = args.into_iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--socket" => socket = Some(take_value(&mut args, &arg)?.into()),
+            "--json" => json = true,
+            "--help" | "-h" => return Ok(Command::Help),
+            "state" | "windows" | "workspaces" | "outputs" | "focused-window" | "config"
+            | "version" | "reload" => {
+                if command.replace(arg).is_some() {
+                    return Err("Choose one IPC command".into());
+                }
+            }
+            _ => return Err(format!("Unknown IPC option: {arg}")),
+        }
+    }
+    Ok(Command::Message(crate::control::ipc::MessageOptions {
+        socket: socket.ok_or("Set LINGXI_SOCKET or provide --socket PATH")?,
+        command: command.ok_or("Expected an IPC command")?,
+        json,
+    }))
 }
 
 fn take_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {

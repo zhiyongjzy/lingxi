@@ -83,6 +83,31 @@ pub(crate) struct CrtcCandidate<T> {
     pub compatible: Vec<T>,
     pub preferred: Option<T>,
 }
+/// Disabled connectors cannot consume a CRTC before enabled rules are applied.
+pub(crate) fn assign_enabled_crtcs<T: Copy + Eq + Hash>(
+    candidates: &[CrtcCandidate<T>],
+    enabled: &[bool],
+) -> Vec<Option<T>> {
+    assert_eq!(candidates.len(), enabled.len());
+    let indices = enabled
+        .iter()
+        .enumerate()
+        .filter_map(|(i, enabled)| enabled.then_some(i))
+        .collect::<Vec<_>>();
+    let selected = indices
+        .iter()
+        .map(|i| CrtcCandidate {
+            compatible: candidates[*i].compatible.clone(),
+            preferred: candidates[*i].preferred,
+        })
+        .collect::<Vec<_>>();
+    let allocated = assign_crtcs(&selected);
+    let mut result = vec![None; candidates.len()];
+    for (i, allocation) in indices.into_iter().zip(allocated) {
+        result[i] = allocation;
+    }
+    result
+}
 
 /// Maximum bipartite matching with stable preferences. Prefer free compatible
 /// controllers, then augment paths when a connector has fewer choices.
@@ -135,6 +160,31 @@ pub(crate) fn assign_crtcs<T: Copy + Eq + Hash>(candidates: &[CrtcCandidate<T>])
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn disabling_a_connector_releases_its_crtc_to_an_enabled_connector() {
+        let candidates = vec![
+            CrtcCandidate {
+                compatible: vec![1],
+                preferred: Some(1),
+            },
+            CrtcCandidate {
+                compatible: vec![1],
+                preferred: None,
+            },
+        ];
+        assert_eq!(
+            assign_enabled_crtcs(&candidates, &[false, true]),
+            vec![None, Some(1)]
+        );
+        assert_eq!(
+            assign_enabled_crtcs(&candidates, &[true, false]),
+            vec![Some(1), None]
+        );
+        assert_eq!(
+            assign_enabled_crtcs(&candidates, &[false, false]),
+            vec![None, None]
+        );
+    }
     #[test]
     fn constrained_connector_can_reassign_an_earlier_flexible_one() {
         let c = [

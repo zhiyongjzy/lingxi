@@ -1,8 +1,9 @@
 //! 灵犀配置系统
 
 use serde::Deserialize;
+pub mod outputs;
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct LingxiConfig {
     #[serde(default)]
@@ -18,14 +19,18 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub input_method: InputMethodConfig,
     #[serde(default)]
+    pub outputs: Vec<outputs::OutputConfig>,
+    #[serde(default)]
     pub clear_default_binds: bool,
     #[serde(default)]
     pub binds: Vec<KeyBind>,
     #[serde(skip)]
     pub no_autostart: bool,
+    #[serde(skip)]
+    pub source_path: Option<std::path::PathBuf>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct KeyBind {
     pub keys: String,        // e.g. "Super+Shift+1"
@@ -33,7 +38,7 @@ pub struct KeyBind {
     pub arg: Option<String>, // command to exec, workspace number, etc.
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputMethodConfig {
     /// Direct executable paths; no process names, shell commands or app_id.
@@ -41,7 +46,7 @@ pub struct InputMethodConfig {
 }
 
 /// Input settings are independent of application key repeat.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputConfig {
     pub resize_step: u32,
@@ -63,7 +68,7 @@ impl Default for InputConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct GeneralConfig {
     pub border_size: u32,
@@ -87,7 +92,7 @@ impl Default for GeneralConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct AnimationConfig {
     pub enabled: bool,
@@ -107,7 +112,7 @@ impl Default for AnimationConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct LayoutConfig {
     pub split_ratio: f64,
@@ -119,7 +124,7 @@ impl Default for LayoutConfig {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(default, deny_unknown_fields)]
 pub struct DecorationConfig {
     pub rounding: u32,
@@ -159,9 +164,11 @@ impl Default for LingxiConfig {
             decoration: DecorationConfig::default(),
             input: InputConfig::default(),
             input_method: InputMethodConfig::default(),
+            outputs: Vec::new(),
             clear_default_binds: false,
             binds: default_binds(),
             no_autostart: false,
+            source_path: None,
         }
     }
 }
@@ -325,17 +332,42 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
 impl LingxiConfig {
     pub fn load() -> Result<Self, String> {
         let path = dirs_config_path();
-        match std::fs::read_to_string(&path) {
-            Ok(content) => Self::parse(&content),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(error) => Err(format!("{path}: {error}")),
+        if !path.exists() {
+            return Ok(Self {
+                source_path: Some(path),
+                ..Self::default()
+            });
         }
+        Self::load_path(&path)
     }
 
     pub fn load_path(path: &std::path::Path) -> Result<Self, String> {
-        let content =
-            std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Self::parse(&content)
+        use std::io::Read;
+        use std::os::unix::fs::OpenOptionsExt;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?;
+        if !file.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Configuration must be a regular file".into());
+        }
+        let mut content = String::new();
+        file.take(65_537)
+            .read_to_string(&mut content)
+            .map_err(|e| e.to_string())?;
+        if content.len() > 65_536 {
+            return Err("Configuration exceeds 64 KiB".into());
+        }
+        let mut config = Self::parse(&content)?;
+        config.source_path = Some(if path.is_absolute() {
+            path.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| e.to_string())?
+                .join(path)
+        });
+        Ok(config)
     }
 
     pub fn parse(content: &str) -> Result<Self, String> {
@@ -375,6 +407,20 @@ impl LingxiConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        if !self.layout.split_ratio.is_finite() || !(0.1..=0.9).contains(&self.layout.split_ratio) {
+            return Err("layout.split_ratio must be between 0.1 and 0.9".into());
+        }
+        outputs::validate_rules(&self.outputs)?;
+        if [
+            self.animations.window_open_ms,
+            self.animations.window_close_ms,
+            self.animations.workspace_switch_ms,
+        ]
+        .iter()
+        .any(|v| *v > 60_000)
+        {
+            return Err("Animation duration must not exceed 60 seconds".into());
+        }
         if !(1..=500).contains(&self.input.resize_step)
             || !(1..=1000).contains(&self.input.move_step)
             || !(100..=2000).contains(&self.input.repeat_delay_ms)
@@ -454,9 +500,17 @@ impl LingxiConfig {
     }
 }
 
-fn dirs_config_path() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
-    format!("{home}/.config/lingxi/lingxi.toml")
+fn dirs_config_path() -> std::path::PathBuf {
+    let config_dir = std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .unwrap_or_else(|| {
+            std::env::var_os("HOME")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| "/tmp".into())
+                .join(".config")
+        });
+    config_dir.join("lingxi/lingxi.toml")
 }
 
 #[cfg(test)]

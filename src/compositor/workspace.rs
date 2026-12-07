@@ -47,6 +47,13 @@ impl OutputLayout {
 }
 
 impl Workspace {
+    pub(crate) fn configure_layout_defaults(&mut self, split_ratio: f64, inner_gap: f64) {
+        self.split_ratio = split_ratio;
+        self.inner_gap = inner_gap;
+        for layout in self.layouts.values_mut() {
+            layout.layout.set_defaults(split_ratio, inner_gap);
+        }
+    }
     pub fn new(split_ratio: f64, inner_gap: f64) -> Self {
         let mut layouts = HashMap::new();
         layouts.insert(None, OutputLayout::new(split_ratio, inner_gap));

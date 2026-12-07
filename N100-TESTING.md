@@ -12,6 +12,14 @@ The original `.bak2` files remain intact; persistent backup:
 isolated Git worktree during validation. Accepted source changes are integrated
 into main separately, without replacing the current executable.
 
+## 运行时配置、IPC 和输出规则 — 2026-12-04
+
+基线 cfc85a7；开发分支 codex/runtime-config-20261204，worktree `/home/jzy/code/lingxi-runtime-config-20261204`。提供每实例私有 Unix socket、只读查询、完整候选配置校验/重载，以及按连接器的显示模式/启停/缩放/旋转/位置规则。IO 与解析线程通过 Calloop 类型化命令桥接，主线程独占修改模型，慢客户端/超时请求仍计全局未完成预算，空闲不轮询。
+
+完整 **177 tests passed，0 failed，0 ignored**（162 main/GPU/IME/Firefox + 15 algorithms）；fmt/all-target Clippy correctness/suspicious、优化发布构建和配置检查通过。新 wl_compositor-v6 preferred-buffer 通知与 fractional-scale、晚建 popup/cursor/IME、winit flip、按键释放、动画关闭、隐藏窗口、错误配置及设备准备故障都有回归。connected 能力先完整读取，启用子集再分配 CRTC。硬件失败无法承诺旧资源永在：先回滚旧计划，回滚也失败则保留旧配置/revision、撤无效输出并进入既有恢复路径。
+
+真实 Alacritty 端到端验收两轮通过，最终 release hash：`b91f772c93c4bfa572ef9a4dd4d0851d7a32df9bca272d46183c5a6a4d93dccf`。记录 `/home/jzy/code/lingxi-runtime-config-review-20261204`，脚本 `scripts/config-smoke.py`。主分支和旧二进制保留，真实双屏、物理模式/VT/设备恢复及 NVIDIA 仍需以后独立验收。完整设计与手动操作见 RUNTIME-CONFIG.md。
+
 ## Cross-process dialogs and ungrabbed menu input — 2026-12-04
 
 Acceptance: the user restarted the candidate and confirmed the floating Ctrl+O

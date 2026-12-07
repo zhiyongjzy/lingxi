@@ -10,6 +10,8 @@ mod foreign_dialog;
 mod multi_output;
 #[path = "output_tests.rs"]
 mod output_lifecycle;
+#[path = "runtime_config_tests.rs"]
+mod runtime_config;
 #[path = "runtime_frame_tests.rs"]
 mod runtime_frame;
 #[path = "window_policy_tests.rs"]
@@ -34,6 +36,9 @@ use wayland_client::{
 use wayland_protocols::wp::cursor_shape::v1::client::{
     wp_cursor_shape_device_v1, wp_cursor_shape_manager_v1,
 };
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1, wp_fractional_scale_v1,
+};
 use wayland_protocols::xdg::shell::client::{
     xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base,
 };
@@ -53,6 +58,7 @@ use wayland_protocols_misc::zwp_virtual_keyboard_v1::client::{
 use wayland_protocols_wlr::layer_shell::v1::client::{zwlr_layer_shell_v1, zwlr_layer_surface_v1};
 
 enum Request {
+    FractionalScale(u32),
     Create(bool),
     CreateLayer(i32, bool),
     DestroyLayer(u32),
@@ -305,6 +311,9 @@ struct TestClient {
 }
 #[derive(Default)]
 struct ProtocolEvents {
+    fractional_scales: Vec<(u32, u32)>,
+    buffer_scales: Vec<(u32, i32)>,
+    buffer_transforms: Vec<(u32, u32)>,
     keys: Vec<(u32, bool)>,
     buttons: Vec<(u32, bool)>,
     pointer_positions: Vec<(f64, f64)>,
@@ -633,7 +642,49 @@ impl Dispatch<xdg_surface::XdgSurface, ()> for TestClient {
     }
 }
 delegate_noop!(TestClient: ignore wl_compositor::WlCompositor);
-delegate_noop!(TestClient: ignore wl_surface::WlSurface);
+impl Dispatch<wl_surface::WlSurface, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let mut events = state.events.lock().unwrap();
+        match event {
+            wl_surface::Event::PreferredBufferScale { factor } => events
+                .buffer_scales
+                .push((surface.id().protocol_id(), factor)),
+            wl_surface::Event::PreferredBufferTransform {
+                transform: wayland_client::WEnum::Value(transform),
+            } => events
+                .buffer_transforms
+                .push((surface.id().protocol_id(), transform as u32)),
+            _ => {}
+        }
+    }
+}
+delegate_noop!(TestClient: ignore wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1);
+impl Dispatch<wp_fractional_scale_v1::WpFractionalScaleV1, u32> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wp_fractional_scale_v1::WpFractionalScaleV1,
+        event: wp_fractional_scale_v1::Event,
+        surface: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wp_fractional_scale_v1::Event::PreferredScale { scale } = event {
+            state
+                .events
+                .lock()
+                .unwrap()
+                .fractional_scales
+                .push((*surface, scale));
+        }
+    }
+}
 delegate_noop!(TestClient: ignore wl_shm::WlShm);
 delegate_noop!(TestClient: ignore wl_shm_pool::WlShmPool);
 delegate_noop!(TestClient: ignore wl_buffer::WlBuffer);
@@ -710,7 +761,11 @@ impl Harness {
             let compositor: wl_compositor::WlCompositor = globals.bind(&qh, 1..=6, ()).unwrap();
             let subcompositor: wl_subcompositor::WlSubcompositor =
                 globals.bind(&qh, 1..=1, ()).unwrap();
-            let mut subsurfaces = Vec::new();
+            let mut subsurfaces: Vec<(
+                wl_surface::WlSurface,
+                wl_subsurface::WlSubsurface,
+                wl_buffer::WlBuffer,
+            )> = Vec::new();
             let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
             let _keyboard = seat.get_keyboard(&qh, ());
             let pointer = seat.get_pointer(&qh, ());
@@ -731,6 +786,9 @@ impl Harness {
                 globals.bind(&qh, 1..=4, ()).unwrap();
             let mut layers = HashMap::<u32, ClientLayer>::new();
             let mut windows = HashMap::<u32, ClientWindow>::new();
+            let fractional_manager: wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1 =
+                globals.bind(&qh, 1..=1, ()).unwrap();
+            let mut fractional_objects = Vec::new();
             let exporter: zxdg_exporter_v2::ZxdgExporterV2 = globals.bind(&qh, 1..=1, ()).unwrap();
             let mut exports = HashMap::<u32, zxdg_exported_v2::ZxdgExportedV2>::new();
             let mut popups = HashMap::<u32, ClientPopup>::new();
@@ -747,6 +805,28 @@ impl Harness {
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
                 let id = match request {
+                    Request::FractionalScale(id) => {
+                        let surface = windows
+                            .get(&id)
+                            .map(|w| &w.surface)
+                            .or_else(|| popups.get(&id).map(|p| &p.surface))
+                            .or_else(|| {
+                                subsurfaces
+                                    .iter()
+                                    .find(|(surface, _, _)| surface.id().protocol_id() == id)
+                                    .map(|(surface, _, _)| surface)
+                            })
+                            .or_else(|| {
+                                cursor_surface
+                                    .as_ref()
+                                    .filter(|(surface, _)| surface.id().protocol_id() == id)
+                                    .map(|(surface, _)| surface)
+                            })
+                            .unwrap();
+                        fractional_objects
+                            .push(fractional_manager.get_fractional_scale(surface, &qh, id));
+                        id
+                    }
                     Request::Create(mapped) => {
                         let surface = compositor.create_surface(&qh, ());
                         let xdg = wm.get_xdg_surface(&surface, &qh, ());

@@ -80,6 +80,13 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     println!("LINGXI_WAYLAND_DISPLAY={}", name.to_string_lossy());
     std::io::stdout().flush()?;
     let mut data = CompositorData::new(state, display);
+    runtime::initialize_virtual_outputs(&mut data).map_err(std::io::Error::other)?;
+    runtime::register_control(&event_loop.handle(), &mut data)?;
+    println!(
+        "LINGXI_SOCKET={}",
+        data.state.control.socket.as_ref().unwrap().display()
+    );
+    std::io::stdout().flush()?;
     let mut tracker = OutputDamageTracker::from_output(&output);
     let started = Instant::now();
     let exit_deadline = options.exit_after.map(|duration| started + duration);

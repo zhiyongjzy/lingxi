@@ -15,6 +15,7 @@ pub mod backend;
 pub mod cli;
 pub mod compositor;
 pub mod config;
+pub(crate) mod control;
 pub mod input;
 pub mod layout;
 pub mod renderer;
@@ -32,6 +33,13 @@ fn main() {
             return;
         }
         Ok(cli::Command::Run(options)) => options,
+        Ok(cli::Command::Message(options)) => {
+            if let Err(error) = control::ipc::message(&options) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            return;
+        }
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(2);

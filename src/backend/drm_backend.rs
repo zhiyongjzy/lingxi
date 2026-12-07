@@ -57,6 +57,21 @@ impl RuntimeData for DrmData {
     ) {
         (&mut self.state, &mut self.display, &mut self.runtime)
     }
+    fn apply_reload(
+        &mut self,
+        config: crate::config::LingxiConfig,
+    ) -> Result<serde_json::Value, String> {
+        let prepared = self.state.prepare_config(config)?;
+        if prepared.config.outputs != self.state.config.outputs {
+            if !self.lifecycle.can_render() {
+                return Err("Display resources are recovering or the seat is paused; retry reload after recovery".into());
+            }
+            self.apply_output_rules(&prepared.config.outputs, true)
+                .map_err(|error| error.to_string())?;
+        }
+        self.state.apply_config(prepared);
+        Ok(self.state.control_snapshot(crate::control::Query::Config))
+    }
 }
 
 /// 光标数据 (复用共享 scene 模块的定义)
@@ -324,7 +339,6 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     }
 
     // 10. 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
-    spawn_autostart(&mut state);
 
     // 不用 Timer，直接在主循环里渲染
     eprintln!("[DRM] 进入主循环");
@@ -348,6 +362,8 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
         drm_source_enabled: true,
         runtime: RuntimeState::default(),
     };
+    runtime::register_control(&loop_handle, &mut data).expect("Failed to register control IPC");
+    spawn_autostart(&mut data.state);
 
     // Initial modeset requests a real flip event too. Never fake acknowledgement
     // or render into another queued buffer before that event has arrived.

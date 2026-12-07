@@ -47,6 +47,7 @@ pub enum Action {
     EndMode,
     ConfirmQuit,
     HelpPage(i32),
+    ReloadConfig,
     Noop,
 }
 impl Action {
@@ -63,6 +64,7 @@ impl Action {
             "floating" => no_arg(Self::ToggleFloating),
             "resize-mode" => no_arg(Self::ResizeMode),
             "help" => no_arg(Self::Help),
+            "reload" => no_arg(Self::ReloadConfig),
             "pointer-move" => no_arg(Self::PointerMove),
             "pointer-resize" => no_arg(Self::PointerResize),
             "focus" => match arg? {
@@ -468,6 +470,9 @@ impl LingxiState {
     }
 
     pub(crate) fn execute_action(&mut self, action: Action) {
+        self.control_command(crate::control::Command::Action(action));
+    }
+    pub(crate) fn apply_action(&mut self, action: Action) {
         if !matches!(action, Action::Noop) {
             self.dismiss_all_popups();
         }
@@ -560,6 +565,13 @@ impl LingxiState {
                         Mode::Help((page as i32 + delta).clamp(0, last as i32) as usize);
                 }
             }
+            Action::ReloadConfig => {
+                if let Some(trigger) = &self.control.trigger {
+                    trigger.notify();
+                } else {
+                    self.show_notice("Runtime configuration is not registered");
+                }
+            }
             Action::PointerMove | Action::PointerResize | Action::Noop => {}
         }
         self.refresh_input_method();
@@ -588,6 +600,11 @@ impl LingxiState {
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null());
+        if let Some(socket) = &self.control.socket {
+            command.env("LINGXI_SOCKET", socket);
+        } else {
+            command.env_remove("LINGXI_SOCKET");
+        }
         if let Some(token) = self.launch_activation_token() {
             command.env("XDG_ACTIVATION_TOKEN", token);
         } else {
@@ -653,6 +670,11 @@ impl LingxiState {
         time: u32,
     ) {
         self.pointer_location = pos;
+        if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
+            self.cursor.requested().clone()
+        {
+            self.update_surface_preferences(&surface);
+        }
         if self.input_paused || self.primary_output().is_none() {
             return;
         }

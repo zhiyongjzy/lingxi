@@ -30,6 +30,9 @@ impl LingxiState {
         // A surface's hotspot can change even when its resource stays the same.
         let surface = matches!(requested, CursorImageStatus::Surface(_));
         if self.cursor.set(requested) || surface {
+            if let CursorImageStatus::Surface(surface) = self.cursor.requested().clone() {
+                self.update_surface_preferences(&surface);
+            }
             self.mark_dirty();
         }
     }

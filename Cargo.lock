@@ -888,6 +888,7 @@ dependencies = [
  "libc",
  "pam-sys",
  "serde",
+ "serde_json",
  "smithay",
  "smithay-drm-extras",
  "tiny-skia",

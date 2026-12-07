@@ -2,15 +2,16 @@
 use super::{
     drm_backend::{DrmData, OutputSurface, drain_old_events},
     frame::FrameSchedule,
-    output_lifecycle::{CrtcCandidate, assign_crtcs},
+    output_lifecycle::{CrtcCandidate, assign_crtcs, assign_enabled_crtcs},
 };
+use crate::config::outputs::{OutputCapabilities, OutputConfig, ResolvedOutput};
 use smithay::{
     backend::{
         allocator::gbm::{GbmAllocator, GbmBufferFlags},
         drm::GbmBufferedSurface,
         renderer::damage::OutputDamageTracker,
     },
-    output::{Mode as OutputMode, Output, PhysicalProperties, Scale, Subpixel},
+    output::{Mode as OutputMode, Output, PhysicalProperties, Subpixel},
     reexports::drm::control::{Device, Mode, ModeTypeFlags, connector, crtc, property},
     utils::Transform,
 };
@@ -30,8 +31,36 @@ pub(crate) struct ScanoutPlan {
 
 pub(crate) struct ConnectorSnapshot {
     pub plans: Vec<ScanoutPlan>,
+    connected: Vec<ConnectedOutput>,
     links: Vec<(connector::Handle, property::Handle, u64)>,
     retry: bool,
+}
+struct ConnectedOutput {
+    key: String,
+    name: String,
+    mode: Mode,
+    modes: Vec<Mode>,
+    physical_size: (u32, u32),
+    subpixel: connector::SubPixel,
+    handle: connector::Handle,
+    candidate: CrtcCandidate<crtc::Handle>,
+}
+impl ConnectedOutput {
+    fn plan(&self, crtc: crtc::Handle, mode: Mode) -> ScanoutPlan {
+        ScanoutPlan {
+            key: self.key.clone(),
+            name: self.name.clone(),
+            connector: self.connector(),
+            crtc,
+            mode,
+            modes: self.modes.clone(),
+            physical_size: self.physical_size,
+            subpixel: self.subpixel,
+        }
+    }
+    fn connector(&self) -> connector::Handle {
+        self.handle
+    }
 }
 
 /// Read-only probing is generic over drm-rs Device: tests can open a normal
@@ -115,6 +144,22 @@ pub(crate) fn scan_connectors<D: Device>(
         ));
     }
     connectors.sort_by(|a, b| a.0.cmp(&b.0));
+    let connected = connectors
+        .iter()
+        .map(|(key, info, mode, candidate)| ConnectedOutput {
+            key: key.clone(),
+            name: info.to_string(),
+            handle: info.handle(),
+            mode: *mode,
+            modes: info.modes().to_vec(),
+            physical_size: info.size().unwrap_or((0, 0)),
+            subpixel: info.subpixel(),
+            candidate: CrtcCandidate {
+                compatible: candidate.compatible.clone(),
+                preferred: candidate.preferred,
+            },
+        })
+        .collect::<Vec<_>>();
     let candidates = connectors
         .iter()
         .map(|entry| CrtcCandidate {
@@ -126,7 +171,6 @@ pub(crate) fn scan_connectors<D: Device>(
     let mut plans = Vec::new();
     for ((key, info, mode, _), crtc) in connectors.into_iter().zip(assignments) {
         let Some(crtc) = crtc else {
-            tracing::warn!(connector=%info,"no compatible unused CRTC for connector");
             continue;
         };
         plans.push(ScanoutPlan {
@@ -142,6 +186,7 @@ pub(crate) fn scan_connectors<D: Device>(
     }
     Ok(ConnectorSnapshot {
         plans,
+        connected,
         links,
         retry,
     })
@@ -150,7 +195,79 @@ pub(crate) fn scan_connectors<D: Device>(
 fn output_mode(mode: Mode) -> OutputMode {
     OutputMode {
         size: (i32::from(mode.size().0), i32::from(mode.size().1)).into(),
-        refresh: (mode.vrefresh() * 1000) as i32,
+        refresh: refresh_millihz(
+            mode.clock() as u64,
+            mode.hsync().2 as u64,
+            mode.vsync().2 as u64,
+            mode.flags()
+                .contains(smithay::reexports::drm::control::ModeFlags::INTERLACE),
+            mode.flags()
+                .contains(smithay::reexports::drm::control::ModeFlags::DBLSCAN),
+            mode.vscan() as u64,
+        )
+        .unwrap_or_else(|| (mode.vrefresh().saturating_mul(1000)).min(i32::MAX as u32) as i32),
+    }
+}
+fn refresh_millihz(
+    clock_khz: u64,
+    htotal: u64,
+    vtotal: u64,
+    interlace: bool,
+    doublescan: bool,
+    vscan: u64,
+) -> Option<i32> {
+    if clock_khz == 0 || htotal == 0 || vtotal == 0 {
+        return None;
+    }
+    let numerator = clock_khz
+        .checked_mul(1_000_000)?
+        .checked_mul(if interlace { 2 } else { 1 })?;
+    let denominator = htotal
+        .checked_mul(vtotal)?
+        .checked_mul(if doublescan { 2 } else { 1 })?
+        .checked_mul(vscan.max(1))?;
+    let hz = numerator
+        .checked_add(denominator / 2)?
+        .checked_div(denominator)?;
+    i32::try_from(hz).ok().filter(|hz| *hz > 0)
+}
+fn capabilities(plans: &[ConnectedOutput]) -> Vec<OutputCapabilities> {
+    plans
+        .iter()
+        .map(|plan| OutputCapabilities {
+            key: plan.key.clone(),
+            name: plan.name.clone(),
+            modes: plan.modes.iter().copied().map(output_mode).collect(),
+            current: output_mode(plan.mode),
+            preferred: plan
+                .modes
+                .iter()
+                .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
+                .copied()
+                .map(output_mode)
+                .unwrap_or_else(|| output_mode(plan.mode)),
+            base_transform: Transform::Normal,
+        })
+        .collect()
+}
+struct PreparedSurface {
+    plan: ScanoutPlan,
+    surface: GbmBufferedSurface<GbmAllocator<smithay::backend::drm::DrmDeviceFd>, ()>,
+}
+enum GenerationOutcome<T> {
+    Applied(T),
+    Restored(T, io::Error),
+    Unavailable(io::Error, io::Error),
+}
+/// Both resource allocation and input-device resume are part of preparation.
+/// No output objects are published before this gate returns a prepared result.
+fn prepare_or_restore<T>(mut prepare: impl FnMut(bool) -> io::Result<T>) -> GenerationOutcome<T> {
+    match prepare(true) {
+        Ok(prepared) => GenerationOutcome::Applied(prepared),
+        Err(error) => match prepare(false) {
+            Ok(restored) => GenerationOutcome::Restored(restored, error),
+            Err(rollback) => GenerationOutcome::Unavailable(error, rollback),
+        },
     }
 }
 
@@ -181,16 +298,18 @@ impl DrmData {
             self.input_enabled = false;
         }
     }
-    fn enable_input(&mut self) -> Result<(), io::Error> {
+    fn resume_input_device(&mut self) -> Result<(), io::Error> {
         if !self.input_enabled {
             self.libinput
                 .resume()
                 .map_err(|error| io::Error::other(format!("libinput resume: {error:?}")))?;
             self.input_enabled = true;
         }
+        Ok(())
+    }
+    fn resume_input_state(&mut self) {
         self.state.resume_input();
         self.state.restore_workspace_focus();
-        Ok(())
     }
 
     pub(crate) fn update_outputs_if_due(&mut self) {
@@ -205,88 +324,276 @@ impl DrmData {
     }
 
     fn update_outputs(&mut self) -> io::Result<()> {
+        self.apply_output_rules(&self.state.config.outputs.clone(), false)
+    }
+
+    /// Syntax/mode/layout resolution precedes resource mutation. Explicit reload
+    /// errors reject the candidate; discovery can fall back for a future rule.
+    pub(crate) fn apply_output_rules(
+        &mut self,
+        rules: &[OutputConfig],
+        strict: bool,
+    ) -> io::Result<()> {
         let previous = self
             .surfaces
             .iter()
             .map(|surface| surface.plan.clone())
             .collect::<Vec<_>>();
-        // A disabled seat's FD cannot be queried until libseat has returned it.
-        // Activation here does not modeset; the generation barrier below does.
         if !self.drm_device.is_active() {
             self.drm_device
                 .activate(false)
                 .map_err(|e| io::Error::other(format!("DRM activate: {e}")))?;
         }
-        let snapshot = scan_connectors(&self.drm_device, self.drm_device.device_id(), &previous)?;
+        let mut snapshot =
+            scan_connectors(&self.drm_device, self.drm_device.device_id(), &previous)?;
+        let caps = capabilities(&snapshot.connected);
+        let (mut resolved, mut warning) = match crate::config::outputs::resolve(rules, &caps) {
+            Ok(plan) => (plan, None),
+            Err(error) if strict => return Err(io::Error::other(error)),
+            Err(error) => {
+                let mut fallback = rules.to_vec();
+                // A rule may have been loaded before this connector existed.
+                // Retain valid scale/enablement and existing display positions.
+                for cap in &caps {
+                    let mut matched = fallback
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, rule)| rule.name == cap.key || rule.name == cap.name)
+                        .map(|(i, _)| i)
+                        .collect::<Vec<_>>();
+                    if matched.len() > 1 {
+                        matched.sort_by_key(|i| fallback[*i].name != cap.name);
+                        let keep = matched[0];
+                        for i in matched.into_iter().filter(|i| *i != keep).rev() {
+                            fallback.remove(i);
+                        }
+                    }
+                    for rule in fallback
+                        .iter_mut()
+                        .filter(|rule| rule.name == cap.key || rule.name == cap.name)
+                    {
+                        if crate::config::outputs::resolve(
+                            std::slice::from_ref(rule),
+                            std::slice::from_ref(cap),
+                        )
+                        .is_err()
+                        {
+                            rule.mode = None;
+                        }
+                        rule.position = self.state.outputs.get(&cap.key).map(|output| {
+                            let loc = output.current_location();
+                            [loc.x, loc.y]
+                        });
+                    }
+                }
+                let plan = crate::config::outputs::resolve(&fallback, &caps)
+                    .or_else(|_| {
+                        for rule in &mut fallback {
+                            rule.position = None;
+                        }
+                        crate::config::outputs::resolve(&fallback, &caps)
+                    })
+                    .map_err(io::Error::other)?;
+                tracing::warn!(%error,"Output discovery used available-mode/automatic-position fallback");
+                (plan, Some(error))
+            }
+        };
+        let candidates = snapshot
+            .connected
+            .iter()
+            .map(|connected| CrtcCandidate {
+                compatible: connected.candidate.compatible.clone(),
+                preferred: connected.candidate.preferred,
+            })
+            .collect::<Vec<_>>();
+        let enabled = snapshot
+            .connected
+            .iter()
+            .map(|connected| {
+                resolved
+                    .iter()
+                    .any(|entry| entry.key == connected.key && entry.enabled)
+            })
+            .collect::<Vec<_>>();
+        let assignments = assign_enabled_crtcs(&candidates, &enabled);
+        let unassigned = enabled
+            .iter()
+            .zip(&assignments)
+            .any(|(enabled, assigned)| *enabled && assigned.is_none());
+        if unassigned {
+            let error = "Not enough compatible CRTCs for the enabled displays";
+            if strict {
+                return Err(io::Error::other(error));
+            }
+            warning =
+                Some(warning.map_or_else(|| error.to_owned(), |prior| format!("{prior}; {error}")));
+            tracing::warn!(
+                "Not enough compatible CRTCs; publishing the available enabled displays"
+            );
+            for (connected, assignment) in snapshot.connected.iter().zip(&assignments) {
+                if assignment.is_none() {
+                    resolved
+                        .iter_mut()
+                        .find(|entry| entry.key == connected.key)
+                        .unwrap()
+                        .enabled = false;
+                }
+            }
+        }
+        snapshot.plans = snapshot
+            .connected
+            .iter()
+            .zip(assignments)
+            .filter_map(|(connected, crtc)| {
+                let crtc = crtc?;
+                let selected = resolved
+                    .iter()
+                    .find(|entry| entry.key == connected.key)
+                    .unwrap()
+                    .mode;
+                let mode = connected
+                    .modes
+                    .iter()
+                    .find(|m| output_mode(**m) == selected)
+                    .copied()
+                    .unwrap_or(connected.mode);
+                Some(connected.plan(crtc, mode))
+            })
+            .collect();
+        snapshot.links.retain(|(connector, _, _)| {
+            snapshot
+                .plans
+                .iter()
+                .any(|plan| plan.connector == *connector)
+        });
         if self.lifecycle.initialized
             && !self.lifecycle.force_reset
             && previous == snapshot.plans
             && snapshot.links.is_empty()
         {
+            self.state.control.capabilities = caps;
+            self.state.control.output_error = warning;
+            self.publish_logical_outputs(&resolved);
             self.lifecycle.complete(snapshot.retry, Instant::now());
             return Ok(());
         }
+        let old_geometry = self
+            .surfaces
+            .iter()
+            .map(|surface| ResolvedOutput {
+                key: surface.plan.key.clone(),
+                enabled: true,
+                mode: output_mode(surface.plan.mode),
+                scale: surface.output.current_scale().fractional_scale(),
+                transform: surface.output.current_transform(),
+                position: surface.output.current_location(),
+            })
+            .collect::<Vec<_>>();
+        let old_caps = self.state.control.capabilities.clone();
         self.lifecycle.invalidated();
         self.disable_input();
-        // Dropping inactive surfaces cannot perform stale connector ioctls.
         self.drm_device.pause();
-        for surface in &mut self.surfaces {
-            surface.schedule.suspend();
-            surface.surface.take();
-        }
-        let mut schedules = self
-            .surfaces
-            .drain(..)
-            .map(|surface| (surface.plan.key, surface.schedule))
+        let old_surfaces = std::mem::take(&mut self.surfaces);
+        let schedules = old_surfaces
+            .into_iter()
+            .map(|mut surface| {
+                surface.schedule.suspend();
+                surface.surface.take();
+                (surface.plan.key, surface.schedule)
+            })
             .collect::<std::collections::HashMap<_, _>>();
-        let reset = self
-            .drm_device
-            .activate(true)
-            .map_err(|e| io::Error::other(format!("DRM reset: {e}")))
-            .and_then(|()| drain_old_events(&self.drm_device));
-        if let Err(error) = reset {
-            self.state.reconcile_outputs(Vec::new());
-            return Err(error);
-        }
-        for (connector, property, good) in &snapshot.links {
-            if let Err(error) = self.drm_device.set_property(*connector, *property, *good) {
-                self.state.reconcile_outputs(Vec::new());
-                return Err(error);
+        let outcome = prepare_or_restore(|candidate| {
+            let prepared = if candidate {
+                self.prepare_generation(&snapshot.plans, &snapshot.links)?
+            } else {
+                self.prepare_generation(&previous, &[])?
+            };
+            self.resume_input_device()?;
+            Ok(prepared)
+        });
+        match outcome {
+            GenerationOutcome::Applied(prepared) => {
+                self.publish_generation(prepared, &resolved, caps, schedules);
+                self.state.control.output_error = warning;
+                self.resume_input_state();
+                self.lifecycle.complete(snapshot.retry, Instant::now());
+                Ok(())
             }
+            GenerationOutcome::Restored(restored, candidate_error) => {
+                // A same-CRTC candidate needs the old surface released. Rebuild
+                // the last applied plans rather than claim old FDs stayed valid.
+                self.publish_generation(restored, &old_geometry, old_caps, schedules);
+                self.resume_input_state();
+                self.lifecycle.complete(false, Instant::now());
+                Err(io::Error::other(format!(
+                    "{candidate_error}; previous display configuration restored"
+                )))
+            }
+            GenerationOutcome::Unavailable(candidate_error, rollback_error) => {
+                self.drm_device.pause();
+                self.surfaces.clear();
+                self.state.reconcile_outputs(Vec::new());
+                self.lifecycle.invalidated();
+                self.lifecycle.failed(Instant::now());
+                Err(io::Error::other(format!(
+                    "{candidate_error}; restoring old displays failed: {rollback_error}; recovery pending"
+                )))
+            }
+        }
+    }
+
+    fn prepare_generation(
+        &mut self,
+        plans: &[ScanoutPlan],
+        links: &[(connector::Handle, property::Handle, u64)],
+    ) -> io::Result<Vec<PreparedSurface>> {
+        self.drm_device.pause();
+        self.drm_device
+            .activate(true)
+            .map_err(|e| io::Error::other(format!("DRM reset: {e}")))?;
+        drain_old_events(&self.drm_device)?;
+        for &(connector, property, value) in links {
+            self.drm_device.set_property(connector, property, value)?;
         }
         let formats = self.renderer.egl_context().dmabuf_render_formats().clone();
         let colors = &[
             smithay::reexports::drm::buffer::DrmFourcc::Argb8888,
             smithay::reexports::drm::buffer::DrmFourcc::Xrgb8888,
         ];
-        let mut desired = Vec::new();
-        let mut retry = snapshot.retry;
-        let mut x = 0i32;
-        for plan in snapshot.plans {
-            let resource = self
+        let mut prepared = Vec::new();
+        for plan in plans {
+            let surface = self
                 .drm_device
                 .create_surface(plan.crtc, plan.mode, &[plan.connector])
-                .map_err(|e| io::Error::other(format!("DRM surface {}: {e}", plan.name)))
-                .and_then(|surface| {
-                    GbmBufferedSurface::new(
-                        surface,
-                        GbmAllocator::new(
-                            self.gbm.clone(),
-                            GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
-                        ),
-                        colors,
-                        formats.clone(),
-                    )
-                    .map_err(|e| io::Error::other(format!("GBM surface {}: {e}", plan.name)))
-                });
-            let surface = match resource {
-                Ok(surface) => surface,
-                Err(error) => {
-                    tracing::warn!(%error,"connector resource preparation failed");
-                    retry = true;
-                    continue;
-                }
-            };
+                .map_err(|e| io::Error::other(format!("DRM surface {}: {e}", plan.name)))?;
+            let surface = GbmBufferedSurface::new(
+                surface,
+                GbmAllocator::new(
+                    self.gbm.clone(),
+                    GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT,
+                ),
+                colors,
+                formats.clone(),
+            )
+            .map_err(|e| io::Error::other(format!("GBM surface {}: {e}", plan.name)))?;
+            prepared.push(PreparedSurface {
+                plan: plan.clone(),
+                surface,
+            });
+        }
+        Ok(prepared)
+    }
+
+    fn publish_generation(
+        &mut self,
+        prepared: Vec<PreparedSurface>,
+        resolved: &[ResolvedOutput],
+        caps: Vec<OutputCapabilities>,
+        mut schedules: std::collections::HashMap<String, FrameSchedule>,
+    ) {
+        let mut desired = Vec::new();
+        for prepared in prepared {
+            let plan = prepared.plan;
             let physical_size = (plan.physical_size.0 as i32, plan.physical_size.1 as i32).into();
             let output = self
                 .state
@@ -315,21 +622,17 @@ impl DrmData {
             }
             let mode = output_mode(plan.mode);
             output.set_preferred(
-                plan.modes
-                    .iter()
-                    .find(|m| m.mode_type().contains(ModeTypeFlags::PREFERRED))
-                    .copied()
-                    .map(output_mode)
-                    .unwrap_or(mode),
+                caps.iter()
+                    .find(|cap| cap.key == plan.key)
+                    .map_or(mode, |cap| cap.preferred),
             );
+            let entry = resolved.iter().find(|entry| entry.key == plan.key).unwrap();
             output.change_current_state(
                 Some(mode),
-                Some(Transform::Normal),
-                Some(Scale::Integer(1)),
-                Some((x, 0).into()),
+                Some(entry.transform),
+                Some(entry.scale()),
+                Some(entry.position),
             );
-            x = x.saturating_add(mode.size.w);
-            desired.push((plan.key.clone(), output.clone()));
             let now = Instant::now();
             let mut schedule = schedules
                 .remove(&plan.key)
@@ -339,23 +642,37 @@ impl DrmData {
             self.surfaces.push(OutputSurface {
                 damage_tracker: OutputDamageTracker::from_output(&output),
                 schedule,
-                output,
-                plan,
-                surface: Some(surface),
+                output: output.clone(),
+                plan: plan.clone(),
+                surface: Some(prepared.surface),
             });
+            desired.push((plan.key, output));
+        }
+        self.state.control.capabilities = caps;
+        self.state.reconcile_outputs(desired);
+    }
+
+    fn publish_logical_outputs(&mut self, resolved: &[ResolvedOutput]) {
+        if self.state.output_plan_matches(resolved) {
+            return;
+        }
+        let mut desired = Vec::new();
+        for entry in resolved.iter().filter(|entry| entry.enabled) {
+            let surface = self
+                .surfaces
+                .iter_mut()
+                .find(|surface| surface.plan.key == entry.key)
+                .unwrap();
+            surface.output.change_current_state(
+                Some(entry.mode),
+                Some(entry.transform),
+                Some(entry.scale()),
+                Some(entry.position),
+            );
+            surface.damage_tracker = OutputDamageTracker::from_output(&surface.output);
+            desired.push((entry.key.clone(), surface.output.clone()));
         }
         self.state.reconcile_outputs(desired);
-        if let Err(error) = self.enable_input() {
-            self.lifecycle.invalidated();
-            return Err(error);
-        }
-        self.lifecycle.complete(retry, Instant::now());
-        tracing::info!(
-            outputs = self.surfaces.len(),
-            retry,
-            "output configuration applied"
-        );
-        Ok(())
     }
 }
 
@@ -374,6 +691,71 @@ mod tests {
     }
     impl smithay::reexports::drm::Device for ReadOnlyDevice {}
     impl Device for ReadOnlyDevice {}
+
+    #[test]
+    fn modeline_refresh_preserves_fractional_hertz_and_scan_flags() {
+        assert_eq!(
+            refresh_millihz(148_352, 2200, 1125, false, false, 0),
+            Some(59_940)
+        );
+        assert_eq!(
+            refresh_millihz(148_500, 2200, 1125, false, false, 0),
+            Some(60_000)
+        );
+        assert_eq!(
+            refresh_millihz(74_250, 2200, 1125, true, false, 0),
+            Some(60_000)
+        );
+        assert_eq!(
+            refresh_millihz(148_500, 2200, 1125, false, true, 0),
+            Some(30_000)
+        );
+        assert_eq!(
+            refresh_millihz(148_500, 2200, 1125, false, false, 2),
+            Some(30_000)
+        );
+        assert_eq!(refresh_millihz(148_500, 0, 1125, false, false, 0), None);
+        assert_eq!(refresh_millihz(u64::MAX, 2200, 1125, false, false, 0), None);
+    }
+    #[test]
+    fn candidate_resource_or_input_failure_prepares_old_generation_before_publish() {
+        for fault in [
+            "candidate GBM allocation failed",
+            "candidate input resume failed",
+        ] {
+            let mut stages = Vec::new();
+            let outcome = prepare_or_restore(|candidate| {
+                stages.push(candidate);
+                if candidate {
+                    Err(io::Error::other(fault))
+                } else {
+                    Ok("old generation")
+                }
+            });
+            assert_eq!(stages, vec![true, false]);
+            assert!(
+                matches!(outcome,GenerationOutcome::Restored("old generation",error) if error.to_string()==fault)
+            );
+        }
+    }
+    #[test]
+    fn failed_old_generation_is_unavailable_and_success_never_rolls_back() {
+        let mut stages = Vec::new();
+        assert!(matches!(prepare_or_restore::<()>(|candidate| {
+            stages.push(candidate); Err(io::Error::other(if candidate {"candidate"} else {"old"}))
+        }),GenerationOutcome::Unavailable(candidate,old) if candidate.to_string()=="candidate"&&old.to_string()=="old"));
+        assert_eq!(stages, vec![true, false]);
+        let mut calls = 0;
+        assert!(matches!(
+            prepare_or_restore(|candidate| {
+                assert!(candidate);
+                calls += 1;
+                Ok(42)
+            }),
+            GenerationOutcome::Applied(42)
+        ));
+        assert_eq!(calls, 1);
+    }
 
     #[test]
     #[ignore = "requires an accessible connected DRM card; read-only probing, no DRM master or modeset"]

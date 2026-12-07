@@ -1,6 +1,7 @@
 //! 灵犀合成器核心状态 — Smithay 集成
 
 mod activation;
+mod configuration;
 pub mod cursor;
 pub mod focus;
 mod foreign;
@@ -11,6 +12,7 @@ mod locking;
 mod multi_output;
 pub(crate) mod outputs;
 mod popups;
+mod surface_preferences;
 #[cfg(test)]
 mod test_input;
 #[cfg(test)]
@@ -147,6 +149,8 @@ pub struct LingxiState {
     >,
     // === 灵犀特有 ===
     pub config: LingxiConfig,
+    pub(crate) control: crate::control::ControlState,
+    pub(crate) surface_preferences: surface_preferences::SurfacePreferences,
     pub keybinds: std::sync::Arc<Vec<(crate::config::ParsedKeyBind, crate::input::Action)>>,
     pub start_time: std::time::Instant,
 
@@ -175,7 +179,7 @@ impl LingxiState {
     pub fn new(display: &Display<Self>, loop_signal: LoopSignal, config: LingxiConfig) -> Self {
         let dh = display.handle();
 
-        let compositor_state = CompositorState::new::<Self>(&dh);
+        let compositor_state = CompositorState::new_v6::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new_with_capabilities::<Self>(&dh, [
             smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities::Fullscreen,
             smithay::reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::WmCapabilities::Maximize,
@@ -289,6 +293,8 @@ impl LingxiState {
             next_window_id: 0,
             by_surface: std::collections::HashMap::new(),
             config,
+            control: crate::control::ControlState::default(),
+            surface_preferences: surface_preferences::SurfacePreferences::default(),
             keybinds,
             start_time: std::time::Instant::now(),
             needs_render: true,
@@ -651,6 +657,7 @@ impl LingxiState {
                 top.send_pending_configure();
             }
         }
+        self.refresh_surface_preferences();
     }
 
     /// Toggle fullscreen for the focused window on its own output.

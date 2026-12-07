@@ -52,7 +52,14 @@ impl CompositorHandler for LingxiState {
     }
 
     fn destroyed(&mut self, surface: &WlSurface) {
+        self.forget_surface_preferences(surface);
         self.forget_foreign_surface(surface);
+    }
+    fn new_surface(&mut self, surface: &WlSurface) {
+        self.track_surface_preferences(surface.clone());
+    }
+    fn new_subsurface(&mut self, surface: &WlSurface, _parent: &WlSurface) {
+        self.update_surface_preferences(surface);
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -144,6 +151,7 @@ impl CompositorHandler for LingxiState {
             }
         }
 
+        self.update_surface_preferences(surface);
         // surface 有新内容提交 → 标记需要重绘
         self.needs_render = true;
     }
@@ -475,7 +483,11 @@ smithay::delegate_viewporter!(LingxiState);
 
 // ========== Fractional Scale ==========
 
-impl smithay::wayland::fractional_scale::FractionalScaleHandler for LingxiState {}
+impl smithay::wayland::fractional_scale::FractionalScaleHandler for LingxiState {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        self.update_surface_preferences(&surface);
+    }
+}
 
 smithay::delegate_fractional_scale!(LingxiState);
 
@@ -522,7 +534,9 @@ use smithay::wayland::input_method::{InputMethodHandler, PopupSurface as ImePopu
 impl InputMethodHandler for LingxiState {
     fn new_popup(&mut self, surface: ImePopupSurface) {
         tracing::debug!("IME popup 显示");
+        self.update_surface_preferences(surface.wl_surface());
         self.ime_popup = Some(surface);
+        self.refresh_surface_preferences();
         self.needs_render = true;
     }
 

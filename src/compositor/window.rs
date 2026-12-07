@@ -175,6 +175,18 @@ impl AnimationManager {
     pub fn remove_window(&mut self, window: &Window) {
         self.animations.remove(window);
     }
+    /// Disabling animations finishes existing targets, even when relayout
+    /// supplies the same target and would otherwise retain an old animation.
+    pub(crate) fn finish_targets(&mut self) {
+        for animation in self.animations.values_mut() {
+            animation.current = animation.target;
+            animation.x = None;
+            animation.y = None;
+            animation.width = None;
+            animation.height = None;
+            animation.position_dirty = true;
+        }
+    }
 
     /// 更新所有窗口的目标位置 (layout 变化时调用)
     pub fn retarget(&mut self, targets: &[(Window, AnimatedRect)]) {

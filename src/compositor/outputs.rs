@@ -12,7 +12,7 @@ use std::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct OutputId(u64);
+pub(crate) struct OutputId(pub(crate) u64);
 
 struct RegisteredOutput {
     id: OutputId,
@@ -31,6 +31,15 @@ pub(crate) struct OutputRegistry {
 }
 
 impl OutputRegistry {
+    pub(crate) fn key(&self, id: OutputId) -> Option<&str> {
+        self.active
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.key.as_str())
+    }
+    pub(crate) fn known_id(&self, key: &str) -> Option<OutputId> {
+        self.known.get(key).copied()
+    }
     pub fn primary(&self) -> Option<&Output> {
         self.active
             .iter()
@@ -276,6 +285,26 @@ impl LingxiState {
         self.tick_animations();
         self.restore_workspace_focus();
         self.space.refresh();
+        self.refresh_surface_preferences();
         self.mark_dirty();
+    }
+    pub(crate) fn output_plan_matches(
+        &self,
+        plan: &[crate::config::outputs::ResolvedOutput],
+    ) -> bool {
+        if self.outputs.active_ids().len() != plan.iter().filter(|entry| entry.enabled).count() {
+            return false;
+        }
+        plan.iter().all(|entry| {
+            if !entry.enabled {
+                return self.outputs.get(&entry.key).is_none();
+            }
+            self.outputs.get(&entry.key).is_some_and(|output| {
+                output.current_mode() == Some(entry.mode)
+                    && output.current_scale().fractional_scale() == entry.scale
+                    && output.current_transform() == entry.transform
+                    && output.current_location() == entry.position
+            })
+        })
     }
 }

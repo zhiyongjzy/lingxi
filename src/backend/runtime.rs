@@ -33,6 +33,13 @@ pub(crate) struct RuntimeState {
     watched_children: HashSet<u32>,
     unwatchable_children: HashSet<u32>,
     pub stats: RuntimeStats,
+    pub(crate) control_server: Option<crate::control::ipc::Server>,
+    pub(crate) virtual_outputs: Vec<VirtualOutput>,
+}
+pub(crate) struct VirtualOutput {
+    pub key: String,
+    pub output: smithay::output::Output,
+    pub base_transform: smithay::utils::Transform,
 }
 
 impl RuntimeState {
@@ -71,6 +78,126 @@ pub(crate) trait RuntimeData {
         &mut Display<LingxiState>,
         &mut RuntimeState,
     );
+    fn apply_reload(
+        &mut self,
+        config: crate::config::LingxiConfig,
+    ) -> Result<serde_json::Value, String> {
+        let (state, _, runtime) = self.runtime_parts();
+        let prepared = state.prepare_config(config)?;
+        ensure_virtual_outputs(state, runtime);
+        let caps = virtual_capabilities(&runtime.virtual_outputs);
+        let plan = crate::config::outputs::resolve(&prepared.config.outputs, &caps)?;
+        state.apply_config(prepared);
+        apply_virtual_outputs(state, &runtime.virtual_outputs, &plan);
+        state.control.capabilities = caps;
+        Ok(state.control_snapshot(crate::control::Query::Config))
+    }
+}
+
+fn ensure_virtual_outputs(state: &LingxiState, runtime: &mut RuntimeState) {
+    if runtime.virtual_outputs.is_empty() {
+        runtime.virtual_outputs = state
+            .space
+            .outputs()
+            .filter_map(|output| {
+                let id = state.outputs.output_id(output)?;
+                Some(VirtualOutput {
+                    key: state.outputs.key(id)?.into(),
+                    output: output.clone(),
+                    base_transform: output.current_transform(),
+                })
+            })
+            .collect();
+    }
+}
+fn virtual_capabilities(
+    outputs: &[VirtualOutput],
+) -> Vec<crate::config::outputs::OutputCapabilities> {
+    outputs
+        .iter()
+        .filter_map(|entry| {
+            Some(crate::config::outputs::OutputCapabilities {
+                key: entry.key.clone(),
+                name: entry.output.name(),
+                modes: entry.output.modes(),
+                current: entry.output.current_mode()?,
+                preferred: entry.output.preferred_mode()?,
+                base_transform: entry.base_transform,
+            })
+        })
+        .collect()
+}
+fn apply_virtual_outputs(
+    state: &mut LingxiState,
+    outputs: &[VirtualOutput],
+    plan: &[crate::config::outputs::ResolvedOutput],
+) {
+    if state.output_plan_matches(plan) {
+        return;
+    }
+    let desired = plan
+        .iter()
+        .filter(|resolved| resolved.enabled)
+        .map(|resolved| {
+            let output = &outputs
+                .iter()
+                .find(|entry| entry.key == resolved.key)
+                .unwrap()
+                .output;
+            output.change_current_state(
+                Some(resolved.mode),
+                Some(resolved.transform),
+                Some(resolved.scale()),
+                Some(resolved.position),
+            );
+            (resolved.key.clone(), output.clone())
+        })
+        .collect();
+    state.reconcile_outputs(desired);
+}
+pub(crate) fn initialize_virtual_outputs<D: RuntimeData>(data: &mut D) -> Result<(), String> {
+    let (state, _, runtime) = data.runtime_parts();
+    ensure_virtual_outputs(state, runtime);
+    let caps = virtual_capabilities(&runtime.virtual_outputs);
+    let plan = crate::config::outputs::resolve(&state.config.outputs, &caps)?;
+    apply_virtual_outputs(state, &runtime.virtual_outputs, &plan);
+    state.control.capabilities = caps;
+    Ok(())
+}
+pub(crate) fn register_control<D: RuntimeData + 'static>(
+    handle: &LoopHandle<'static, D>,
+    data: &mut D,
+) -> io::Result<()> {
+    use smithay::reexports::calloop::channel::{Event, channel};
+    let (sender, channel) = channel::<crate::control::ipc::Pending>();
+    handle.insert_source(channel,|event,_,data| {
+        if let Event::Msg(pending)=event {
+            let result=match pending.command {
+                crate::control::ipc::PendingCommand::Query(query) => {
+                    let (state,_,_)=data.runtime_parts();
+                    Ok(state.control_command(crate::control::Command::Query(query)))
+                }
+                crate::control::ipc::PendingCommand::Reload(config) => config.and_then(|config|data.apply_reload(config)),
+            };
+            if let Err(error)=&result {
+                let (state,_,_)=data.runtime_parts();
+                state.control.last_error=Some(error.clone());
+                tracing::warn!(%error,"Runtime configuration rejected; active configuration retained");
+            }
+            pending.reply.send(result);
+        }
+    }).map_err(|error|io::Error::other(format!("Cannot register control channel: {error}")))?;
+    let (state, _, runtime) = data.runtime_parts();
+    let directory = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is required for control IPC"))?;
+    let (server, trigger) =
+        crate::control::ipc::Server::start(&directory, state.config.source_path.clone(), sender)?;
+    state.control.socket = Some(server.path().to_path_buf());
+    state.control.trigger = Some(trigger);
+    tracing::info!(socket=%server.path().display(),"Lingxi control IPC ready");
+    runtime.control_server = Some(server);
+    Ok(())
 }
 
 impl RuntimeData for CompositorData {

@@ -114,12 +114,15 @@ pub fn run(config: crate::config::LingxiConfig) {
             WinitEvent::CloseRequested => data.closed = true,
         })
         .expect("Failed to register Winit event loop");
-    crate::backend::drm_backend::spawn_autostart(&mut state);
     let mut data = WinitData {
         core: CompositorData::new(state, display),
         resized: false,
         closed: false,
     };
+    runtime::initialize_virtual_outputs(&mut data).expect("Invalid nested output configuration");
+    runtime::register_control(&event_loop.handle(), &mut data)
+        .expect("Failed to register control IPC");
+    crate::backend::drm_backend::spawn_autostart(&mut data.core.state);
     let mut schedule = FrameSchedule::new(refresh, Instant::now());
     info!(
         "Winit runtime ready: {}x{} refresh_millihz={refresh}",

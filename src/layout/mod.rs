@@ -132,6 +132,11 @@ impl<K: Clone + Eq> LayoutTree<K> {
             reset(root, self.split_ratio);
         }
     }
+    /// Config reload changes future splits without resetting user-resized nodes.
+    pub fn set_defaults(&mut self, split_ratio: f64, inner_gap: f64) {
+        self.split_ratio = valid_ratio(split_ratio);
+        self.inner_gap = inner_gap.max(0.0);
+    }
     pub fn contains(&self, key: &K) -> bool {
         self.keys().iter().any(|k| k == key)
     }
