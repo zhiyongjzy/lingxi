@@ -14,6 +14,8 @@ into main separately, without replacing the current executable.
 
 ## 运行时配置、IPC 和输出规则 — 2026-12-04
 
+验收补充（2026-12-08）：用户已启动优化候选，确认运行与 IPC 查询正常，并授权提交/合入 main。SSH 会话不会继承合成器子进程的 LINGXI_SOCKET；fish 可用当前会话的 set -gx 设置实际 socket，或传 --socket。人工双屏、模式/设备恢复与 NVIDIA 验收仍保持后置。
+
 基线 cfc85a7；开发分支 codex/runtime-config-20261204，worktree `/home/jzy/code/lingxi-runtime-config-20261204`。提供每实例私有 Unix socket、只读查询、完整候选配置校验/重载，以及按连接器的显示模式/启停/缩放/旋转/位置规则。IO 与解析线程通过 Calloop 类型化命令桥接，主线程独占修改模型，慢客户端/超时请求仍计全局未完成预算，空闲不轮询。
 
 完整 **177 tests passed，0 failed，0 ignored**（162 main/GPU/IME/Firefox + 15 algorithms）；fmt/all-target Clippy correctness/suspicious、优化发布构建和配置检查通过。新 wl_compositor-v6 preferred-buffer 通知与 fractional-scale、晚建 popup/cursor/IME、winit flip、按键释放、动画关闭、隐藏窗口、错误配置及设备准备故障都有回归。connected 能力先完整读取，启用子集再分配 CRTC。硬件失败无法承诺旧资源永在：先回滚旧计划，回滚也失败则保留旧配置/revision、撤无效输出并进入既有恢复路径。

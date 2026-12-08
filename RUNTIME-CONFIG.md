@@ -131,6 +131,17 @@ do not install a compiler or compositor packages on the company laptop.
 在灵犀内启动的终端会得到本实例的 `LINGXI_SOCKET`。SSH 下需要明确指定日志中
 `Lingxi control IPC ready` 所列的 socket，避免连接到别的会话。
 
+N100 使用 fish 时，也可只在当前 SSH 终端设置环境变量：
+
+```fish
+set -gx LINGXI_SOCKET /run/user/1000/lingxi-PID-NONCE.sock
+./target/release/lingxi msg config
+./target/release/lingxi msg windows
+```
+
+路径须换成当前实例启动日志中的实际值。重启后路径变化，不用 universal 变量
+持久化这个临时 socket；通过 Super+Enter 直接在灵犀里启动的终端会自动继承。
+
 ```sh
 lingxi msg --json state
 lingxi msg --json windows
@@ -214,4 +225,4 @@ cd /home/jzy/code/lingxi-runtime-config-20261204
 
 验证目录：`/home/jzy/code/lingxi-runtime-config-review-20261204`，包含 full-tests-root.log、clippy-root.log、release-root.log、config-root.log 与两轮应用验收状态/画面。
 
-代码在独立 `codex/runtime-config-20261204` 分支，main 保持 cfc85a7。构建/自动测试未替换当前物理桌面，不修改飞白源码。实际双屏、模式切换/设备恢复和 NVIDIA 验收仍后置；配置与协议测试不能代替物理验收。
+自动验证期间代码位于独立 `codex/runtime-config-20261204` 分支，main 保持 cfc85a7，未替换当前物理桌面，不修改飞白源码。2026-12-08 用户启动新候选并确认 IPC 查询正常（SSH 终端显式设置 socket 后），随后授权提交并合入 main。实际双屏、模式切换/设备恢复和 NVIDIA 验收仍后置；配置与协议测试不能代替物理验收。
