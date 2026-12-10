@@ -60,7 +60,7 @@ command = ["swaylock", "--color", "181c24", "--indicator-idle-visible", "--show-
 
 ## 协议修复
 
-保留 Smithay 0.7.0，用仓库内 path patch 定向回移锁对象归属、拒绝后对象惰性和断开处理；另补规范输出身份、表面销毁释放占用及失效角色 hook。来源、适配边界见 [VENDORED.md](VENDORED.md)。外部协议回调不能结束内部锁，迟到的内部认证成功也不能结束外部锁。
+保留 Smithay 0.7.0，以官方 crate 为基底，构建时应用仓库内的统一 diff，生成 Git 忽略的本地依赖。定向回移锁对象归属、拒绝后对象惰性和断开处理，另补规范输出身份、表面销毁释放占用及失效角色 hook。来源、构建和适配边界见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。外部协议回调不能结束内部锁，迟到的内部认证成功也不能结束外部锁。
 
 ## 验证
 
@@ -81,10 +81,11 @@ N100 上真实 hyprlock 0.9.7 和 swaylock 1.8.6 的发布版私有离屏试验�
 
 本次最终真实客户端产物位于 N100 的 `/home/jzy/code/lingxi-session-lock-validation-20261209/smoke-release-02` 和 `smoke-swaylock-02`，各含 `summary.json`、日志与 `locked.png`。候选配置 `candidate-n100.toml` 已通过 `--check-config`。
 
-最终候选发布程序 SHA-256：`c026415aa5ba535fc0591b0bf74c787755408f63643422ca7a5bf86254dc5196`。
+2026-12-09 首次锁屏候选发布程序 SHA-256：`c026415aa5ba535fc0591b0bf74c787755408f63643422ca7a5bf86254dc5196`。
+2026-12-10 改为官方 crate 加仓库内 diff 后，195 项回归、14 项构建完整性测试和两种真实客户端隔离测试均通过；当前构建说明与产物校验值见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。
 
 ```sh
-cargo test --locked session_lock -- --include-ignored --test-threads=1
+python3 scripts/cargo.py test --locked session_lock -- --include-ignored --test-threads=1
 python3 scripts/lock-smoke.py --binary target/release/lingxi \
   --hyprlock /path/to/hyprlock --artifacts /path/to/new-trial
 # 独立客户端互操作验证：
@@ -96,7 +97,7 @@ python3 scripts/lock-smoke.py --binary target/release/lingxi \
 
 ```sh
 env FEIBAI_TEST_BINARY=/path/to/feibai FIREFOX_TEST_BINARY=/path/to/firefox \
-  cargo test --locked -- --include-ignored --test-threads=1
+  python3 scripts/cargo.py test --locked -- --include-ignored --test-threads=1
 ```
 
 Arch 的隔离客户端准备工具 `scripts/prepare-lock-client.py` 读取发行版下载信息，验证包签名后只解压到新验证目录，不安装包、不刷新系统数据库、不运行包安装脚本、不编辑 PAM。生成的 `root/usr/bin/lingxi-hyprlock` 只为该客户端设置私有库路径，再 exec 真正客户端。该 Arch 验证包不能当作 Ubuntu 的发布包。

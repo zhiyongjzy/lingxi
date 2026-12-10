@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "crate": {
+    "name": "smithay",
+    "version": "0.7.0",
+    "sha256": "740cea6927892bc182d5bf70c8f79806c8bc9f68f2fb96e55a30be171b63af98",
+    "url": "https://static.crates.io/crates/smithay/smithay-0.7.0.crate"
+  },
+  "upstream": {
+    "repository": "https://github.com/Smithay/smithay",
+    "rev": "18f064c34da9d5d4aa32f0ba44408e5934f2475c",
+    "ownership_fix": "fea33c8f163a8bf820f1ce97947fbff44747e55d"
+  },
+  "patches": [
+    {
+      "file": "session-lock.patch",
+      "sha256": "2862e69698bd8790bc195758fa6e77938db232ae6268ec81688fe7aa2bc3cdff"
+    }
+  ],
+  "patched_files": {
+    "src/wayland/session_lock/mod.rs": "3efbe47bbe00951803b7e3cb92e7da568d491fe6d2cd051eb7c73c856b44d12f",
+    "src/wayland/session_lock/lock.rs": "8d303791b882db90c978a8563681499efdc8d626e9c8ca571d4e6b2d1ed3d580",
+    "src/wayland/session_lock/surface.rs": "4a51174d3f6f7ebfaa988a168a9ddf542d8170d20c6dfd12c1e2979e1aeabecb"
+  }
+}

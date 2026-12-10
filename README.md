@@ -94,18 +94,24 @@ src/
 
 ## 开发
 
+Smithay 使用官方 0.7.0 crate 加仓库内的审查补丁，完整依赖源码在构建时生成。
+已有构建环境需提供 Python 3、GNU patch 和 Rust；不自动安装软件。
+下列包装命令会在 Cargo 解析依赖前准备源码，并在编译期间防止并发替换。
+也可以先运行 `python3 scripts/prepare-smithay.py`，再使用普通 Cargo。
+来源、离线构建与维护方式见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。
+
 ```bash
 # 在已有桌面中嵌套运行，使用隔离配置，不启动个人桌面服务
-cargo run --locked -- --winit --config test-config.toml --no-autostart
+python3 scripts/cargo.py run --locked -- --winit --config test-config.toml --no-autostart
 
 # 回归测试；不接管桌面
-cargo test --locked
+python3 scripts/cargo.py test --locked
 
 # N100 GPU 离屏测试；需要访问 /dev/dri/renderD128
-cargo test --locked n100_offscreen_gpu -- --ignored --nocapture
+python3 scripts/cargo.py test --locked n100_offscreen_gpu -- --ignored --nocapture
 
 # 构建试用版本
-cargo build --locked --release
+python3 scripts/cargo.py build --locked --release
 
 # 检查配置，不启动图形会话
 ./target/release/lingxi --check-config --config lingxi.example.toml

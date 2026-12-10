@@ -1,0 +1,379 @@
+--- a/src/wayland/session_lock/mod.rs
++++ b/src/wayland/session_lock/mod.rs
+@@ -49,7 +49,7 @@
+ //! ```
+ 
+ use std::sync::atomic::{AtomicBool, Ordering};
+-use std::sync::Arc;
++use std::sync::{Arc, Mutex};
+ 
+ use _session_lock::ext_session_lock_manager_v1::{ExtSessionLockManagerV1, Request};
+ use _session_lock::ext_session_lock_v1::ExtSessionLockV1;
+@@ -71,7 +71,19 @@
+ /// State of the [`ExtSessionLockManagerV1`] Global.
+ #[derive(Debug)]
+ pub struct SessionLockManagerState {
+-    pub(crate) locked_outputs: Vec<WlOutput>,
++    pub(crate) lock_status: Arc<Mutex<LockStatus>>,
++}
++
++#[derive(Debug)]
++pub(crate) enum LockStatus {
++    Unlocked,
++    Locked(ExtSessionLockV1),
++    Defunct,
++}
++impl LockStatus {
++    pub(crate) fn is_locked_by(&self, lock: &ExtSessionLockV1) -> bool {
++        matches!(self, Self::Locked(owner) if owner == lock)
++    }
+ }
+ 
+ impl SessionLockManagerState {
+@@ -91,7 +103,7 @@
+         display.create_global::<D, ExtSessionLockManagerV1, _>(MANAGER_VERSION, data);
+ 
+         Self {
+-            locked_outputs: Vec::new(),
++            lock_status: Arc::new(Mutex::new(LockStatus::Unlocked)),
+         }
+     }
+ }
+@@ -147,9 +159,10 @@
+         match request {
+             Request::Lock { id } => {
+                 let lock_state = SessionLockState::new();
+-                let lock_status = lock_state.lock_status.clone();
++                let done = lock_state.done.clone();
++                let lock_status = state.lock_state().lock_status.clone();
+                 let lock = data_init.init(id, lock_state);
+-                state.lock(SessionLocker::new(lock, lock_status));
++                state.lock(SessionLocker::new(lock, lock_status, done));
+             }
+             Request::Destroy => (),
+             _ => unreachable!(),
+@@ -188,7 +201,8 @@
+ #[derive(Debug)]
+ pub struct SessionLocker {
+     lock: Option<ExtSessionLockV1>,
+-    lock_status: Arc<AtomicBool>,
++    lock_status: Arc<Mutex<LockStatus>>,
++    done: Arc<AtomicBool>,
+ }
+ 
+ impl Drop for SessionLocker {
+@@ -196,15 +210,17 @@
+         // If the session wasn't locked, we notify clients about the failure.
+         if let Some(lock) = self.lock.take() {
+             lock.finished();
++            self.done.store(true, Ordering::Release);
+         }
+     }
+ }
+ 
+ impl SessionLocker {
+-    fn new(lock: ExtSessionLockV1, lock_status: Arc<AtomicBool>) -> Self {
++    fn new(lock: ExtSessionLockV1, lock_status: Arc<Mutex<LockStatus>>, done: Arc<AtomicBool>) -> Self {
+         Self {
+             lock: Some(lock),
+             lock_status,
++            done,
+         }
+     }
+ 
+@@ -216,7 +232,7 @@
+     /// Notify the client that the session lock was successful.
+     pub fn lock(mut self) {
+         if let Some(lock) = self.lock.take() {
+-            self.lock_status.store(true, Ordering::Relaxed);
++            *self.lock_status.lock().unwrap() = LockStatus::Locked(lock.clone());
+             lock.locked();
+         }
+     }
+--- a/src/wayland/session_lock/lock.rs
++++ b/src/wayland/session_lock/lock.rs
+@@ -1,7 +1,11 @@
+ //! ext-session-lock lock.
+ 
++use super::LockStatus;
++use crate::output::Output;
++use std::collections::HashMap;
+ use std::sync::atomic::{AtomicBool, Ordering};
+ use std::sync::{Arc, Mutex};
++use wayland_server::{backend::ClientId, Weak};
+ 
+ use crate::backend::renderer::buffer_dimensions;
+ use crate::utils::Size;
+@@ -22,13 +26,15 @@
+ /// [`ExtSessionLockV1`] state.
+ #[derive(Debug)]
+ pub struct SessionLockState {
+-    pub(crate) lock_status: Arc<AtomicBool>,
++    pub(crate) done: Arc<AtomicBool>,
++    pub(crate) outputs: Arc<Mutex<HashMap<Output, Weak<ExtSessionLockSurfaceV1>>>>,
+ }
+ 
+ impl SessionLockState {
+     pub(crate) fn new() -> Self {
+         Self {
+-            lock_status: Arc::new(AtomicBool::new(false)),
++            done: Arc::new(AtomicBool::new(false)),
++            outputs: Default::default(),
+         }
+     }
+ }
+@@ -57,13 +63,21 @@
+                     return;
+                 }
+ 
+-                // Ensure output is not already locked.
+-                let lock_state = state.lock_state();
+-                if lock_state.locked_outputs.contains(&output) {
++                // Canonical output identity, not a client's wl_output binding.
++                let Some(canonical_output) = Output::from_resource(&output) else {
++                    lock.post_error(Error::DuplicateOutput, "Unknown output.");
++                    return;
++                };
++                if data
++                    .outputs
++                    .lock()
++                    .unwrap()
++                    .get(&canonical_output)
++                    .is_some_and(|surface| surface.upgrade().is_ok_and(|s| s.is_alive()))
++                {
+                     lock.post_error(Error::DuplicateOutput, "Output is already locked.");
+                     return;
+                 }
+-                lock_state.locked_outputs.push(output.clone());
+ 
+                 // Ensure surface has no existing buffers attached.
+                 let has_buffer = compositor::with_states(&surface, |states| {
+@@ -80,8 +94,18 @@
+ 
+                 let data = ExtLockSurfaceUserData {
+                     surface: surface.downgrade(),
++                    done: data.done.clone(),
++                    output: canonical_output.clone(),
++                    outputs: data.outputs.clone(),
+                 };
+                 let lock_surface = data_init.init(id, data);
++                lock_surface
++                    .data::<ExtLockSurfaceUserData>()
++                    .unwrap()
++                    .outputs
++                    .lock()
++                    .unwrap()
++                    .insert(canonical_output, lock_surface.downgrade());
+ 
+                 // Initialize surface data.
+                 compositor::with_states(&surface, |states| {
+@@ -96,12 +120,25 @@
+                             .unwrap()
+                             .lock()
+                             .unwrap();
+-                        attributes.surface = lock_surface.clone();
++                        *attributes = LockSurfaceAttributes::new(lock_surface.clone());
+                     }
+                 });
+ 
+                 // Add pre-commit hook for updating surface state.
+-                compositor::add_pre_commit_hook::<D, _>(&surface, |_state, _dh, surface| {
++                let hook_surface = lock_surface.downgrade();
++                compositor::add_pre_commit_hook::<D, _>(&surface, move |_state, _dh, surface| {
++                    let Ok(role) = hook_surface.upgrade() else {
++                        return;
++                    };
++                    if !role.is_alive()
++                        || role
++                            .data::<ExtLockSurfaceUserData>()
++                            .unwrap()
++                            .done
++                            .load(Ordering::Acquire)
++                    {
++                        return;
++                    }
+                     compositor::with_states(surface, |states| {
+                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
+                         let attributes = attributes.unwrap().lock().unwrap();
+@@ -160,7 +197,20 @@
+                         }
+                     });
+                 });
+-                compositor::add_post_commit_hook::<D, _>(&surface, |_state, _dh, surface| {
++                let hook_surface = lock_surface.downgrade();
++                compositor::add_post_commit_hook::<D, _>(&surface, move |_state, _dh, surface| {
++                    let Ok(role) = hook_surface.upgrade() else {
++                        return;
++                    };
++                    if !role.is_alive()
++                        || role
++                            .data::<ExtLockSurfaceUserData>()
++                            .unwrap()
++                            .done
++                            .load(Ordering::Acquire)
++                    {
++                        return;
++                    }
+                     compositor::with_states(surface, |states| {
+                         let attributes = states.data_map.get::<Mutex<LockSurfaceAttributes>>();
+                         let mut attributes = attributes.unwrap().lock().unwrap();
+@@ -172,28 +222,41 @@
+                 });
+ 
+                 // Call compositor handler.
+-                let lock_surface = LockSurface::new(surface, lock_surface);
+-                state.new_surface(lock_surface.clone(), output);
+-
+-                // Send initial configure when the interface is bound.
+-                lock_surface.send_configure();
++                if !lock_surface
++                    .data::<ExtLockSurfaceUserData>()
++                    .unwrap()
++                    .done
++                    .load(Ordering::Acquire)
++                {
++                    let lock_surface = LockSurface::new(lock.clone(), surface, lock_surface);
++                    state.new_surface(lock_surface.clone(), output);
++                    lock_surface.send_configure();
++                }
+             }
+             Request::UnlockAndDestroy => {
+-                // Ensure session is locked.
+-                if !data.lock_status.load(Ordering::Relaxed) {
+-                    lock.post_error(Error::InvalidUnlock, "Session is not locked.");
+-                }
+-
+-                state.lock_state().locked_outputs.clear();
++                if !state.lock_state().lock_status.lock().unwrap().is_locked_by(lock) {
++                    lock.post_error(Error::InvalidUnlock, "Session is not owned by this lock.");
++                    return;
++                }
++                *state.lock_state().lock_status.lock().unwrap() = LockStatus::Unlocked;
++                data.done.store(true, Ordering::Release);
+                 state.unlock();
+             }
+             Request::Destroy => {
+-                // Ensure session is not locked.
+-                if data.lock_status.load(Ordering::Relaxed) {
++                if state.lock_state().lock_status.lock().unwrap().is_locked_by(lock) {
+                     lock.post_error(Error::InvalidDestroy, "Cannot destroy session lock while locked.");
+                 }
++                data.done.store(true, Ordering::Release);
+             }
+             _ => unreachable!(),
+         }
+     }
++
++    fn destroyed(state: &mut D, _client: ClientId, lock: &ExtSessionLockV1, data: &SessionLockState) {
++        data.done.store(true, Ordering::Release);
++        let mut status = state.lock_state().lock_status.lock().unwrap();
++        if status.is_locked_by(lock) {
++            *status = LockStatus::Defunct;
++        }
++    }
+ }
+--- a/src/wayland/session_lock/surface.rs
++++ b/src/wayland/session_lock/surface.rs
+@@ -1,6 +1,12 @@
+ //! ext-session-lock surface.
+ 
+-use std::sync::Mutex;
++use crate::output::Output;
++use std::collections::HashMap;
++use std::sync::{
++    atomic::{AtomicBool, Ordering},
++    Arc, Mutex,
++};
++use wayland_protocols::ext::session_lock::v1::server::ext_session_lock_v1::ExtSessionLockV1;
+ 
+ use crate::utils::{IsAlive, Logical, Serial, Size, SERIAL_COUNTER};
+ use crate::wayland::compositor;
+@@ -18,6 +24,9 @@
+     // `ExtSessionLockSurfaceV1`. So this reference needs to be weak to avoid a
+     // cycle.
+     pub(crate) surface: Weak<WlSurface>,
++    pub(crate) done: Arc<AtomicBool>,
++    pub(crate) output: Output,
++    pub(crate) outputs: Arc<Mutex<HashMap<Output, Weak<ExtSessionLockSurfaceV1>>>>,
+ }
+ 
+ impl<D> Dispatch<ExtSessionLockSurfaceV1, ExtLockSurfaceUserData, D> for SessionLockManagerState
+@@ -35,6 +44,9 @@
+         _display: &DisplayHandle,
+         _data_init: &mut DataInit<'_, D>,
+     ) {
++        if data.done.load(Ordering::Acquire) {
++            return;
++        }
+         match request {
+             Request::AckConfigure { serial } => {
+                 let Ok(surface) = data.surface.upgrade() else {
+@@ -60,6 +72,21 @@
+             _ => unreachable!(),
+         }
+     }
++
++    fn destroyed(
++        _state: &mut D,
++        _client: wayland_server::backend::ClientId,
++        surface: &ExtSessionLockSurfaceV1,
++        data: &ExtLockSurfaceUserData,
++    ) {
++        let mut outputs = data.outputs.lock().unwrap();
++        if outputs
++            .get(&data.output)
++            .is_some_and(|weak| weak == &surface.downgrade())
++        {
++            outputs.remove(&data.output);
++        }
++    }
+ }
+ 
+ /// Attributes for ext-session-lock surfaces.
+@@ -120,6 +147,7 @@
+ pub struct LockSurface {
+     shell_surface: ExtSessionLockSurfaceV1,
+     surface: WlSurface,
++    owner: ExtSessionLockV1,
+ }
+ 
+ impl PartialEq for LockSurface {
+@@ -130,17 +158,36 @@
+ }
+ 
+ impl LockSurface {
+-    pub(crate) fn new(surface: WlSurface, shell_surface: ExtSessionLockSurfaceV1) -> Self {
++    pub(crate) fn new(
++        owner: ExtSessionLockV1,
++        surface: WlSurface,
++        shell_surface: ExtSessionLockSurfaceV1,
++    ) -> Self {
+         Self {
+             surface,
+             shell_surface,
++            owner,
+         }
+     }
+ 
+     /// Check if the surface is still alive.
+     #[inline]
+     pub fn alive(&self) -> bool {
+-        self.surface.alive()
++        self.surface.alive() && self.shell_surface.is_alive()
++    }
++
++    /// Lock object that owns this surface.
++    pub fn ext_session_lock(&self) -> &ExtSessionLockV1 {
++        &self.owner
++    }
++
++    /// Canonical output for this role, independent of wl_output aliases.
++    pub fn output(&self) -> &Output {
++        &self
++            .shell_surface
++            .data::<ExtLockSurfaceUserData>()
++            .unwrap()
++            .output
+     }
+ 
+     /// Get the current pending configure state.

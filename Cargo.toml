@@ -7,7 +7,7 @@ license = "MIT"
 
 [dependencies]
 # Smithay: Wayland compositor framework
-smithay = { version = "0.7", default-features = false, features = [
+smithay = { version = "=0.7.0", default-features = false, features = [
     "backend_drm",
     "backend_gbm",
     "backend_libinput",
@@ -48,8 +48,9 @@ pam-sys = "0.5"
 libc = "0.2"
 
 [patch.crates-io]
-# Reviewed session-lock fixes backported to the existing 0.7 API.
-smithay = { path = "vendor/smithay-0.7.0" }
+# Generated from the checksum-pinned official crate and reviewed diff.
+# A missing preparation step fails rather than using the unpatched crate.
+smithay = { path = ".build-deps/smithay-0.7.0" }
 
 [dev-dependencies]
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
