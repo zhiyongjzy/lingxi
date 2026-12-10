@@ -18,6 +18,9 @@ impl LingxiState {
         if config.input.experimental_internal_lock != self.config.input.experimental_internal_lock {
             return Err("experimental_internal_lock changes require restarting Lingxi".into());
         }
+        if self.locked && config.lock != self.config.lock {
+            return Err("Lock configuration cannot change while locked".into());
+        }
         config.no_autostart = self.config.no_autostart;
         config.source_path = self.config.source_path.clone();
         let binds = Arc::new(config.parsed_binds());

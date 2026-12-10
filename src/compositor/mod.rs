@@ -12,6 +12,7 @@ mod locking;
 mod multi_output;
 pub(crate) mod outputs;
 mod popups;
+pub(crate) mod session_lock;
 mod surface_preferences;
 #[cfg(test)]
 mod test_input;
@@ -96,11 +97,10 @@ pub struct LingxiState {
     pub popup_manager: PopupManager,
     pub popups: popups::PopupPolicy,
 
-    // === Internal lock; external session-lock is intentionally unpublished ===
+    // === Session protection; internal PAM remains an explicit legacy experiment ===
     /// 当前是否锁屏
     pub locked: bool,
-    /// 锁屏 surface (lingxi 自绘时不存,保留防扩展)
-    pub lock_surfaces: Vec<smithay::wayland::session_lock::LockSurface>,
+    pub(crate) session_lock: session_lock::SessionLock,
     /// 锁屏时用户输入的密码 (按回车调 PAM 验证)
     pub password_input: String,
     /// 锁屏时密码错误信息 (Some = 验证失败, 显示几秒后清空)
@@ -167,12 +167,21 @@ pub struct LingxiState {
 #[derive(Default)]
 pub struct ClientState {
     pub(crate) trusted_input_method: bool,
+    pub(crate) trusted_lock: bool,
+    pub(crate) wake: Option<LoopSignal>,
+    pub(crate) disconnected: std::sync::atomic::AtomicBool,
     pub compositor_state: CompositorClientState,
 }
 
 impl ClientData for ClientState {
     fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {
+        self.disconnected
+            .store(true, std::sync::atomic::Ordering::Release);
+        if let Some(wake) = &self.wake {
+            wake.wakeup();
+        }
+    }
 }
 
 impl LingxiState {
@@ -215,8 +224,12 @@ impl LingxiState {
                 .is_some_and(|data| data.trusted_input_method)
         });
 
-        // Do not publish incomplete session-lock support.
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |_| false);
+        // Only the controller-owned connection receives session-lock privilege.
+        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |client| {
+            client
+                .get_data::<ClientState>()
+                .is_some_and(|data| data.trusted_lock)
+        });
         // Output 管理 (zxdg_output_manager_v1, 让 waybar 等客户端能拿准确的 monitor 信息)
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
 
@@ -267,7 +280,7 @@ impl LingxiState {
             popup_manager: PopupManager::default(),
             popups: popups::PopupPolicy::default(),
             locked: false,
-            lock_surfaces: Vec::new(),
+            session_lock: session_lock::SessionLock::new(),
             password_input: String::new(),
             password_error: None,
             space: Space::default(),
@@ -879,6 +892,9 @@ impl LingxiState {
             .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();
         self.poll_authentication();
+        // Lock child teardown must precede generic wait/reap, so a stale PID
+        // cannot be mistaken for a newly created process group.
+        self.tick_session_lock();
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(None) => true,
             Ok(Some(_)) => false,
@@ -1029,6 +1045,7 @@ impl LingxiState {
             .into_iter()
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
             .chain(self.outputs.deadline())
+            .chain(self.session_lock.deadline())
             .min()
     }
 

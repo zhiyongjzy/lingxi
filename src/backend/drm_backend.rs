@@ -258,6 +258,7 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
                             match buffered.frame_submitted() {
                                 Ok(Some(())) => {
                                     if surface.schedule.acknowledged(std::time::Instant::now()) {
+                                        if let Some(frame)=surface.schedule.lock_frame.take() {data.state.confirm_lock_frame(frame);}
                                         if scene::send_frames(&data.state, &surface.output) > 0 {
                                             surface.schedule.stats.callback_batches += 1;
                                         }
@@ -457,9 +458,16 @@ fn render_ready(
         if !surface.schedule.ready(start) {
             continue;
         }
+        if state.lock_needs_present(&surface.output) {
+            surface.damage_tracker = OutputDamageTracker::from_output(&surface.output);
+        }
+        let frame = state.lock_frame(&surface.output);
         surface.schedule.begin();
         match render_surface(renderer, shaders, surface, state) {
-            RenderResult::Queued => surface.schedule.queued(),
+            RenderResult::Queued => {
+                surface.schedule.queued();
+                surface.schedule.lock_frame = frame;
+            }
             RenderResult::NoDamage => {
                 surface.schedule.no_damage(start);
                 if scene::send_frames(state, &surface.output) > 0 {

@@ -90,6 +90,34 @@ pub fn build_scene(
         return elements;
     };
 
+    if state.session_lock.active {
+        if draw_cursor {
+            super::cursor::push_cursor(renderer, state, output, &mut elements);
+        }
+        if let Some(surface) = state.lock_surface(output) {
+            elements.extend(
+                render_elements_from_surface_tree(
+                    renderer,
+                    surface.wl_surface(),
+                    (0, 0),
+                    coordinates.scale,
+                    1.0,
+                    Kind::Unspecified,
+                )
+                .into_iter()
+                .map(LingxiRenderElement::Surface),
+            );
+        }
+        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
+            state.scene_cache.lock_ids.last().unwrap().clone(),
+            coordinates.local_rectangle_to_physical(Rectangle::from_size(coordinates.rect.size)),
+            state.session_lock.epoch as usize,
+            [0.094, 0.11, 0.14, 1.0],
+            Kind::Unspecified,
+        )));
+        return elements;
+    }
+
     // --- 锁屏 UI (lingxi 自绘: 深色背景 + 密码圆点框) ---
     if state.locked {
         let mut ids = state.scene_cache.lock_ids.iter();
@@ -528,6 +556,9 @@ fn callback_roots(
     use smithay::desktop::PopupManager;
     let mut roots = Vec::new();
     if state.locked {
+        if let Some(surface) = state.lock_surface(output) {
+            roots.push(surface.wl_surface().clone());
+        }
         return roots;
     }
     for window in state.visible_windows() {

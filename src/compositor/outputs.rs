@@ -27,7 +27,7 @@ pub(crate) struct OutputRegistry {
     next_id: u64,
     active: Vec<RegisteredOutput>,
     primary: Option<OutputId>,
-    retired: Vec<(GlobalId, Instant)>,
+    retired: Vec<(RegisteredOutput, Instant)>,
 }
 
 impl OutputRegistry {
@@ -64,6 +64,16 @@ impl OutputRegistry {
             .iter()
             .find(|entry| &entry.output == output)
             .map(|entry| entry.id)
+    }
+    /// Bound wl_output objects can outlive logical retirement. This lookup is
+    /// for protocol association only; rendering and input use active outputs.
+    pub(crate) fn protocol_output_id(&self, output: &Output) -> Option<OutputId> {
+        self.output_id(output).or_else(|| {
+            self.retired
+                .iter()
+                .find(|(entry, _)| &entry.output == output)
+                .map(|(entry, _)| entry.id)
+        })
     }
     pub fn primary_id(&self) -> Option<OutputId> {
         self.primary
@@ -110,11 +120,11 @@ impl OutputRegistry {
     }
 
     pub fn collect(&mut self, display: &DisplayHandle, now: Instant) {
-        self.retired.retain(|(global, deadline)| {
+        self.retired.retain(|(entry, deadline)| {
             if now < *deadline {
                 true
             } else {
-                display.remove_global::<LingxiState>(global.clone());
+                display.remove_global::<LingxiState>(entry.global.clone());
                 false
             }
         });
@@ -158,10 +168,9 @@ impl OutputRegistry {
         }
         for entry in previous {
             space.unmap_output(&entry.output);
-            removed.push(entry.output);
+            removed.push(entry.output.clone());
             display.disable_global::<LingxiState>(entry.global.clone());
-            self.retired
-                .push((entry.global, now + Duration::from_secs(5)));
+            self.retired.push((entry, now + Duration::from_secs(5)));
         }
         if !self
             .active
@@ -285,6 +294,7 @@ impl LingxiState {
         self.tick_animations();
         self.restore_workspace_focus();
         self.space.refresh();
+        self.sync_lock_outputs();
         self.refresh_surface_preferences();
         self.mark_dirty();
     }

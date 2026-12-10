@@ -19,6 +19,8 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub input_method: InputMethodConfig,
     #[serde(default)]
+    pub lock: LockConfig,
+    #[serde(default)]
     pub outputs: Vec<outputs::OutputConfig>,
     #[serde(default)]
     pub clear_default_binds: bool,
@@ -43,6 +45,36 @@ pub struct KeyBind {
 pub struct InputMethodConfig {
     /// Direct executable paths; no process names, shell commands or app_id.
     pub trusted_executables: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct LockConfig {
+    pub command: Vec<String>,
+    pub pam_service: String,
+    pub restart_limit: u32,
+    pub startup_timeout_ms: u64,
+}
+impl Default for LockConfig {
+    fn default() -> Self {
+        Self {
+            command: [
+                "hyprlock",
+                "--config",
+                "{default-config}",
+                "--grace",
+                "0",
+                "--immediate-render",
+                "--no-fade-in",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .collect(),
+            pam_service: "hyprlock".into(),
+            restart_limit: 2,
+            startup_timeout_ms: 10_000,
+        }
+    }
 }
 
 /// Input settings are independent of application key repeat.
@@ -164,6 +196,7 @@ impl Default for LingxiConfig {
             decoration: DecorationConfig::default(),
             input: InputConfig::default(),
             input_method: InputMethodConfig::default(),
+            lock: LockConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
             binds: default_binds(),
@@ -411,6 +444,26 @@ impl LingxiConfig {
             return Err("layout.split_ratio must be between 0.1 and 0.9".into());
         }
         outputs::validate_rules(&self.outputs)?;
+        if self.lock.command.is_empty()
+            || self.lock.command.len() > 64
+            || self
+                .lock
+                .command
+                .iter()
+                .any(|arg| arg.contains('\0') || arg.len() > 4096)
+            || self.lock.command[0].trim().is_empty()
+            || self.lock.pam_service.is_empty()
+            || self.lock.pam_service.len() > 64
+            || !self
+                .lock
+                .pam_service
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            || self.lock.restart_limit > 5
+            || !(100..=60_000).contains(&self.lock.startup_timeout_ms)
+        {
+            return Err("Invalid lock command, PAM service or restart settings".into());
+        }
         if [
             self.animations.window_open_ms,
             self.animations.window_close_ms,

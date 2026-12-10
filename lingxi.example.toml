@@ -42,10 +42,17 @@ repeat_rate = 25
 # 内部锁屏尚未通过实机认证、VT 和挂起恢复验收，默认不启用
 experimental_internal_lock = false
 
+[lock]
+command = ["hyprlock", "--config", "{default-config}", "--grace", "0", "--immediate-render", "--no-fade-in"]
+# 使用已存在的 PAM 服务；不会隐式退回到另一种认证策略。
+pam_service = "hyprlock"
+restart_limit = 2
+startup_timeout_ms = 10000
+
 # 快捷键：与默认值合并；相同按键覆盖默认，action="unbind" 删除默认项。
 # 完全自定义时把 clear_default_binds = true 放在文件开头（任何 [section] 前）。
 # Super+H/J/K/L 或方向键切焦点；加 Shift 移动/交换；Super+R 调整宽高。
-# Super+L 向右；Super+Alt+L 为锁屏预留，默认未启用。
+# Super+L 向右；Super+Alt+L 启动配置的标准锁屏客户端。
 # Super+F1 查看有效键位；Super+Shift+E 弹出退出确认。
 # 命令行 --list-keybinds 也能查询。详见 KEYBINDINGS.md。
 # [[binds]]

@@ -38,7 +38,11 @@ impl LingxiState {
     }
     pub fn effective_cursor(&self) -> CursorImageStatus {
         if self.locked {
-            return CursorImageStatus::Hidden;
+            return if self.session_lock.active {
+                CursorImageStatus::default_named()
+            } else {
+                CursorImageStatus::Hidden
+            };
         }
         if let Some(gesture) = &self.controls.gesture {
             return CursorImageStatus::Named(match gesture.kind {

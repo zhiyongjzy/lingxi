@@ -274,6 +274,8 @@ fn prepare_or_restore<T>(mut prepare: impl FnMut(bool) -> io::Result<T>) -> Gene
 impl DrmData {
     pub(crate) fn pause_outputs(&mut self) {
         self.lifecycle.pause();
+        self.state.session_lock.display_available = false;
+        self.state.invalidate_lock_outputs();
         self.disable_input();
         self.drm_device.pause();
         for surface in &mut self.surfaces {
@@ -283,6 +285,8 @@ impl DrmData {
     }
     pub(crate) fn remove_render_device(&mut self) {
         self.lifecycle.removed();
+        self.state.session_lock.display_available = false;
+        self.state.invalidate_lock_outputs();
         self.disable_input();
         self.drm_device.pause();
         self.surfaces.clear();
@@ -308,6 +312,8 @@ impl DrmData {
         Ok(())
     }
     fn resume_input_state(&mut self) {
+        self.state.session_lock.display_available = true;
+        self.state.invalidate_lock_outputs();
         self.state.resume_input();
         self.state.restore_workspace_focus();
     }
@@ -491,6 +497,8 @@ impl DrmData {
             .collect::<Vec<_>>();
         let old_caps = self.state.control.capabilities.clone();
         self.lifecycle.invalidated();
+        self.state.session_lock.display_available = false;
+        self.state.invalidate_lock_outputs();
         self.disable_input();
         self.drm_device.pause();
         let old_surfaces = std::mem::take(&mut self.surfaces);

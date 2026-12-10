@@ -30,7 +30,7 @@ pub enum Command {
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
-       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload
+       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
 Headless uses a GPU render node and does not take over a monitor or TTY.";
@@ -132,7 +132,7 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
             "--json" => json = true,
             "--help" | "-h" => return Ok(Command::Help),
             "state" | "windows" | "workspaces" | "outputs" | "focused-window" | "config"
-            | "version" | "reload" => {
+            | "version" | "reload" | "lock" => {
                 if command.replace(arg).is_some() {
                     return Err("Choose one IPC command".into());
                 }

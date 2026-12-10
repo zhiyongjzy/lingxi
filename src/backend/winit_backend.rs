@@ -141,6 +141,10 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
         let draw_started = Instant::now();
         if schedule.ready(draw_started) {
+            if data.core.state.lock_needs_present(&output) {
+                damage_tracker = OutputDamageTracker::from_output(&output);
+            }
+            let frame = data.core.state.lock_frame(&output);
             schedule.begin();
             let rendered = match backend.bind() {
                 Ok((renderer, mut framebuffer)) => {
@@ -175,6 +179,9 @@ pub fn run(config: crate::config::LingxiConfig) {
                 };
             if submitted {
                 schedule.submitted_immediately(draw_started);
+                if let Some(frame) = frame {
+                    data.core.state.confirm_lock_frame(frame);
+                }
                 if scene::send_frames(&data.core.state, &output) > 0 {
                     schedule.stats.callback_batches += 1;
                 }

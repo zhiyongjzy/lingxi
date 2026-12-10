@@ -172,17 +172,24 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
     let (sender, channel) = channel::<crate::control::ipc::Pending>();
     handle.insert_source(channel,|event,_,data| {
         if let Event::Msg(pending)=event {
+            let reloading=matches!(&pending.command,crate::control::ipc::PendingCommand::Reload(_));
             let result=match pending.command {
                 crate::control::ipc::PendingCommand::Query(query) => {
                     let (state,_,_)=data.runtime_parts();
                     Ok(state.control_command(crate::control::Command::Query(query)))
                 }
+                crate::control::ipc::PendingCommand::Lock => {
+                    let (state,_,_)=data.runtime_parts();
+                    state.request_lock().map(|()|state.lock_snapshot())
+                }
                 crate::control::ipc::PendingCommand::Reload(config) => config.and_then(|config|data.apply_reload(config)),
             };
             if let Err(error)=&result {
+                if reloading {
                 let (state,_,_)=data.runtime_parts();
                 state.control.last_error=Some(error.clone());
                 tracing::warn!(%error,"Runtime configuration rejected; active configuration retained");
+                }
             }
             pending.reply.send(result);
         }

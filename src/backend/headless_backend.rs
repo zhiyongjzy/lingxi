@@ -101,6 +101,10 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
         }
         let draw_started = Instant::now();
         if schedule.ready(draw_started) {
+            if data.state.lock_needs_present(&output) {
+                tracker = OutputDamageTracker::from_output(&output);
+            }
+            let frame = data.state.lock_frame(&output);
             schedule.begin();
             let elements = scene::build_scene(&mut renderer, &shaders, &data.state, &output, false);
             let result = (|| {
@@ -123,6 +127,9 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
                     if damage {
                         rendered += 1;
                         schedule.submitted_immediately(draw_started);
+                        if let Some(frame) = frame {
+                            data.state.confirm_lock_frame(frame);
+                        }
                     } else {
                         schedule.no_damage(draw_started);
                     }

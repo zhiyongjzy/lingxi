@@ -18,6 +18,7 @@ pub(crate) struct FrameSchedule {
     dirty: bool,
     pending: bool,
     suspended: bool,
+    pub(crate) lock_frame: Option<crate::compositor::session_lock::LockFrame>,
     consecutive_failures: u32,
     pub stats: FrameStats,
 }
@@ -30,6 +31,7 @@ impl FrameSchedule {
             dirty: true,
             pending: false,
             suspended: false,
+            lock_frame: None,
             consecutive_failures: 0,
             stats: FrameStats::default(),
         }
@@ -123,6 +125,7 @@ impl FrameSchedule {
 
     pub fn suspend(&mut self) {
         self.suspended = true;
+        self.lock_frame = None;
         // The old frame belongs to the invalidated backend state. A successful
         // device restoration must reset its buffers before calling resume().
         self.pending = false;

@@ -615,8 +615,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
     }
 }
 
-// External session-lock is not published. Only the internal authentication path
-// may end an internal lock; callbacks remain fail-closed even if called directly.
+// The patched protocol dispatcher validates the exact owning lock object before
+// invoking unlock. External callbacks cannot end an internal PAM lock.
 
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLocker};
@@ -626,16 +626,19 @@ impl SessionLockHandler for LingxiState {
         &mut self.session_lock_state
     }
 
-    fn lock(&mut self, _confirmation: SessionLocker) {
-        // Dropping the locker rejects it. This incomplete protocol is filtered
-        // out of the registry and cannot unlock Lingxi's internal lock.
+    fn lock(&mut self, confirmation: SessionLocker) {
+        self.accept_session_lock(confirmation);
     }
 
     fn unlock(&mut self) {
-        // Never accept protocol unlocks for an internal PAM lock.
+        self.unlock_session();
     }
 
-    fn new_surface(&mut self, _surface: LockSurface, _output: WlOutput) {}
+    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
+        if let Some(output) = smithay::output::Output::from_resource(&output) {
+            self.add_lock_surface(surface, output);
+        }
+    }
 }
 
 delegate_session_lock!(LingxiState);

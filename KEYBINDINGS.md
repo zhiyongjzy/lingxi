@@ -22,7 +22,7 @@
 | 退出会话 | Super+Shift+E，然后松开修饰键，重新按 Enter 确认 |
 | 取消退出 | Esc 或点击 |
 | 查看帮助 | Super+F1，方向键翻页，Enter/Esc/点击关闭 |
-| 锁屏预留 | Super+Alt+L；默认只提示未启用 |
+| 锁屏 | Super+Alt+L；启动配置的标准客户端 |
 
 调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
 关闭、启动应用和切换全屏/浮动只触发一次。
@@ -67,9 +67,14 @@ repeat_rate = 25
 experimental_internal_lock = false
 ```
 
-内部锁屏尚未通过实际 PAM、VT 切换和挂起恢复验收，默认关闭。
-只有显式启用 `experimental_internal_lock` 才调用内部锁屏。
-Super+L 现在用于向右切焦点，锁屏预留已迁到 Super+Alt+L。
+Super+Alt+L 默认启动可配置的标准锁屏客户端（hyprlock）；准备要求、状态查询和
+异常恢复见 [SESSION-LOCK.md](SESSION-LOCK.md)。锁屏客户端失败后，同一快捷键可重试。
+只有显式启用 `experimental_internal_lock` 才选择旧内部锁屏路径。
+Super+L 用于向右切焦点。实机密码认证、TTY 和挂起恢复仍需分别确认。
+
+Super+Alt+L 保留 L 的 Lock 含义，同时给高频的 HJKL 导航保留短组合键。
+[niri 官方默认配置](https://github.com/niri-wm/niri/blob/main/resources/default-config.kdl) 同样用 Super+Alt+L 锁屏，Mod+L 向右切焦点。
+Ctrl+Alt+L 在 KDE 有使用惯例，但会占用 [JetBrains IDE 的代码格式化快捷键](https://www.jetbrains.com/help/idea/reformat-and-rearrange-code.html)，因此不额外设置为全局别名。
 
 ## 从旧键位迁移
 
@@ -77,7 +82,7 @@ Super+L 现在用于向右切焦点，锁屏预留已迁到 Super+Alt+L。
 Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
 旧 `action="resize"` 比例参数会报错，请改成 `action="resize-mode"` 并删除 `arg`。
 旧默认 Super+Shift+Q 直接退出已移除；所有 `quit` 动作都打开确认界面。
-旧 Super+Escape、上一版 Super+L 的锁屏默认项改为 Super+Alt+L 预留。
+旧 Super+Escape、上一版 Super+L 的锁屏默认项改为 Super+Alt+L。
 自定义配置中的绑定会覆盖默认：如果仍有 Super+L 的 lock 项，请把 keys 改成 Super+Alt+L。
 旧 `focus next/prev` 配置仍接受，但行为采用 MRU；旧 `swap next/prev` 仍可配置，
 默认移动方案使用空间方向。

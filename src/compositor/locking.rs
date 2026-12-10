@@ -1,5 +1,5 @@
-//! Internal lock boundary. External session-lock remains unpublished until its
-//! surface ownership, input routing and presented-frame contract are implemented.
+//! Shared protection boundary and the explicitly selected legacy PAM experiment.
+//! External ownership and presentation are managed by session_lock.
 
 use super::LingxiState;
 
@@ -12,6 +12,13 @@ impl Drop for WakeOnExit {
 
 impl LingxiState {
     pub fn begin_internal_lock(&mut self) {
+        if self.locked {
+            return;
+        }
+        self.protect_session();
+    }
+
+    pub(crate) fn protect_session(&mut self) {
         self.invalidate_activation();
         self.dismiss_all_popups();
         self.input_serials.clear();
@@ -22,6 +29,7 @@ impl LingxiState {
             return;
         }
         self.locked = true;
+        self.request_cursor(smithay::input::pointer::CursorImageStatus::default_named());
         self.end_drag();
         self.ime_popup = None;
         crate::auth::erase_password(&mut self.password_input);
@@ -37,7 +45,7 @@ impl LingxiState {
     }
 
     pub fn submit_password(&mut self) {
-        if !self.locked || self.auth_pending.is_some() {
+        if !self.locked || self.session_lock.active || self.auth_pending.is_some() {
             return;
         }
         let mut password = std::mem::take(&mut self.password_input);
@@ -75,7 +83,7 @@ impl LingxiState {
             _ => return,
         };
         self.auth_pending = None;
-        if !self.locked {
+        if !self.locked || self.session_lock.active {
             return;
         }
         crate::auth::erase_password(&mut self.password_input);

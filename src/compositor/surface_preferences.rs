@@ -25,6 +25,17 @@ impl LingxiState {
             return;
         }
         let root = self.surface_root(surface);
+        // A controller-owned lock surface gets preferences from its explicit
+        // output association. Before assignment/after output retirement, keep
+        // its previous state rather than borrow another screen's scale.
+        if root.client().is_some_and(|client| {
+            client
+                .get_data::<super::ClientState>()
+                .is_some_and(|data| data.trusted_lock)
+        }) && self.output_for_surface(&root).is_none()
+        {
+            return;
+        }
         let output=if matches!(self.cursor.requested(),CursorImageStatus::Surface(cursor) if *cursor==root) {
             self.output_id_under(self.pointer_location).and_then(|id|self.outputs.output(id))
         } else if let Some(popup)=self.ime_popup.as_ref().filter(|popup|*popup.wl_surface()==root) {

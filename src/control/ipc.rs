@@ -29,6 +29,7 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) enum PendingCommand {
     Query(Query),
+    Lock,
     Reload(Result<LingxiConfig, String>),
 }
 pub(crate) struct Pending {
@@ -465,7 +466,9 @@ impl Worker {
                                 request.version
                             ));
                         }
-                        if request.command == "reload" {
+                        if request.command == "lock" {
+                            Ok(PendingCommand::Lock)
+                        } else if request.command == "reload" {
                             Ok(PendingCommand::Reload(self.load()))
                         } else {
                             serde_json::from_value::<Query>(json!(request.command))

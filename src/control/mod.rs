@@ -98,7 +98,7 @@ impl crate::compositor::LingxiState {
             Query::Config => config,
             Query::Version => json!({"protocol":VERSION,"version":env!("CARGO_PKG_VERSION")}),
             Query::State => json!({"windows":windows,"workspaces":workspaces,"outputs":outputs,
-                "focused_window":focused,"active_workspace":self.active_workspace+1,"locked":self.locked,"config":config}),
+                "focused_window":focused,"active_workspace":self.active_workspace+1,"locked":self.locked,"lock":self.lock_snapshot(),"config":config}),
         }
     }
 }

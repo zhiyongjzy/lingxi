@@ -136,10 +136,11 @@ N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修�
 浮动窗口使用 **Super + 鼠标左键** 拖动，**Super + 右键** 调整大小；普通点击交给应用。
 `--list-keybinds --config PATH` 在启动图形环境之前打印有效键位。
 
-内部锁屏默认关闭，Super+Alt+L 会提示未启用；仅在显式配置
-`input.experimental_internal_lock = true` 后使用。内置锁屏的认证使用系统现有的 `login` PAM 策略，运行在后台线程。
-目前尚未验证实际密码认证、VT 切换和挂起恢复的完整安全行为，不能据此
-认定它可保护公司会话。`ext-session-lock` 仍不发布，因此 swaylock/hyprlock 尚不可用。
+Super+Alt+L 通过统一控制器启动可配置的标准锁屏客户端，默认 hyprlock。协议仅对
+控制器拥有的连接开放，灵犀负责全部输出覆盖、输入隔离和客户端崩溃后的保护与恢复。
+已完成 195 项完整回归与真实 hyprlock/swaylock 发布版离屏试验；用户密码、多屏热插拔、TTY/挂起及
+笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。内部 PAM 锁仍是显式
+`input.experimental_internal_lock = true` 才选择的旧实验路径，不作为自动后备。
 `input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
 默认白名单为空；输入法保持独立启动，飞白代码及 GNOME/IBus 逻辑保持原样。
 DMA-BUF 只在渲染器成功导入后接受。
