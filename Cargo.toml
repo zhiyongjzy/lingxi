@@ -18,7 +18,6 @@ smithay = { version = "0.7", default-features = false, features = [
     "renderer_glow",
     "use_system_lib",
     "wayland_frontend",
-    "xwayland",
 ] }
 smithay-drm-extras = { version = "0.1", optional = true }
 
