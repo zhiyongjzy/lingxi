@@ -94,24 +94,21 @@ src/
 
 ## 开发
 
-Smithay 使用官方 0.7.0 crate 加仓库内的审查补丁，完整依赖源码在构建时生成。
-已有构建环境需提供 Python 3、GNU patch 和 Rust；不自动安装软件。
-下列包装命令会在 Cargo 解析依赖前准备源码，并在编译期间防止并发替换。
-也可以先运行 `python3 scripts/prepare-smithay.py`，再使用普通 Cargo。
-来源、离线构建与维护方式见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。
+Smithay 直接使用 crates.io 的 0.7 版本，由 Cargo.lock 固定具体版本。
+使用普通 Cargo 构建，无额外源码准备步骤。锁屏协议的已知上游限制见 [SESSION-LOCK.md](SESSION-LOCK.md)。
 
 ```bash
 # 在已有桌面中嵌套运行，使用隔离配置，不启动个人桌面服务
-python3 scripts/cargo.py run --locked -- --winit --config test-config.toml --no-autostart
+cargo run --locked -- --winit --config test-config.toml --no-autostart
 
 # 回归测试；不接管桌面
-python3 scripts/cargo.py test --locked
+cargo test --locked
 
 # N100 GPU 离屏测试；需要访问 /dev/dri/renderD128
-python3 scripts/cargo.py test --locked n100_offscreen_gpu -- --ignored --nocapture
+cargo test --locked n100_offscreen_gpu -- --ignored --nocapture
 
 # 构建试用版本
-python3 scripts/cargo.py build --locked --release
+cargo build --locked --release
 
 # 检查配置，不启动图形会话
 ./target/release/lingxi --check-config --config lingxi.example.toml
@@ -144,7 +141,7 @@ N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修�
 
 Super+Alt+L 通过统一控制器启动可配置的标准锁屏客户端，默认 hyprlock。协议仅对
 控制器拥有的连接开放，灵犀负责全部输出覆盖、输入隔离和客户端崩溃后的保护与恢复。
-已完成 195 项完整回归与真实 hyprlock/swaylock 发布版离屏试验；用户密码、多屏热插拔、TTY/挂起及
+原版 Smithay 0.7 下已完成 192 项回归与真实 hyprlock/swaylock 发布版离屏试验，另有三项已知上游限制保留为 ignored；用户密码、多屏热插拔、TTY/挂起及
 笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。内部 PAM 锁仍是显式
 `input.experimental_internal_lock = true` 才选择的旧实验路径，不作为自动后备。
 `input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。

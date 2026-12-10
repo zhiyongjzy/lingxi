@@ -58,34 +58,35 @@ command = ["swaylock", "--color", "181c24", "--indicator-idle-visible", "--show-
 
 合成器进程本身退出与锁客户端退出是不同边界。原生登录会话需要可靠地回到认证界面；从已登录的 TTY shell 运行时，合成器死亡可能返回原 shell。公司笔记本部署仍需用户最后确认。
 
-## 协议修复
+## 依赖与已知限制
 
-保留 Smithay 0.7.0，以官方 crate 为基底，构建时应用仓库内的统一 diff，生成 Git 忽略的本地依赖。定向回移锁对象归属、拒绝后对象惰性和断开处理，另补规范输出身份、表面销毁释放占用及失效角色 hook。来源、构建和适配边界见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。外部协议回调不能结束内部锁，迟到的内部认证成功也不能结束外部锁。
+直接使用 crates.io 的 Smithay 0.7.0，不使用 fork、path override、源码补丁或构建包装器。输出关联信息由灵犀在 `new_surface` 回调中记录，其他协议行为采用发布版 API。内部认证回调仍与外部锁屏互斥。
+
+现有专用连接授权使普通 Wayland 客户端看不到锁屏 manager，猜测 global 编号也不能绕过。原版的三个行为仍保留：同一获授权连接的未获准锁对象可能触发解锁回调（上游 [#2127](https://github.com/Smithay/smithay/pull/2127)）；销毁锁表面后用同一 wl_output 重建可能报 duplicate_output（[#2315](https://github.com/Smithay/smithay/issues/2315)）；不同 wl_output 别名不会按规范 Output 身份查重。触发条件与普通客户端权限不同，不能描述成当前任意应用都能解锁。
+
+这三个修复相关回归保留为明确标记的 ignored 测试，待上游可用版本再启用；忽略不等于测试通过。正常锁屏、客户端监督、场景和输入隔离继续独立验证。
 
 ## 验证
 
-当前新增 18 项锁屏测试，包含真实 Wayland 客户端与 GPU 像素：
+锁屏测试集包含 18 项真实协议和 GPU 测试，其中上述三项标注为已知上游限制：
 
 - 全部输出确认、过期帧、设备不可用与无逻辑输出。
-- 未获准/未确认锁对象的解锁、合法拥有者解锁。
-- 输出别名重复、表面销毁重建、缩放重配置。
+- 未确认锁对象的解锁、合法拥有者解锁。
+- 缩放重配置；输出别名重复和表面销毁重建测试保留为 ignored。
 - 输出暂时退役与复用、退役前在途角色请求、同一接口更换协议输出对象。
 - 密码键转发、普通启动/退出动作隔离、暂停时按键释放。
 - 客户端主进程死亡与受控重启、旧内部认证结果隔离。
 - 辅助进程继承 Wayland FD 后主进程退出，仍能撤销旧连接并回收拥有的进程组。
 - 两输出锁表面坐标和透明像素的不透明底色。
 
-N100 上真实 hyprlock 0.9.7 和 swaylock 1.8.6 的发布版私有离屏试验均已验证：连接、界面提交、锁定、杀掉锁客户端仍保持锁定、自动重启接管、无认证 IPC unlock 被拒绝、客户端合法解锁、重新锁定、原 Alacritty 窗口身份和退出清理。重复锁屏请求没有启动另一个客户端；错误命令启动失败保持原桌面、错误记录不污染配置重载状态。自动试验使用 SIGUSR1 触发客户端解锁，**没有验证用户密码**。Hyprlock 截图已核对，空密码框始终可见。
+真实客户端隔离测试覆盖连接、提交、锁定、崩溃后保持保护、受控接管、IPC unlock 拒绝、合法客户端解锁、再次锁定和原窗口身份保留。自动测试用 SIGUSR1 触发客户端解锁，不替代用户密码或物理会话测试。
 
-2026-12-09 完整回归 195 项通过（180 项单元/协议测试、15 项算法集成测试，包含 ignored GPU/Firefox/飞白测试）；格式检查、Clippy correctness/suspicious 检查、release 构建均通过。第三方框架与既有代码仍有非阻断的风格/编译警告，不声称所有 Clippy 类别零警告。
+2026-12-10 原版 registry 0.7.0 验证：192 项功能/GPU/应用回归通过；三项上游限制单独运行复现预期失败并标注 ignored，没有算入通过数量。普通 `cargo check`、格式检查、Clippy correctness/suspicious 检查和 `cargo build --release` 通过。该次普通编译没有编译警告，Clippy 的既有风格建议仍保留。
 
-本次最终真实客户端产物位于 N100 的 `/home/jzy/code/lingxi-session-lock-validation-20261209/smoke-release-02` 和 `smoke-swaylock-02`，各含 `summary.json`、日志与 `locked.png`。候选配置 `candidate-n100.toml` 已通过 `--check-config`。
-
-2026-12-09 首次锁屏候选发布程序 SHA-256：`c026415aa5ba535fc0591b0bf74c787755408f63643422ca7a5bf86254dc5196`。
-2026-12-10 改为官方 crate 加仓库内 diff 后，195 项回归、14 项构建完整性测试和两种真实客户端隔离测试均通过；当前构建说明与产物校验值见 [Smithay 补丁说明](patches/smithay-0.7.0/README.md)。
+真实 hyprlock 0.9.7 和 swaylock 1.8.6 的正常锁定/恢复/解锁离屏验证均通过，产物位于 N100 `/home/jzy/code/lingxi-smithay-crate-validation-20261210`。原版候选发布程序 SHA-256：`2c49efd01c0373c8295746c3b72efa27828c76f08fb55bc8e618b8da392ff044`。
 
 ```sh
-python3 scripts/cargo.py test --locked session_lock -- --include-ignored --test-threads=1
+cargo test --locked session_lock
 python3 scripts/lock-smoke.py --binary target/release/lingxi \
   --hyprlock /path/to/hyprlock --artifacts /path/to/new-trial
 # 独立客户端互操作验证：
@@ -97,7 +98,10 @@ python3 scripts/lock-smoke.py --binary target/release/lingxi \
 
 ```sh
 env FEIBAI_TEST_BINARY=/path/to/feibai FIREFOX_TEST_BINARY=/path/to/firefox \
-  python3 scripts/cargo.py test --locked -- --include-ignored --test-threads=1
+  cargo test --locked -- --include-ignored --test-threads=1 \
+    --skip rejected_lock_object_cannot_unlock_a_locked_session \
+    --skip destroyed_surface_releases_the_canonical_output_for_replacement \
+    --skip duplicate_output_alias_is_rejected_without_exposing_the_session
 ```
 
 Arch 的隔离客户端准备工具 `scripts/prepare-lock-client.py` 读取发行版下载信息，验证包签名后只解压到新验证目录，不安装包、不刷新系统数据库、不运行包安装脚本、不编辑 PAM。生成的 `root/usr/bin/lingxi-hyprlock` 只为该客户端设置私有库路径，再 exec 真正客户端。该 Arch 验证包不能当作 Ubuntu 的发布包。

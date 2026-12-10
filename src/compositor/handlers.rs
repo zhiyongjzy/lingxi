@@ -615,8 +615,8 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
     }
 }
 
-// The patched protocol dispatcher validates the exact owning lock object before
-// invoking unlock. External callbacks cannot end an internal PAM lock.
+// The standard Smithay 0.7 dispatcher owns protocol handling. The controller's
+// input/scene protection and trusted-connection policy remain compositor policy.
 
 use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
 use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLocker};

@@ -41,6 +41,12 @@ struct OutputState {
     transform: smithay::utils::Transform,
     position: Point<i32, Logical>,
 }
+/// Output association is compositor policy; the released LockSurface API does
+/// not expose an output. Keep the wl_output callback's canonical Output here.
+pub(crate) struct OutputLockSurface {
+    pub surface: LockSurface,
+    pub output: Output,
+}
 #[derive(Default)]
 pub(crate) struct SessionLock {
     pub active: bool,
@@ -51,7 +57,7 @@ pub(crate) struct SessionLock {
     owner: Option<ExtSessionLockV1>,
     client: Option<Client>,
     pid: Option<u32>,
-    pub surfaces: HashMap<OutputId, LockSurface>,
+    pub surfaces: HashMap<OutputId, OutputLockSurface>,
     coverage: HashMap<OutputId, Coverage>,
     next_generation: u64,
     pub display_available: bool,
@@ -152,7 +158,7 @@ impl LingxiState {
             "protected":self.locked,"confirmed":self.session_lock.confirmed,
             "client_pid":self.session_lock.pid,"last_error":self.session_lock.error,
             "ready_outputs":self.session_lock.surfaces.iter().filter_map(|(id,s)| {
-                (self.outputs.output(*id) == Some(s.output()) && s.alive() && smithay::backend::renderer::utils::with_renderer_surface_state(s.wl_surface(),|state|state.buffer().is_some()).unwrap_or(false)).then_some(id.0)
+                (self.outputs.output(*id) == Some(&s.output) && s.surface.alive() && smithay::backend::renderer::utils::with_renderer_surface_state(s.surface.wl_surface(),|state|state.buffer().is_some()).unwrap_or(false)).then_some(id.0)
             }).collect::<Vec<_>>(),
             "covered_outputs":self.session_lock.coverage.iter().filter_map(|(id,c)|c.presented.then_some(id.0)).collect::<Vec<_>>()})
     }
@@ -311,7 +317,14 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn add_lock_surface(&mut self, surface: LockSurface, output: Output) {
-        if self.session_lock.owner.as_ref() != Some(surface.ext_session_lock()) {
+        // Use the published API and the controller-owned connection. Smithay
+        // 0.7 does not expose this surface's lock-resource identity.
+        if !self.session_lock.active
+            || self.session_lock.owner.is_none()
+            || self.session_lock.client.is_none()
+            || surface.wl_surface().client().map(|c| c.id())
+                != self.session_lock.client.as_ref().map(Client::id)
+        {
             return;
         }
         let Some(mode) = output.current_mode() else {
@@ -339,7 +352,9 @@ impl LingxiState {
             return;
         }
         let root = surface.wl_surface().clone();
-        self.session_lock.surfaces.insert(id, surface);
+        self.session_lock
+            .surfaces
+            .insert(id, OutputLockSurface { surface, output });
         self.update_surface_preferences(&root);
         self.mark_dirty();
     }
@@ -347,12 +362,15 @@ impl LingxiState {
         self.outputs
             .output_id(output)
             .and_then(|id| self.session_lock.surfaces.get(&id))
-            .filter(|s| s.alive() && s.output() == output)
+            .filter(|s| s.surface.alive() && &s.output == output)
+            .map(|s| &s.surface)
     }
     pub(crate) fn lock_allows_surface(&self, surface: &WlSurface) -> bool {
         let root = self.surface_root(surface);
         self.session_lock.surfaces.iter().any(|(id, s)| {
-            self.outputs.output(*id) == Some(s.output()) && s.alive() && *s.wl_surface() == root
+            self.outputs.output(*id) == Some(&s.output)
+                && s.surface.alive()
+                && *s.surface.wl_surface() == root
         })
     }
     pub(crate) fn lock_surface_under(
@@ -379,11 +397,11 @@ impl LingxiState {
             .coverage
             .retain(|id, _| active.contains(id));
         self.session_lock.surfaces.retain(|id, s| {
-            s.alive()
+            s.surface.alive()
                 && self
                     .outputs
                     .output(*id)
-                    .is_none_or(|output| output == s.output())
+                    .is_none_or(|output| output == &s.output)
         });
         for id in active {
             let output = self.outputs.output(id).unwrap();
@@ -413,10 +431,10 @@ impl LingxiState {
                     self.session_lock.surfaces.get(&id),
                     self.space.output_geometry(output),
                 ) {
-                    surface.with_pending_state(|state| {
+                    surface.surface.with_pending_state(|state| {
                         state.size = Some((rect.size.w as u32, rect.size.h as u32).into())
                     });
-                    surface.send_configure();
+                    surface.surface.send_configure();
                 }
                 self.needs_render = true;
             }
@@ -485,10 +503,10 @@ impl LingxiState {
             .is_some_and(|pid| !self.children.iter().any(|child| child.id() == pid));
         let ready = self.session_lock.confirmed
             && self.session_lock.surfaces.iter().any(|(id, surface)| {
-                self.outputs.output(*id) == Some(surface.output())
-                    && surface.alive()
+                self.outputs.output(*id) == Some(&surface.output)
+                    && surface.surface.alive()
                     && smithay::backend::renderer::utils::with_renderer_surface_state(
-                        surface.wl_surface(),
+                        surface.surface.wl_surface(),
                         |state| state.buffer().is_some(),
                     )
                     .unwrap_or(false)
@@ -528,6 +546,7 @@ impl LingxiState {
                 let focus = self
                     .current_output_id()
                     .and_then(|id| self.session_lock.surfaces.get(&id))
+                    .map(|s| &s.surface)
                     .or_else(|| {
                         self.outputs.active_ids().into_iter().find_map(|id| {
                             self.outputs

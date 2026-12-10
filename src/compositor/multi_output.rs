@@ -29,16 +29,13 @@ impl LingxiState {
             .and_then(|id| self.outputs.output(id))
     }
     pub(crate) fn output_for_surface(&self, surface: &WlSurface) -> Option<&Output> {
-        if let Some((id, lock)) = self
-            .session_lock
-            .surfaces
-            .iter()
-            .find(|(_, lock)| lock.alive() && *lock.wl_surface() == self.surface_root(surface))
-        {
+        if let Some((id, lock)) = self.session_lock.surfaces.iter().find(|(_, lock)| {
+            lock.surface.alive() && *lock.surface.wl_surface() == self.surface_root(surface)
+        }) {
             return self
                 .outputs
                 .output(*id)
-                .filter(|output| *output == lock.output());
+                .filter(|output| *output == &lock.output);
         }
         if let Some(window) = self.surface_window(surface) {
             return self.output_for_window(&window);
