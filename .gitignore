@@ -1,4 +1,5 @@
 /target
+/.runtime-deps/
 /.qoder/
 __pycache__/
 *.pyc

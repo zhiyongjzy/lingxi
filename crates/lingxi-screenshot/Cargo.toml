@@ -1,0 +1,12 @@
+[package]
+name = "lingxi-screenshot"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+lingxi-image = { path = "../lingxi-image" }
+eframe = { version = "0.33", default-features = false, features = ["glow", "wayland", "default_fonts"] }
+fontdue = "0.9"
+serde_json = "1"
+tempfile = "3"

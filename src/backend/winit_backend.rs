@@ -135,6 +135,12 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
         data.core.state.validate_dmabuf_imports(backend.renderer());
         data.core.state.pre_render_tick();
+        crate::renderer::capture::process(
+            backend.renderer(),
+            &shaders,
+            &mut data.core.state,
+            [0.1, 0.1, 0.1, 1.],
+        );
         if data.core.state.should_render() {
             schedule.request();
             data.core.state.needs_render = false;

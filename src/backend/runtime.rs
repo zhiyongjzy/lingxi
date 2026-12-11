@@ -182,6 +182,9 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
                     let (state,_,_)=data.runtime_parts();
                     state.request_lock().map(|()|state.lock_snapshot())
                 }
+                crate::control::ipc::PendingCommand::Screenshot{kind,target,edit,cursor}=>{
+                    let (state,_,_)=data.runtime_parts();state.request_screenshot(&kind,target,edit,cursor)
+                }
                 crate::control::ipc::PendingCommand::Reload(config) => config.and_then(|config|data.apply_reload(config)),
             };
             if let Err(error)=&result {
@@ -194,7 +197,32 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
             pending.reply.send(result);
         }
     }).map_err(|error|io::Error::other(format!("Cannot register control channel: {error}")))?;
+    let (capture_sender, capture_channel) =
+        smithay::reexports::calloop::channel::channel::<crate::compositor::capture::CaptureEvent>();
+    handle
+        .insert_source(capture_channel, |event, _, data| {
+            if let Event::Msg(message) = event {
+                let (state, _, _) = data.runtime_parts();
+                match message {
+                    crate::compositor::capture::CaptureEvent::Clipboard { generation, bytes } => {
+                        if generation == state.capture.clipboard_generation {
+                            state.set_capture_clipboard(bytes);
+                        }
+                    }
+                    crate::compositor::capture::CaptureEvent::EditedClipboard(bytes) => {
+                        state.capture.clipboard_generation =
+                            state.capture.clipboard_generation.wrapping_add(1);
+                        state.set_capture_clipboard(bytes);
+                    }
+                    crate::compositor::capture::CaptureEvent::Notice(text) => {
+                        state.show_notice(&text)
+                    }
+                }
+            }
+        })
+        .map_err(|e| io::Error::other(e.to_string()))?;
     let (state, _, runtime) = data.runtime_parts();
+    state.capture.sender = Some(capture_sender);
     let directory = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is required for control IPC"))?;
@@ -309,6 +337,10 @@ pub fn accept_client(
     stream: std::os::unix::net::UnixStream,
 ) {
     let trusted_input_method = state.input_method_policy.authorizes(&stream);
+    let trusted_capture = state.capture.policy.authorizes(&stream);
+    let ui = crate::security::peer_pid(&stream)
+        .filter(|pid| state.children.iter().any(|child| child.id() == *pid))
+        .and_then(|pid| state.capture.editor_pids.get(&pid).copied());
     if trusted_input_method {
         tracing::info!("authorized configured input method connection");
     }
@@ -316,6 +348,9 @@ pub fn accept_client(
         stream,
         std::sync::Arc::new(ClientState {
             trusted_input_method,
+            trusted_capture,
+            ui_floating: ui.is_some(),
+            ui_output: ui.flatten(),
             ..ClientState::default()
         }),
     ) {

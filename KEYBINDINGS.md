@@ -23,6 +23,8 @@
 | 取消退出 | Esc 或点击 |
 | 查看帮助 | Super+F1，方向键翻页，Enter/Esc/点击关闭 |
 | 锁屏 | Super+Alt+L；启动配置的标准客户端 |
+| 区域截图 | Print；拖动选区，Enter 确认，Esc / 右键取消 |
+| 当前窗口 / 当前屏幕截图 | Alt+Print / Ctrl+Print |
 
 调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
 关闭、启动应用和切换全屏/浮动只触发一次。
@@ -54,7 +56,7 @@ action = "unbind"
 重复的自定义键位、无效动作或参数会报错。
 可用动作是 `exec`、`close`、`quit`、`focus`、`move`、`mru`、`resize-mode`、
 `fullscreen`、`floating`、`workspace`、`movetoworkspace`、`lock`、`help`、
-`pointer-move`、`pointer-resize`。`unbind` 仅用于删除默认项。
+`pointer-move`、`pointer-resize`、`screenshot`。截图参数为 `region/screen/window`；`unbind` 仅用于删除默认项。
 `focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
 工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
 
@@ -107,3 +109,11 @@ cd /home/jzy/code/lingxi-hjkl-20261130
 ## 配置重载
 
 选定的 TOML 文件保存后自动重载；失败保留已应用配置，窗口和工作区保留。手动调用 `lingxi msg reload`，用 `lingxi msg config` 查看修订号/最近错误。也可以自行配置 `Super+Shift+C` 的 `reload` 动作；现有焦点、调整模式和退出键位继续使用原定义。输入法授权和实验锁屏开关属于启动期设置，修改需重新启动。
+
+## 截图与标注
+
+截图确认自动复制原图，同时打开同仓库的 Rust 标注编辑器。直接粘贴即可使用原图；
+编辑后点“复制图片”更新剪贴板，或点“完成并复制”更新后关闭。关闭编辑器后图片仍可粘贴。
+编辑器中 V/A/R/T 选择对象、箭头、矩形、文字，输入文字时这些按键按文字处理。
+Ctrl+Z / Ctrl+Shift+Z 撤销/重做；没有文本框焦点时 Ctrl+C 复制图片。
+图形按钮提供颜色、线宽、字号、删除、缩放与 PNG 保存。完整方案见 [CAPTURE.md](CAPTURE.md)。

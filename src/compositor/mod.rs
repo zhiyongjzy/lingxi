@@ -1,6 +1,9 @@
 //! 灵犀合成器核心状态 — Smithay 集成
 
 mod activation;
+pub(crate) mod capture;
+pub(crate) mod capture_io;
+pub(crate) mod capture_protocol;
 mod configuration;
 pub mod cursor;
 pub mod focus;
@@ -63,6 +66,7 @@ const NUM_WORKSPACES: usize = 5;
 pub use workspace::{ManagedWindow, WindowId, Workspace};
 /// 合成器全局状态
 pub struct LingxiState {
+    pub(crate) capture: capture::CaptureState,
     // === Smithay 协议状态 ===
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -166,6 +170,9 @@ pub struct LingxiState {
 /// 客户端私有数据
 #[derive(Default)]
 pub struct ClientState {
+    pub(crate) ui_floating: bool,
+    pub(crate) ui_output: Option<outputs::OutputId>,
+    pub(crate) trusted_capture: bool,
     pub(crate) trusted_input_method: bool,
     pub(crate) trusted_lock: bool,
     pub(crate) wake: Option<LoopSignal>,
@@ -205,6 +212,7 @@ impl LingxiState {
         let activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
         let foreign = foreign::ForeignState::new(&dh);
+        let capture = capture::CaptureState::new(&config.capture, &dh);
 
         let input_method_policy =
             input_method::InputMethodPolicy::from_paths(&config.input_method.trusted_executables)
@@ -256,6 +264,7 @@ impl LingxiState {
         let keybinds = std::sync::Arc::new(config.parsed_binds());
         Self {
             compositor_state,
+            capture,
             xdg_shell_state,
             shm_state,
             seat_state,
@@ -865,6 +874,7 @@ impl LingxiState {
     /// 标记需要重绘 (commit/输入/布局/焦点变化时调用)
     pub fn mark_dirty(&mut self) {
         self.needs_render = true;
+        self.capture.serial = self.capture.serial.wrapping_add(1);
     }
 
     /// 每帧推进动画，更新窗口位置
@@ -872,6 +882,7 @@ impl LingxiState {
         if !self.animations.has_active_animations() {
             return;
         }
+        self.capture.serial = self.capture.serial.wrapping_add(1);
 
         let tick = self.animations.tick();
         for (window, pos) in tick.positions {
@@ -903,6 +914,9 @@ impl LingxiState {
                 false
             }
         });
+        self.capture
+            .editor_pids
+            .retain(|pid, _| self.children.iter().any(|child| child.id() == *pid));
         self.space.refresh();
         self.popup_manager.cleanup();
         self.cleanup_popups();
@@ -1046,6 +1060,7 @@ impl LingxiState {
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
             .chain(self.outputs.deadline())
             .chain(self.session_lock.deadline())
+            .chain(self.capture_cursor_deadline())
             .min()
     }
 

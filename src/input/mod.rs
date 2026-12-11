@@ -49,6 +49,8 @@ pub enum Action {
     HelpPage(i32),
     ReloadConfig,
     Noop,
+    Screenshot(String),
+    ConfirmScreenshot,
 }
 impl Action {
     pub fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
@@ -65,6 +67,10 @@ impl Action {
             "resize-mode" => no_arg(Self::ResizeMode),
             "help" => no_arg(Self::Help),
             "reload" => no_arg(Self::ReloadConfig),
+            "screenshot" => match arg.unwrap_or("region") {
+                kind @ ("region" | "screen" | "window") => Some(Self::Screenshot(kind.into())),
+                _ => None,
+            },
             "pointer-move" => no_arg(Self::PointerMove),
             "pointer-resize" => no_arg(Self::PointerResize),
             "focus" => match arg? {
@@ -254,6 +260,14 @@ impl LingxiState {
 
     /// 处理来自后端的输入事件
     pub fn handle_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        if let InputEvent::PointerButton { event: ref button } = event {
+            if button.state() == ButtonState::Pressed {
+                self.controls.pointer_pressed.insert(button.button_code());
+            } else {
+                self.controls.pointer_pressed.remove(&button.button_code());
+            }
+        }
+        self.capture.serial = self.capture.serial.wrapping_add(1);
         if !self.locked {
             self.refresh_input_method();
         }
@@ -507,6 +521,14 @@ impl LingxiState {
 
     fn modal_key(&self, mods: &ModifiersState, keysym: &KeysymHandle) -> Option<Action> {
         let sym = keysym.raw_syms().first()?.raw();
+        if self.controls.mode == Mode::Capture
+            && matches!(
+                check_configurable_keybind(mods, keysym, &self.keybinds),
+                Some(Action::Lock)
+            )
+        {
+            return Some(Action::Lock);
+        }
         // Modified shortcuts remain available in resize mode; Help/Quit own input.
         match self.controls.mode {
             Mode::Normal => {
@@ -553,6 +575,11 @@ impl LingxiState {
                 0xff51 | 0xff52 | 0xff55 => Action::HelpPage(-1),
                 _ => Action::Noop,
             }),
+            Mode::Capture => Some(match sym {
+                0xff1b => Action::EndMode,
+                0xff0d => Action::ConfirmScreenshot,
+                _ => Action::Noop,
+            }),
         }
     }
 
@@ -574,6 +601,12 @@ impl LingxiState {
         }
         match action {
             Action::Exec(cmd) => self.spawn_command(&cmd),
+            Action::Screenshot(kind) => {
+                if let Err(error) = self.request_screenshot(&kind, None, true, false) {
+                    self.show_notice(&error);
+                }
+            }
+            Action::ConfirmScreenshot => self.confirm_screenshot(),
             Action::CloseWindow => self.close_focused_window(),
             Action::Quit => {
                 self.cancel_pointer_gesture();
@@ -716,6 +749,25 @@ impl LingxiState {
         if let Some(pointer) = self.seat.get_pointer() {
             let serial = SERIAL_COUNTER.next_serial();
             let time = self.start_time.elapsed().as_millis() as u32;
+            let held: Vec<_> = self
+                .controls
+                .pointer_pressed
+                .iter()
+                .filter(|button| !self.controls.consumed_buttons.contains(button))
+                .copied()
+                .collect();
+            for button in held {
+                pointer.button(
+                    self,
+                    &ButtonEvent {
+                        serial,
+                        time,
+                        button,
+                        state: ButtonState::Released,
+                    },
+                );
+                self.controls.consumed_buttons.insert(button);
+            }
             pointer.unset_grab(self, serial, time);
             pointer.motion(
                 self,
@@ -759,6 +811,10 @@ impl LingxiState {
         time: u32,
     ) {
         self.pointer_location = pos;
+        if self.controls.mode == Mode::Capture {
+            self.capture_pointer(None);
+            return;
+        }
         if let smithay::input::pointer::CursorImageStatus::Surface(surface) =
             self.cursor.requested().clone()
         {
@@ -919,6 +975,21 @@ impl LingxiState {
         let serial = SERIAL_COUNTER.next_serial();
         let button = event.button_code();
         let button_state = event.state();
+        if self.controls.mode == Mode::Capture {
+            if button == BTN_LEFT {
+                self.capture_pointer(Some(button_state == ButtonState::Pressed));
+            }
+            if button == 0x111 && button_state == ButtonState::Pressed {
+                self.end_input_mode();
+                self.mark_dirty();
+            }
+            if button_state == ButtonState::Pressed {
+                self.controls.consumed_buttons.insert(button);
+            } else {
+                self.controls.consumed_buttons.remove(&button);
+            }
+            return;
+        }
         self.update_pointer_focus(false);
 
         if button_state == ButtonState::Released

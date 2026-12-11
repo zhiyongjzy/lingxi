@@ -19,7 +19,7 @@ Inspired by Hyprland's visual experience, built on Smithay for safety and perfor
 [当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
 
 本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前开发版本有 **177 个通过的测试**，记录见 [N100-TESTING.md](N100-TESTING.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
+当前版本有 **200 个通过的测试**，三个已知 Smithay 0.7 锁屏排除项及本轮记录见 [CAPTURE.md](CAPTURE.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
 Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
 
 标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
@@ -65,6 +65,11 @@ TTY 原生会话可用 `--drm --session` 把实际 Wayland socket 导出到 D-Bu
 运行时 IPC 可查询窗口、工作区、屏幕、焦点和父子关系；配置原子保存自动重载，错误保留旧值，手动调整的布局比例和窗口身份保留。输出规则支持启停、位置、缩放、旋转和显示器提供的精确刷新率模式；设备准备与输入恢复完成后才发布，失败恢复旧计划或明确进入设备恢复。设计、示例与候选验收见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
 
 ## 架构
+
+截图确认自动进入剪贴板，并启动独立的 Rust Wayland 标注编辑器（箭头、矩形、中文文字、
+撤销/重做、PNG 保存）。屏幕共享通过标准 ext 捕获协议接独立 Portal/PipeWire 服务，
+支持整屏和单窗口；权限、源身份与 GPU 捕获由合成器统一管理。试用、边界和验证见
+[CAPTURE.md](CAPTURE.md)。普通 Cargo 构建同时产出 `lingxi` 和 `lingxi-screenshot`，部署时放在同一目录。
 
 ```
 src/

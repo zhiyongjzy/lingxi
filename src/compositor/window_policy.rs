@@ -8,6 +8,7 @@ use smithay::{
 #[derive(Clone, Default)]
 pub(crate) struct WindowPolicy {
     pub initialized: bool,
+    pub initial_floating: Option<bool>,
     pub explicit_placement: bool,
     pub parent: Option<WindowId>,
     pub floating: bool,
@@ -171,7 +172,10 @@ impl LingxiState {
                 )
             })
             .unwrap_or((area.x + area.width / 2.0, area.y + area.height / 2.0));
-        let floating = parent.is_some() || fixed;
+        let floating = self
+            .window_policy(window)
+            .and_then(|p| p.initial_floating)
+            .unwrap_or(parent.is_some() || fixed);
         let global = self.constrain_floating(
             window,
             WindowGeometry {

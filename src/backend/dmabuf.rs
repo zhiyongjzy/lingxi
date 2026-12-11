@@ -78,6 +78,7 @@ impl DmabufCapabilities {
         display: &DisplayHandle,
     ) -> std::io::Result<()> {
         let format_count = self.formats.iter().count();
+        state.capture.protocol.device = self.main_device;
         if format_count == 0 {
             info!("Renderer cannot import DMA-BUF; clients may use wl_shm");
             return Ok(());

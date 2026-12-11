@@ -30,7 +30,8 @@ pub enum Command {
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
-       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock
+       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|screenshot
+Screenshot options: --kind region|screen|window [--target ID] [--no-edit] [--cursor]
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
 Headless uses a GPU render node and does not take over a monitor or TTY.";
@@ -125,14 +126,41 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
     let mut socket = std::env::var_os("LINGXI_SOCKET").map(PathBuf::from);
     let mut json = false;
     let mut command = None;
+    let mut capture = crate::control::ipc::CaptureOptions {
+        kind: "region".into(),
+        target: None,
+        edit: true,
+        cursor: false,
+    };
+    let mut capture_option = false;
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--socket" => socket = Some(take_value(&mut args, &arg)?.into()),
             "--json" => json = true,
+            "--kind" => {
+                capture.kind = take_value(&mut args, &arg)?;
+                capture_option = true;
+            }
+            "--target" => {
+                capture.target = Some(
+                    take_value(&mut args, &arg)?
+                        .parse()
+                        .map_err(|_| "--target requires an unsigned ID")?,
+                );
+                capture_option = true;
+            }
+            "--no-edit" => {
+                capture.edit = false;
+                capture_option = true;
+            }
+            "--cursor" => {
+                capture.cursor = true;
+                capture_option = true;
+            }
             "--help" | "-h" => return Ok(Command::Help),
             "state" | "windows" | "workspaces" | "outputs" | "focused-window" | "config"
-            | "version" | "reload" | "lock" => {
+            | "version" | "reload" | "lock" | "screenshot" => {
                 if command.replace(arg).is_some() {
                     return Err("Choose one IPC command".into());
                 }
@@ -140,10 +168,19 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
             _ => return Err(format!("Unknown IPC option: {arg}")),
         }
     }
+    let command = command.ok_or("Expected an IPC command")?;
+    if capture_option && command != "screenshot" {
+        return Err("Screenshot options require the screenshot command".into());
+    }
+    if !matches!(capture.kind.as_str(), "region" | "screen" | "window") {
+        return Err("--kind must be region, screen or window".into());
+    }
+    let capture = (command == "screenshot").then_some(capture);
     Ok(Command::Message(crate::control::ipc::MessageOptions {
         socket: socket.ok_or("Set LINGXI_SOCKET or provide --socket PATH")?,
-        command: command.ok_or("Expected an IPC command")?,
+        command,
         json,
+        capture,
     }))
 }
 

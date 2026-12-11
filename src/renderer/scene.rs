@@ -64,6 +64,9 @@ impl SceneCache {
     pub fn remove_window(&self, window: WindowId) {
         self.shadows.borrow_mut().retain(|(id, _), _| *id != window);
     }
+    pub(crate) fn render_hint(&self, lines: Vec<String>, size: (i32, i32)) -> super::hud::HudCache {
+        super::hud::render(lines, size, self.font.as_ref())
+    }
     pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
         self.shadows
@@ -81,6 +84,30 @@ pub fn build_scene(
     state: &LingxiState,
     output: &Output,
     draw_cursor: bool,
+) -> Vec<LingxiRenderElement> {
+    if !state.locked {
+        if let Some(elements) = super::capture::selection_elements(renderer, state, output) {
+            return elements;
+        }
+    }
+    build_scene_for(renderer, shaders, state, output, draw_cursor, false)
+}
+pub(crate) fn build_scene_content(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    output: &Output,
+    draw_cursor: bool,
+) -> Vec<LingxiRenderElement> {
+    build_scene_for(renderer, shaders, state, output, draw_cursor, true)
+}
+fn build_scene_for(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    output: &Output,
+    draw_cursor: bool,
+    for_capture: bool,
 ) -> Vec<LingxiRenderElement> {
     let mut elements: Vec<LingxiRenderElement> = Vec::new();
     let Some(coordinates) = OutputGeometry::new(&state.space, output) else {
@@ -221,7 +248,10 @@ pub fn build_scene(
 
     // Overlay is above applications/layers and below the cursor. Stable cached
     // memory buffers mean unchanged help/mode text does not damage every frame.
-    if let Some(lines) = state.hud_lines() {
+    if let Some(lines) = state
+        .hud_lines()
+        .filter(|_| !for_capture || state.controls.mode != crate::input::controls::Mode::Capture)
+    {
         let geo = state.space.output_geometry(output).unwrap_or_default();
         let w = (geo.size.w - 24).clamp(64, 1000);
         let h = ((lines.len() as i32 * 26) + 26).min(geo.size.h.max(1));

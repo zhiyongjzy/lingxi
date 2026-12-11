@@ -21,6 +21,8 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub lock: LockConfig,
     #[serde(default)]
+    pub capture: CaptureConfig,
+    #[serde(default)]
     pub outputs: Vec<outputs::OutputConfig>,
     #[serde(default)]
     pub clear_default_binds: bool,
@@ -45,6 +47,15 @@ pub struct KeyBind {
 pub struct InputMethodConfig {
     /// Direct executable paths; no process names, shell commands or app_id.
     pub trusted_executables: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptureConfig {
+    /// Independent capture privilege for configured Portal/capture executables.
+    pub trusted_executables: Vec<String>,
+    /// Empty selects lingxi-screenshot next to this compositor's executable.
+    pub editor: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -197,6 +208,7 @@ impl Default for LingxiConfig {
             input: InputConfig::default(),
             input_method: InputMethodConfig::default(),
             lock: LockConfig::default(),
+            capture: CaptureConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
             binds: default_binds(),
@@ -218,6 +230,10 @@ fn default_binds() -> Vec<KeyBind> {
     };
     add("Super+Return", "exec", Some("alacritty"));
     add("Super+D", "exec", Some("fuzzel"));
+    add("Print", "screenshot", Some("region"));
+    add("Alt+Print", "screenshot", Some("window"));
+    add("Alt+Sys_Req", "screenshot", Some("window"));
+    add("Ctrl+Print", "screenshot", Some("screen"));
     add("Super+Q", "close", None);
     add("Alt+F4", "close", None);
     add("Super+Shift+E", "quit", None);
@@ -343,6 +359,8 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
         "f10" => Some(0xffc7),
         "f11" => Some(0xffc8),
         "f12" => Some(0xffc9),
+        "print" => Some(0xff61),
+        "sys_req" => Some(0xff15),
         // Numbers
         "1" => Some(0x0031),
         "2" => Some(0x0032),
@@ -440,6 +458,24 @@ impl LingxiConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        crate::security::ExecutablePolicy::from_paths(
+            &self.capture.trusted_executables,
+            "capture.trusted_executables",
+        )?;
+        if self.capture.editor.len() > 64
+            || self
+                .capture
+                .editor
+                .iter()
+                .any(|arg| arg.contains('\0') || arg.len() > 4096)
+            || self
+                .capture
+                .editor
+                .first()
+                .is_some_and(|arg| arg.trim().is_empty())
+        {
+            return Err("Invalid capture editor command".into());
+        }
         if !self.layout.split_ratio.is_finite() || !(0.1..=0.9).contains(&self.layout.split_ratio) {
             return Err("layout.split_ratio must be between 0.1 and 0.9".into());
         }

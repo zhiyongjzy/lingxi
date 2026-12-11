@@ -380,6 +380,12 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
             }
         }
         data.state.pre_render_tick();
+        crate::renderer::capture::process(
+            &mut data.renderer,
+            &data.shaders,
+            &mut data.state,
+            [0.15, 0.15, 0.15, 1.],
+        );
         if data.state.should_render() {
             for surface in &mut data.surfaces {
                 surface.schedule.request();

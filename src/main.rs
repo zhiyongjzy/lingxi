@@ -19,6 +19,7 @@ pub(crate) mod control;
 pub mod input;
 pub mod layout;
 pub mod renderer;
+pub(crate) mod security;
 
 use tracing::info;
 

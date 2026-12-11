@@ -1,5 +1,7 @@
 //! Regression tests with a real Wayland connection. The client runs on a worker
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
+#[path = "capture_tests.rs"]
+mod capture;
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
 #[path = "firefox_tests.rs"]
@@ -25,6 +27,7 @@ use std::{
     time::{Duration, Instant},
 };
 use wayland_client::protocol::wl_callback;
+use wayland_client::protocol::{wl_data_device, wl_data_device_manager, wl_data_offer};
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, delegate_noop,
     globals::{GlobalListContents, registry_queue_init},
@@ -93,6 +96,7 @@ enum Request {
     FrameOnly(u32),
     BindOutput(u32),
     Sync,
+    ReadClipboard,
     Stop,
 }
 
@@ -308,6 +312,7 @@ struct TestClient {
     text_input: Option<zwp_text_input_v3::ZwpTextInputV3>,
     want_text: bool,
     activation_token: Option<String>,
+    clipboard_offer: Option<wl_data_offer::WlDataOffer>,
 }
 #[derive(Default)]
 struct ProtocolEvents {
@@ -335,6 +340,26 @@ struct ProtocolEvents {
     foreign_handles: Vec<String>,
     foreign_destroyed: usize,
     layer_closed: Vec<u32>,
+    clipboard_copies: Vec<Vec<u8>>,
+}
+delegate_noop!(TestClient: ignore wl_data_device_manager::WlDataDeviceManager);
+delegate_noop!(TestClient: ignore wl_data_offer::WlDataOffer);
+impl Dispatch<wl_data_device::WlDataDevice, ()> for TestClient {
+    fn event(
+        state: &mut Self,
+        _: &wl_data_device::WlDataDevice,
+        event: wl_data_device::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_data_device::Event::Selection { id } = event {
+            state.clipboard_offer = id;
+        }
+    }
+    wayland_client::event_created_child!(TestClient, wl_data_device::WlDataDevice, [
+        0 => (wl_data_offer::WlDataOffer, ())
+    ]);
 }
 delegate_noop!(TestClient: ignore zxdg_exporter_v2::ZxdgExporterV2);
 delegate_noop!(TestClient: ignore zxdg_importer_v2::ZxdgImporterV2);
@@ -767,6 +792,9 @@ impl Harness {
                 wl_buffer::WlBuffer,
             )> = Vec::new();
             let seat: wl_seat::WlSeat = globals.bind(&qh, 1..=9, ()).unwrap();
+            let data_manager: wl_data_device_manager::WlDataDeviceManager =
+                globals.bind(&qh, 1..=3, ()).unwrap();
+            let _data_device = data_manager.get_data_device(&seat, &qh, ());
             let _keyboard = seat.get_keyboard(&qh, ());
             let pointer = seat.get_pointer(&qh, ());
             let cursor_manager: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 =
@@ -805,6 +833,26 @@ impl Harness {
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
                 let id = match request {
+                    Request::ReadClipboard => {
+                        use std::io::Read;
+                        use std::os::fd::AsFd;
+                        queue.roundtrip(&mut client).unwrap();
+                        let offer = client
+                            .clipboard_offer
+                            .as_ref()
+                            .expect("focused client must receive a clipboard offer");
+                        let (mut input, output) = UnixStream::pair().unwrap();
+                        input
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        offer.receive("image/png".into(), output.as_fd());
+                        drop(output);
+                        queue.roundtrip(&mut client).unwrap();
+                        let mut png = Vec::new();
+                        input.read_to_end(&mut png).unwrap();
+                        client.events.lock().unwrap().clipboard_copies.push(png);
+                        0
+                    }
                     Request::FractionalScale(id) => {
                         let surface = windows
                             .get(&id)

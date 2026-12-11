@@ -185,13 +185,22 @@ pub fn push_cursor(
     output: &Output,
     elements: &mut Vec<LingxiRenderElement>,
 ) {
+    push_cursor_at(renderer, state, output, None, elements);
+}
+pub(crate) fn push_cursor_at(
+    renderer: &mut GlesRenderer,
+    state: &LingxiState,
+    output: &Output,
+    origin: Option<Point<i32, Logical>>,
+    elements: &mut Vec<LingxiRenderElement>,
+) {
     let Some(geometry) = state.space.output_geometry(output) else {
         return;
     };
     if !geometry.to_f64().contains(state.pointer_location) {
         return;
     }
-    let location = state.pointer_location - geometry.loc.to_f64();
+    let location = state.pointer_location - origin.unwrap_or(geometry.loc).to_f64();
     let scale = Scale::from(output.current_scale().fractional_scale());
     match state.effective_cursor() {
         CursorImageStatus::Hidden => {}

@@ -14,6 +14,7 @@ pub enum Mode {
     Resize(WindowId),
     Quit,
     Help(usize),
+    Capture,
 }
 #[derive(Clone)]
 pub struct Repeat {
@@ -45,6 +46,7 @@ pub struct Gesture {
 pub struct Controls {
     pub mode: Mode,
     pub pressed: HashSet<Keycode>,
+    pub pointer_pressed: HashSet<u32>,
     pub consumed: HashSet<Keycode>,
     pub consumed_buttons: HashSet<u32>,
     pub repeat: Option<Repeat>,
@@ -83,8 +85,10 @@ impl LingxiState {
         self.controls.mru.insert(0, id);
     }
     pub(crate) fn end_input_mode(&mut self) {
+        self.capture.cancel_selection();
         let changed = self.controls.mode != Mode::Normal || !self.controls.resize_status.is_empty();
         self.controls.mode = Mode::Normal;
+        self.restore_capture_focus();
         self.controls.repeat = None;
         self.controls.resize_status.clear();
         if changed {
@@ -807,6 +811,7 @@ impl LingxiState {
                 "Enter / Esc: finish     Click: finish".into(),
                 self.controls.resize_status.clone(),
             ],
+            Mode::Capture => vec!["Drag to select; Enter to confirm; Esc to cancel".into()],
             Mode::Quit => vec![
                 "Quit Lingxi?".into(),
                 "This will end the desktop session.".into(),

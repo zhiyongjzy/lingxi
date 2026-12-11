@@ -6,82 +6,16 @@ use smithay::{
     utils::{Logical, Point},
     wayland::{input_method::InputMethodKeyboardGrab, text_input::TextInputSeat},
 };
-use std::{
-    collections::HashSet,
-    io,
-    os::{
-        fd::AsRawFd,
-        unix::{fs::MetadataExt, net::UnixStream},
-    },
-    path::Path,
-};
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct Executable {
-    device: u64,
-    inode: u64,
-}
-impl Executable {
-    fn at(path: &Path) -> io::Result<Self> {
-        let metadata = std::fs::metadata(path)?;
-        if !metadata.is_file() || metadata.mode() & 0o111 == 0 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected an executable file",
-            ));
-        }
-        Ok(Self {
-            device: metadata.dev(),
-            inode: metadata.ino(),
-        })
-    }
-}
+use std::os::unix::net::UnixStream;
 #[derive(Debug, Default)]
-pub struct InputMethodPolicy {
-    executables: HashSet<Executable>,
-}
+pub struct InputMethodPolicy(crate::security::ExecutablePolicy);
 impl InputMethodPolicy {
     pub fn from_paths(paths: &[String]) -> Result<Self, String> {
-        let mut executables = HashSet::new();
-        for path in paths {
-            if !Path::new(path).is_absolute() {
-                return Err("input_method.trusted_executables requires absolute paths".into());
-            }
-            let identity = Executable::at(Path::new(path))
-                .map_err(|e| format!("trusted input method {path}: {e}"))?;
-            executables.insert(identity);
-        }
-        Ok(Self { executables })
+        crate::security::ExecutablePolicy::from_paths(paths, "input_method.trusted_executables")
+            .map(Self)
     }
-    /// SO_PEERCRED is kernel supplied. Names, app_id, environment and client
-    /// requests do not grant privilege. Missing credentials/proc data deny it.
     pub(crate) fn authorizes(&self, stream: &UnixStream) -> bool {
-        if self.executables.is_empty() {
-            return false;
-        }
-        let mut peer = std::mem::MaybeUninit::<libc::ucred>::uninit();
-        let mut length = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
-        // SAFETY: live socket fd and writable, correctly sized ucred/length.
-        let status = unsafe {
-            libc::getsockopt(
-                stream.as_raw_fd(),
-                libc::SOL_SOCKET,
-                libc::SO_PEERCRED,
-                peer.as_mut_ptr().cast(),
-                &mut length,
-            )
-        };
-        if status != 0 || length as usize != std::mem::size_of::<libc::ucred>() {
-            return false;
-        }
-        // SAFETY: getsockopt filled exactly one ucred.
-        let peer = unsafe { peer.assume_init() };
-        // SAFETY: geteuid has no pointer arguments or memory side effects.
-        if peer.pid <= 0 || peer.uid != unsafe { libc::geteuid() } {
-            return false;
-        }
-        Executable::at(Path::new(&format!("/proc/{}/exe", peer.pid)))
-            .is_ok_and(|identity| self.executables.contains(&identity))
+        self.0.authorizes(stream)
     }
 }
 

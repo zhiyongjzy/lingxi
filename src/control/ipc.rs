@@ -30,6 +30,12 @@ const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 pub(crate) enum PendingCommand {
     Query(Query),
     Lock,
+    Screenshot {
+        kind: String,
+        target: Option<u64>,
+        edit: bool,
+        cursor: bool,
+    },
     Reload(Result<LingxiConfig, String>),
 }
 pub(crate) struct Pending {
@@ -220,6 +226,14 @@ impl Client {
 struct Request {
     version: u32,
     command: String,
+    #[serde(default)]
+    kind: Option<String>,
+    #[serde(default)]
+    target: Option<u64>,
+    #[serde(default)]
+    edit: Option<bool>,
+    #[serde(default)]
+    cursor: Option<bool>,
 }
 
 struct Worker {
@@ -466,7 +480,20 @@ impl Worker {
                                 request.version
                             ));
                         }
-                        if request.command == "lock" {
+                        if request.command == "screenshot" {
+                            Ok(PendingCommand::Screenshot {
+                                kind: request.kind.unwrap_or_else(|| "region".into()),
+                                target: request.target,
+                                edit: request.edit.unwrap_or(true),
+                                cursor: request.cursor.unwrap_or(false),
+                            })
+                        } else if request.kind.is_some()
+                            || request.target.is_some()
+                            || request.edit.is_some()
+                            || request.cursor.is_some()
+                        {
+                            Err("Screenshot options require the screenshot command".into())
+                        } else if request.command == "lock" {
                             Ok(PendingCommand::Lock)
                         } else if request.command == "reload" {
                             Ok(PendingCommand::Reload(self.load()))
@@ -639,6 +666,15 @@ pub struct MessageOptions {
     pub socket: PathBuf,
     pub command: String,
     pub json: bool,
+    pub capture: Option<CaptureOptions>,
+}
+#[derive(Debug, serde::Serialize)]
+pub struct CaptureOptions {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<u64>,
+    pub edit: bool,
+    pub cursor: bool,
 }
 pub(crate) fn message(options: &MessageOptions) -> Result<(), String> {
     let mut stream = UnixStream::connect(&options.socket)
@@ -649,8 +685,13 @@ pub(crate) fn message(options: &MessageOptions) -> Result<(), String> {
     stream
         .set_write_timeout(Some(CLIENT_TIMEOUT))
         .map_err(|e| e.to_string())?;
-    let mut request =
-        serde_json::to_vec(&json!({"version":VERSION,"command":options.command})).unwrap();
+    let mut payload = json!({"version":VERSION,"command":options.command});
+    if let Some(options) = &options.capture {
+        if let Value::Object(fields) = serde_json::to_value(options).map_err(|e| e.to_string())? {
+            payload.as_object_mut().unwrap().extend(fields);
+        }
+    }
+    let mut request = serde_json::to_vec(&payload).unwrap();
     request.push(b'\n');
     stream.write_all(&request).map_err(|e| e.to_string())?;
     let mut reply = String::new();

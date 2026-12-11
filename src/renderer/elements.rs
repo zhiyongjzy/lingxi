@@ -114,11 +114,77 @@ impl RenderElement<GlesRenderer> for RoundedWindowElement {
 }
 
 // 统一渲染元素枚举 (固定到 GlesRenderer，DRM 与 winit 共用)
+/// A frozen output image already has output-pixel dimensions. Its geometry must
+/// stay physical rather than applying the output scale a second time.
+pub struct CaptureImageElement {
+    inner:
+        smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    size: smithay::utils::Size<i32, Physical>,
+}
+impl CaptureImageElement {
+    pub(crate) fn new(
+        inner: smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<
+            GlesRenderer,
+        >,
+        size: smithay::utils::Size<i32, Physical>,
+    ) -> Self {
+        Self { inner, size }
+    }
+}
+impl Element for CaptureImageElement {
+    fn id(&self) -> &Id {
+        self.inner.id()
+    }
+    fn current_commit(&self) -> CommitCounter {
+        self.inner.current_commit()
+    }
+    fn src(&self) -> Rectangle<f64, BufferCoords> {
+        self.inner.src()
+    }
+    fn geometry(&self, _scale: Scale<f64>) -> Rectangle<i32, Physical> {
+        Rectangle::from_size(self.size)
+    }
+    fn location(&self, _scale: Scale<f64>) -> Point<i32, Physical> {
+        (0, 0).into()
+    }
+    fn transform(&self) -> Transform {
+        self.inner.transform()
+    }
+    fn damage_since(
+        &self,
+        _scale: Scale<f64>,
+        commit: Option<CommitCounter>,
+    ) -> DamageSet<i32, Physical> {
+        self.inner.damage_since(Scale::from(1.), commit)
+    }
+    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+        self.inner.opaque_regions(Scale::from(1.))
+    }
+    fn alpha(&self) -> f32 {
+        self.inner.alpha()
+    }
+    fn kind(&self) -> Kind {
+        self.inner.kind()
+    }
+}
+impl RenderElement<GlesRenderer> for CaptureImageElement {
+    fn draw(
+        &self,
+        frame: &mut <GlesRenderer as smithay::backend::renderer::RendererSuper>::Frame<'_, '_>,
+        src: Rectangle<f64, BufferCoords>,
+        dst: Rectangle<i32, Physical>,
+        damage: &[Rectangle<i32, Physical>],
+        opaque: &[Rectangle<i32, Physical>],
+    ) -> Result<(), <GlesRenderer as smithay::backend::renderer::RendererSuper>::Error> {
+        self.inner.draw(frame, src, dst, damage, opaque)
+    }
+}
 smithay::backend::renderer::element::render_elements! {
     pub LingxiRenderElement<=GlesRenderer>;
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
     Rounded = RoundedWindowElement,
     Solid = smithay::backend::renderer::element::solid::SolidColorRenderElement,
     Memory = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
+    CaptureImage = CaptureImageElement,
     Shadow = PixelShaderElement,
 }

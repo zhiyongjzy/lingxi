@@ -8,7 +8,7 @@ use smithay::{
     desktop::{LayerSurface as DesktopLayerSurface, Window, layer_map_for_output},
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
-        Client,
+        Client, Resource,
         protocol::{wl_buffer, wl_seat, wl_surface::WlSurface},
     },
     utils::{Logical, Rectangle, Serial},
@@ -153,7 +153,7 @@ impl CompositorHandler for LingxiState {
 
         self.update_surface_preferences(surface);
         // surface 有新内容提交 → 标记需要重绘
-        self.needs_render = true;
+        self.mark_dirty();
     }
 }
 
@@ -171,7 +171,18 @@ impl XdgShellHandler for LingxiState {
 
         // 注册到当前 workspace + surface 索引 (但不进平铺 — 等首次带 buffer commit)
         let active = self.active_workspace;
-        let output = self.current_output_id();
+        let (ui_floating, ui_output) = surface
+            .wl_surface()
+            .client()
+            .and_then(|client| {
+                client
+                    .get_data::<ClientState>()
+                    .map(|data| (data.ui_floating, data.ui_output))
+            })
+            .unwrap_or_default();
+        let output = ui_output
+            .filter(|id| self.outputs.output(*id).is_some())
+            .or_else(|| self.current_output_id());
         self.workspaces[active].windows.push(window.clone());
         let id = self.allocate_window_id();
         self.by_surface.insert(
@@ -182,7 +193,10 @@ impl XdgShellHandler for LingxiState {
                 workspace: active,
                 output,
                 mapped: false,
-                policy: super::window_policy::WindowPolicy::default(),
+                policy: super::window_policy::WindowPolicy {
+                    initial_floating: ui_floating.then_some(true),
+                    ..Default::default()
+                },
             },
         );
 
@@ -420,7 +434,38 @@ delegate_seat!(LingxiState);
 // ========== Data Device (Clipboard/DnD) ==========
 
 impl SelectionHandler for LingxiState {
-    type SelectionUserData = ();
+    type SelectionUserData = Option<std::sync::Weak<Vec<u8>>>;
+    fn send_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        mime_type: String,
+        fd: std::os::fd::OwnedFd,
+        _seat: smithay::input::Seat<Self>,
+        user_data: &Self::SelectionUserData,
+    ) {
+        if ty != smithay::wayland::selection::SelectionTarget::Clipboard || mime_type != "image/png"
+        {
+            return;
+        }
+        let Some(bytes) = user_data.as_ref().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let _ = self
+            .capture
+            .io
+            .submit(super::capture_io::Job::Bytes { fd, bytes });
+    }
+    fn new_selection(
+        &mut self,
+        ty: smithay::wayland::selection::SelectionTarget,
+        _source: Option<smithay::wayland::selection::SelectionSource>,
+        _seat: smithay::input::Seat<Self>,
+    ) {
+        if ty == smithay::wayland::selection::SelectionTarget::Clipboard {
+            self.capture.clipboard_generation = self.capture.clipboard_generation.wrapping_add(1);
+            self.capture.clipboard_png = None;
+        }
+    }
 }
 
 impl ClientDndGrabHandler for LingxiState {}
