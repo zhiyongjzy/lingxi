@@ -5,6 +5,40 @@ use std::io::{self, Cursor, Read, Write};
 pub const MAX_IMAGE_BYTES: usize = 128 * 1024 * 1024;
 pub const MAX_ANNOTATIONS: usize = 512;
 const MAGIC: &[u8; 8] = b"LXIIMG01";
+const CLIPBOARD_ACK: &[u8; 8] = b"LXIACK01";
+
+/// The compositor sends this only after publishing the image selection, or rejecting it.
+pub fn clipboard_reply(result: Result<(), &str>) -> Vec<u8> {
+    let error = match result {
+        Ok(()) => "",
+        Err("") => "Clipboard copy failed",
+        Err(error) => error,
+    }
+    .as_bytes();
+    let error = &error[..error.len().min(4096)];
+    let mut bytes = Vec::with_capacity(12 + error.len());
+    bytes.extend_from_slice(CLIPBOARD_ACK);
+    bytes.extend_from_slice(&(error.len() as u32).to_le_bytes());
+    bytes.extend_from_slice(error);
+    bytes
+}
+pub fn read_clipboard_reply(mut reader: impl Read) -> io::Result<()> {
+    let mut header = [0; 12];
+    reader.read_exact(&mut header)?;
+    let length = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
+    if &header[..8] != CLIPBOARD_ACK || length > 4096 {
+        return Err(invalid("invalid clipboard acknowledgement"));
+    }
+    let mut error = vec![0; length];
+    reader.read_exact(&mut error)?;
+    if error.is_empty() {
+        Ok(())
+    } else {
+        Err(io::Error::other(
+            String::from_utf8_lossy(&error).into_owned(),
+        ))
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Image {
@@ -460,6 +494,29 @@ pub fn font_collection_index(bytes: &[u8]) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn clipboard_reply_is_bounded_and_distinguishes_publication_from_failure() {
+        assert!(
+            super::read_clipboard_reply(std::io::Cursor::new(super::clipboard_reply(Ok(()))))
+                .is_ok()
+        );
+        assert!(
+            super::read_clipboard_reply(std::io::Cursor::new(super::clipboard_reply(Err(""))))
+                .is_err()
+        );
+        let error = super::read_clipboard_reply(std::io::Cursor::new(super::clipboard_reply(Err(
+            "clipboard unavailable",
+        ))))
+        .unwrap_err();
+        assert!(error.to_string().contains("clipboard unavailable"));
+        let mut invalid = super::clipboard_reply(Ok(()));
+        invalid[0] = 0;
+        assert!(super::read_clipboard_reply(std::io::Cursor::new(invalid)).is_err());
+        let mut oversized = super::clipboard_reply(Ok(()));
+        oversized[8..].copy_from_slice(&4097u32.to_le_bytes());
+        assert!(super::read_clipboard_reply(std::io::Cursor::new(oversized)).is_err());
+        assert_eq!(super::clipboard_reply(Err(&"x".repeat(9000))).len(), 4108);
+    }
     use super::*;
     #[test]
     fn bounded_transport_and_crop_preserve_row_order() {

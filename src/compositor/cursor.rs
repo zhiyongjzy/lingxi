@@ -45,7 +45,7 @@ impl LingxiState {
             };
         }
         if self.controls.mode == Mode::Capture {
-            return CursorImageStatus::Named(CursorIcon::Crosshair);
+            return CursorImageStatus::Named(self.capture_cursor_icon());
         }
         if let Some(gesture) = &self.controls.gesture {
             return CursorImageStatus::Named(match gesture.kind {

@@ -25,6 +25,10 @@ pub(crate) enum Job {
         fd: OwnedFd,
         bytes: Arc<Vec<u8>>,
     },
+    Reply {
+        socket: Arc<std::os::unix::net::UnixStream>,
+        bytes: Arc<Vec<u8>>,
+    },
 }
 pub(crate) struct Pool {
     sender: Option<mpsc::SyncSender<Job>>,
@@ -62,7 +66,10 @@ impl Pool {
                                         });
                                     }
                                     Err(e) => {
-                                        let _ = sender.send(CaptureEvent::Notice(e.to_string()));
+                                        let _ = sender.send(CaptureEvent::EncodeFailed {
+                                            generation,
+                                            error: e.to_string(),
+                                        });
                                     }
                                 },
                                 Job::Image { fd, image, sender } => {
@@ -77,6 +84,14 @@ impl Pool {
                                 Job::Bytes { fd, bytes } => {
                                     if let Ok(mut writer) = DeadlineWriter::new(fd) {
                                         let _ = writer.write_all(&bytes);
+                                    }
+                                }
+                                Job::Reply { socket, bytes } => {
+                                    if socket
+                                        .set_write_timeout(Some(Duration::from_secs(5)))
+                                        .is_ok()
+                                    {
+                                        let _ = (&*socket).write_all(&bytes);
                                     }
                                 }
                             }

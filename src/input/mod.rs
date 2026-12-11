@@ -51,6 +51,7 @@ pub enum Action {
     Noop,
     Screenshot(String),
     ConfirmScreenshot,
+    AnnotateScreenshot,
 }
 impl Action {
     pub fn parse(name: &str, arg: Option<&str>) -> Option<Self> {
@@ -578,6 +579,12 @@ impl LingxiState {
             Mode::Capture => Some(match sym {
                 0xff1b => Action::EndMode,
                 0xff0d => Action::ConfirmScreenshot,
+                0x63 if mods.ctrl && !mods.logo && !mods.alt && !mods.shift => {
+                    Action::ConfirmScreenshot
+                }
+                0x65 if !mods.ctrl && !mods.logo && !mods.alt && !mods.shift => {
+                    Action::AnnotateScreenshot
+                }
                 _ => Action::Noop,
             }),
         }
@@ -607,6 +614,7 @@ impl LingxiState {
                 }
             }
             Action::ConfirmScreenshot => self.confirm_screenshot(),
+            Action::AnnotateScreenshot => self.annotate_screenshot(),
             Action::CloseWindow => self.close_focused_window(),
             Action::Quit => {
                 self.cancel_pointer_gesture();

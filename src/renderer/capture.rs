@@ -211,6 +211,33 @@ pub(crate) fn selection_elements(
     }
     let mut elements = Vec::new();
     crate::renderer::cursor::push_cursor(renderer, state, output, &mut elements);
+    if let Some(bounds) = selection.toolbar_bounds() {
+        for (index, bounds) in bounds.into_iter().enumerate() {
+            let copying = matches!(
+                selection.phase,
+                crate::compositor::capture::SelectionPhase::Copying { .. }
+            );
+            let cached = if copying && index == 0 {
+                &selection.copying
+            } else {
+                &selection.toolbar[index]
+            };
+            let source = Rectangle::<f64, smithay::utils::Logical>::from_size(
+                (cached.size.0 as f64, cached.size.1 as f64).into(),
+            );
+            if let Ok(button) = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                bounds.loc.to_f64().to_physical(selection.geometry.scale),
+                &cached.buffer,
+                Some(if copying && index == 1 { 0.5 } else { 1. }),
+                Some(source),
+                Some(bounds.size),
+                Kind::Unspecified,
+            ) {
+                elements.push(LingxiRenderElement::Memory(button));
+            }
+        }
+    }
     if let Ok(hint) = MemoryRenderBufferRenderElement::from_buffer(
         renderer,
         (12., 12.),

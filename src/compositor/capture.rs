@@ -80,8 +80,41 @@ pub(crate) enum CaptureEvent {
         generation: u64,
         bytes: Arc<Vec<u8>>,
     },
-    EditedClipboard(Arc<Vec<u8>>),
+    EditedClipboard {
+        bytes: Arc<Vec<u8>>,
+        reply: Option<Arc<std::os::unix::net::UnixStream>>,
+    },
+    EncodeFailed {
+        generation: u64,
+        error: String,
+    },
     Notice(String),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SelectionPhase {
+    Selecting,
+    Dragging,
+    Review,
+    Copying { generation: u64 },
+}
+impl SelectionPhase {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Selecting => "selecting",
+            Self::Dragging => "dragging",
+            Self::Review => "review",
+            Self::Copying { .. } => "copying",
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ToolbarAction {
+    Copy,
+    Annotate,
+    Cancel,
+}
+impl ToolbarAction {
+    pub const ALL: [Self; 3] = [Self::Copy, Self::Annotate, Self::Cancel];
 }
 pub(crate) struct FrozenSelection {
     pub source: CaptureSource,
@@ -94,8 +127,53 @@ pub(crate) struct FrozenSelection {
     pub ids: [Id; 8],
     pub revision: usize,
     pub hint: crate::renderer::hud::HudCache,
+    pub phase: SelectionPhase,
+    previous: Option<(Point<f64, Logical>, Point<f64, Logical>)>,
+    toolbar_pressed: Option<ToolbarAction>,
+    pub toolbar: [crate::renderer::hud::HudCache; 3],
+    pub copying: crate::renderer::hud::HudCache,
 }
 impl FrozenSelection {
+    pub fn toolbar_bounds(&self) -> Option<[Rectangle<i32, Logical>; 3]> {
+        if !matches!(
+            self.phase,
+            SelectionPhase::Review | SelectionPhase::Copying { .. }
+        ) {
+            return None;
+        }
+        let rect = self.rectangle()?;
+        let size = self.geometry.bounds.size;
+        let padding = 8.min(size.w / 8).min(size.h / 8);
+        let gap = 6.min(size.w / 16);
+        let width = (size.w - 2 * padding - 2 * gap).clamp(3, 420);
+        let cell = (width / 3).max(1);
+        let total = cell * 3 + gap * 2;
+        let height = 44.min((size.h - padding * 2).max(1));
+        let left = (rect.loc.x as f64 / self.geometry.scale.x).floor() as i32;
+        let top = (rect.loc.y as f64 / self.geometry.scale.y).floor() as i32;
+        let bottom = ((rect.loc.y + rect.size.h) as f64 / self.geometry.scale.y).ceil() as i32;
+        let x = left.clamp(padding, (size.w - padding - total).max(padding));
+        let below = bottom + padding;
+        let y = if below + height <= size.h - padding {
+            below
+        } else {
+            top - padding - height
+        }
+        .clamp(padding, (size.h - padding - height).max(padding));
+        Some(std::array::from_fn(|index| {
+            Rectangle::new(
+                (x + index as i32 * (cell + gap), y).into(),
+                (cell, height).into(),
+            )
+        }))
+    }
+    fn toolbar_hit(&self, point: Point<f64, Logical>) -> Option<ToolbarAction> {
+        self.toolbar_bounds()?
+            .into_iter()
+            .zip(ToolbarAction::ALL)
+            .find(|(r, _)| r.to_f64().contains(point))
+            .map(|(_, action)| action)
+    }
     pub fn rectangle(&self) -> Option<Rectangle<i32, smithay::utils::Physical>> {
         let a = self.start?;
         let b = self.end?;
@@ -161,6 +239,13 @@ impl CaptureState {
         }
     }
     pub fn cancel_selection(&mut self) {
+        if self
+            .selection
+            .as_ref()
+            .is_some_and(|s| matches!(s.phase, SelectionPhase::Copying { .. }))
+        {
+            self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
+        }
         self.selection = None;
         self.pending.retain(|request| !request.region);
     }
@@ -237,6 +322,8 @@ impl LingxiState {
             return Err("Capture source has no valid image".into());
         }
         self.end_input_mode();
+        // A new user capture supersedes older pending outputs, including editor-free captures.
+        self.capture.clipboard_generation = self.capture.clipboard_generation.wrapping_add(1);
         if kind == "region" {
             self.capture.return_focus = self.focused_window().and_then(|w| self.window_id(&w));
             self.cancel_pointer_gesture();
@@ -267,37 +354,84 @@ impl LingxiState {
         let Some(geo) = self.space.output_geometry(output) else {
             return;
         };
-        let p = self.pointer_location - geo.loc.to_f64();
+        let raw = self.pointer_location - geo.loc.to_f64();
         let p: Point<f64, Logical> = (
-            p.x.clamp(0., geo.size.w as f64),
-            p.y.clamp(0., geo.size.h as f64),
+            raw.x.clamp(0., geo.size.w as f64),
+            raw.y.clamp(0., geo.size.h as f64),
         )
             .into();
+        let hit = selection.toolbar_hit(raw);
+        let mut action = None;
+        let mut auto_copy = false;
         match pressed {
             Some(true) => {
-                selection.start = Some(p);
-                selection.end = Some(p);
+                if let Some(hit) = hit {
+                    if !matches!(selection.phase, SelectionPhase::Copying { .. })
+                        || hit == ToolbarAction::Cancel
+                    {
+                        selection.toolbar_pressed = Some(hit);
+                    }
+                } else if !matches!(selection.phase, SelectionPhase::Copying { .. }) {
+                    selection.previous = if selection.phase == SelectionPhase::Review {
+                        selection.start.zip(selection.end)
+                    } else {
+                        None
+                    };
+                    selection.start = Some(p);
+                    selection.end = Some(p);
+                    selection.phase = SelectionPhase::Dragging;
+                }
             }
             Some(false) => {
-                selection.end = Some(p);
+                if let Some(button) = selection.toolbar_pressed.take() {
+                    if hit == Some(button) {
+                        action = Some(button);
+                    }
+                } else if selection.phase == SelectionPhase::Dragging {
+                    selection.end = Some(p);
+                    let dragged = selection
+                        .start
+                        .is_some_and(|start| (p.x - start.x).hypot(p.y - start.y) >= 3.);
+                    if dragged && selection.rectangle().is_some() {
+                        selection.phase = SelectionPhase::Review;
+                        selection.previous = None;
+                        auto_copy = !selection.edit;
+                    } else if let Some((start, end)) = selection.previous.take() {
+                        selection.start = Some(start);
+                        selection.end = Some(end);
+                        selection.phase = SelectionPhase::Review;
+                    } else {
+                        selection.start = None;
+                        selection.end = None;
+                        selection.phase = SelectionPhase::Selecting;
+                    }
+                }
             }
             None => {
-                if selection.start.is_some() {
+                if selection.phase == SelectionPhase::Dragging {
                     selection.end = Some(p);
                 }
             }
         }
         selection.revision += 1;
         self.needs_render = true;
+        match action {
+            Some(ToolbarAction::Copy) => self.confirm_screenshot(),
+            Some(ToolbarAction::Annotate) => self.annotate_screenshot(),
+            Some(ToolbarAction::Cancel) => self.end_input_mode(),
+            None if auto_copy => self.confirm_screenshot(),
+            None => {}
+        }
     }
     pub(crate) fn confirm_screenshot(&mut self) {
-        let Some(selection) = self.capture.selection.take() else {
+        let Some(selection) = self.capture.selection.as_ref() else {
             return;
         };
+        if selection.phase != SelectionPhase::Review {
+            return;
+        }
         let rectangle = selection.rectangle();
         let Some(rectangle) = rectangle else {
-            self.capture.selection = Some(selection);
-            self.show_notice("请选择截图区域");
             return;
         };
         let image = selection.image.crop(
@@ -306,15 +440,151 @@ impl LingxiState {
             rectangle.size.w as u32,
             rectangle.size.h as u32,
         );
-        self.controls.mode = Mode::Normal;
-        self.restore_capture_focus();
-        self.mark_dirty();
-        self.refresh_input_method();
         match image {
             Ok(image) => {
-                self.deliver_screenshot(image, selection.edit, selection.source.output_hint(self))
+                let Some(sender) = self.capture.sender.clone() else {
+                    self.capture_notice("Screenshot service is unavailable");
+                    return;
+                };
+                self.capture.clipboard_generation =
+                    self.capture.clipboard_generation.wrapping_add(1);
+                let generation = self.capture.clipboard_generation;
+                let selection = self.capture.selection.as_mut().unwrap();
+                selection.phase = SelectionPhase::Copying { generation };
+                selection.revision += 1;
+                if let Err(error) = self.capture.io.submit(super::capture_io::Job::Encode {
+                    image: Arc::new(image),
+                    generation,
+                    sender,
+                }) {
+                    self.capture.selection.as_mut().unwrap().phase = SelectionPhase::Review;
+                    self.capture_notice(&error);
+                }
+                self.mark_dirty();
             }
-            Err(e) => self.show_notice(&e.to_string()),
+            Err(e) => self.capture_notice(&e.to_string()),
+        }
+    }
+    pub(crate) fn annotate_screenshot(&mut self) {
+        let Some(selection) = self
+            .capture
+            .selection
+            .as_ref()
+            .filter(|s| s.phase == SelectionPhase::Review)
+        else {
+            return;
+        };
+        let Some(rectangle) = selection.rectangle() else {
+            return;
+        };
+        let output = selection.source.output_hint(self);
+        match selection.image.crop(
+            rectangle.loc.x as u32,
+            rectangle.loc.y as u32,
+            rectangle.size.w as u32,
+            rectangle.size.h as u32,
+        ) {
+            Ok(image) => match self.launch_screenshot_editor(Arc::new(image), output) {
+                Ok(()) => {
+                    self.end_input_mode();
+                    self.refresh_input_method();
+                }
+                Err(error) => self.capture_notice(&error),
+            },
+            Err(error) => self.capture_notice(&error.to_string()),
+        }
+    }
+    pub(crate) fn capture_notice(&mut self, text: &str) {
+        let hint = self.scene_cache.render_hint(
+            vec![text.into(), "Ctrl+C copy; E annotate; Esc cancel".into()],
+            (720, 78),
+        );
+        if let Some(selection) = self.capture.selection.as_mut() {
+            selection.hint = hint;
+        }
+        self.show_notice(text);
+    }
+    pub(crate) fn handle_capture_event(&mut self, event: CaptureEvent) {
+        match event {
+            CaptureEvent::Clipboard { generation, bytes } => {
+                let copying = self
+                    .capture
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.phase == SelectionPhase::Copying { generation });
+                if generation != self.capture.clipboard_generation
+                    || self.locked
+                    || self.input_paused
+                {
+                    if copying {
+                        self.capture.selection.as_mut().unwrap().phase = SelectionPhase::Review;
+                        self.capture_notice("Copy cancelled; please retry");
+                    }
+                    return;
+                }
+                self.set_capture_clipboard(bytes);
+                if copying {
+                    self.capture.selection = None;
+                    self.end_input_mode();
+                    self.refresh_input_method();
+                }
+            }
+            CaptureEvent::EncodeFailed { generation, error } => {
+                let copying = self
+                    .capture
+                    .selection
+                    .as_ref()
+                    .is_some_and(|s| s.phase == SelectionPhase::Copying { generation });
+                if generation != self.capture.clipboard_generation && !copying {
+                    return;
+                }
+                if let Some(selection) = self
+                    .capture
+                    .selection
+                    .as_mut()
+                    .filter(|s| s.phase == SelectionPhase::Copying { generation })
+                {
+                    selection.phase = SelectionPhase::Review;
+                }
+                self.capture_notice(&format!("Copy failed: {error}"));
+            }
+            CaptureEvent::EditedClipboard { bytes, reply } => {
+                let error = if self.locked || self.input_paused {
+                    Some("Desktop is locked or paused; please retry after returning")
+                } else {
+                    None
+                };
+                if error.is_none() {
+                    self.capture.clipboard_generation =
+                        self.capture.clipboard_generation.wrapping_add(1);
+                    self.set_capture_clipboard(bytes);
+                }
+                if let Some(socket) = reply {
+                    let bytes = Arc::new(lingxi_image::clipboard_reply(error.map_or(Ok(()), Err)));
+                    if let Err(error) = self
+                        .capture
+                        .io
+                        .submit(super::capture_io::Job::Reply { socket, bytes })
+                    {
+                        self.capture_notice(&error);
+                    }
+                }
+            }
+            CaptureEvent::Notice(text) => self.capture_notice(&text),
+        }
+    }
+    pub(crate) fn capture_cursor_icon(&self) -> smithay::input::pointer::CursorIcon {
+        let pointer = self.capture.selection.as_ref().and_then(|selection| {
+            let CaptureSource::Output(_, output) = &selection.source else {
+                return None;
+            };
+            let geo = self.space.output_geometry(output)?;
+            selection.toolbar_hit(self.pointer_location - geo.loc.to_f64())
+        });
+        if pointer.is_some() {
+            smithay::input::pointer::CursorIcon::Pointer
+        } else {
+            smithay::input::pointer::CursorIcon::Crosshair
         }
     }
     pub(crate) fn install_frozen_screenshot(
@@ -347,9 +617,16 @@ impl LingxiState {
             return;
         }
         let hint = self.scene_cache.render_hint(
-            vec!["Drag to select; Enter to edit / copy; Esc to cancel".into()],
-            (620, 56),
+            vec!["Drag to select; release to confirm; Ctrl+C copy; E annotate; Esc cancel".into()],
+            ((geometry.bounds.size.w - 24).clamp(1, 720), 56),
         );
+        let toolbar = std::array::from_fn(|i| {
+            self.scene_cache
+                .render_hint(vec![["Copy", "Annotate", "Cancel"][i].into()], (140, 44))
+        });
+        let copying = self
+            .scene_cache
+            .render_hint(vec!["Copying...".into()], (140, 44));
         self.capture.selection = Some(FrozenSelection {
             source: request.source,
             geometry,
@@ -361,6 +638,11 @@ impl LingxiState {
             ids: std::array::from_fn(|_| Id::new()),
             revision: 0,
             hint,
+            phase: SelectionPhase::Selecting,
+            previous: None,
+            toolbar_pressed: None,
+            toolbar,
+            copying,
         });
         self.mark_dirty();
     }
@@ -387,12 +669,21 @@ impl LingxiState {
         if !edit {
             return;
         }
+        if let Err(error) = self.launch_screenshot_editor(image, output_hint) {
+            self.show_notice(&format!("图片将复制到剪贴板；{error}"));
+        }
+    }
+    fn launch_screenshot_editor(
+        &mut self,
+        image: Arc<Image>,
+        output_hint: Option<OutputId>,
+    ) -> Result<(), String> {
+        let sender = self.capture.sender.clone().ok_or("截图服务未准备好")?;
         self.capture
             .editor_pids
             .retain(|pid, _| self.children.iter().any(|child| child.id() == *pid));
         if self.capture.editor_pids.len() >= 4 {
-            self.show_notice("图片将复制到剪贴板；请先关闭一个编辑窗口");
-            return;
+            return Err("请先关闭一个编辑窗口".into());
         }
         let mut command = if let Some(program) = self.config.capture.editor.first() {
             let mut command = std::process::Command::new(program);
@@ -406,8 +697,14 @@ impl LingxiState {
         };
         command
             .arg("--clipboard-pipe")
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped());
+            .arg("--clipboard-ack")
+            .stdin(std::process::Stdio::piped());
+        let (mut transport, client) =
+            std::os::unix::net::UnixStream::pair().map_err(|e| e.to_string())?;
+        let reply = Arc::new(transport.try_clone().map_err(|e| e.to_string())?);
+        command.stdout(std::process::Stdio::from(std::os::fd::OwnedFd::from(
+            client,
+        )));
         if let Some(socket) = &self.wayland_socket {
             command.env("WAYLAND_DISPLAY", socket);
         }
@@ -418,57 +715,59 @@ impl LingxiState {
         match command.spawn() {
             Ok(mut child) => {
                 let input = child.stdin.take();
-                let output = child.stdout.take();
-                self.capture.editor_pids.insert(child.id(), output_hint);
-                self.children.push(child);
                 if let Some(input) = input {
                     if let Err(error) = self.capture.io.submit(super::capture_io::Job::Image {
                         fd: input.into(),
                         image,
                         sender: sender.clone(),
                     }) {
-                        self.show_notice(&error);
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        return Err(error);
                     }
                 }
+                self.capture.editor_pids.insert(child.id(), output_hint);
+                self.children.push(child);
                 std::thread::spawn(move || {
-                    if let Some(mut output) = output {
-                        loop {
-                            let mut header = [0; 12];
-                            if let Err(error) = output.read_exact(&mut header) {
-                                if error.kind() != std::io::ErrorKind::UnexpectedEof {
-                                    let _ = sender.send(CaptureEvent::Notice(error.to_string()));
-                                }
-                                break;
+                    loop {
+                        let mut header = [0; 12];
+                        if let Err(error) = transport.read_exact(&mut header) {
+                            if error.kind() != std::io::ErrorKind::UnexpectedEof {
+                                let _ = sender.send(CaptureEvent::Notice(error.to_string()));
                             }
-                            let length =
-                                u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
-                            if &header[..8] != b"LXICOPY1"
-                                || length == 0
-                                || length > lingxi_image::MAX_IMAGE_BYTES
-                            {
-                                let _ = sender
-                                    .send(CaptureEvent::Notice("编辑器返回了无效图片".into()));
-                                break;
-                            }
-                            let mut png = vec![0; length];
-                            if output.read_exact(&mut png).is_err() {
-                                break;
-                            }
-                            if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
-                                break;
-                            }
-                            if sender
-                                .send(CaptureEvent::EditedClipboard(Arc::new(png)))
-                                .is_err()
-                            {
-                                break;
-                            }
+                            break;
+                        }
+                        let length = u32::from_le_bytes(header[8..].try_into().unwrap()) as usize;
+                        if &header[..8] != b"LXICOPY1"
+                            || length == 0
+                            || length > lingxi_image::MAX_IMAGE_BYTES
+                        {
+                            let _ =
+                                sender.send(CaptureEvent::Notice("编辑器返回了无效图片".into()));
+                            break;
+                        }
+                        let mut png = vec![0; length];
+                        if transport.read_exact(&mut png).is_err() {
+                            break;
+                        }
+                        if !png.starts_with(b"\x89PNG\r\n\x1a\n") {
+                            break;
+                        }
+                        if sender
+                            .send(CaptureEvent::EditedClipboard {
+                                bytes: Arc::new(png),
+                                reply: Some(reply.clone()),
+                            })
+                            .is_err()
+                        {
+                            break;
                         }
                     }
                 });
             }
-            Err(error) => self.show_notice(&format!("图片将复制到剪贴板；编辑器启动失败：{error}")),
+            Err(error) => return Err(format!("编辑器启动失败：{error}")),
         }
+        Ok(())
     }
     pub(crate) fn set_capture_clipboard(&mut self, png: Arc<Vec<u8>>) {
         self.capture.clipboard_png = Some(png.clone());

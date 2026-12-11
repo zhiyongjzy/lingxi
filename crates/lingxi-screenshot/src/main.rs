@@ -13,6 +13,10 @@ enum Tool {
     Rectangle,
     Text,
 }
+fn editing_text(ctx: &egui::Context) -> bool {
+    ctx.memory(|memory| memory.focused())
+        .is_some_and(|id| egui::TextEdit::load_state(ctx, id).is_some())
+}
 struct Editor {
     image: Arc<Image>,
     document: Document,
@@ -32,6 +36,7 @@ struct Editor {
     save_path: String,
     status: String,
     clipboard_pipe: bool,
+    clipboard_ack: bool,
     result: Option<mpsc::Receiver<Result<String, String>>>,
     preview: Option<mpsc::Receiver<(u64, Result<Image, String>)>>,
     revision: u64,
@@ -39,7 +44,12 @@ struct Editor {
     close_when_ready: bool,
 }
 impl Editor {
-    fn new(cc: &eframe::CreationContext<'_>, image: Image, clipboard_pipe: bool) -> Self {
+    fn new(
+        cc: &eframe::CreationContext<'_>,
+        image: Image,
+        clipboard_pipe: bool,
+        clipboard_ack: bool,
+    ) -> Self {
         let font_bytes = lingxi_image::system_font_bytes().ok();
         if let Some(bytes) = &font_bytes {
             let mut fonts = egui::FontDefinitions::default();
@@ -109,6 +119,7 @@ impl Editor {
                 .to_string(),
             status: String::new(),
             clipboard_pipe,
+            clipboard_ack,
             result: None,
             text_edit: None,
             zoom: None,
@@ -123,15 +134,16 @@ impl Editor {
         self.revision = self.revision.wrapping_add(1);
         self.preview_pending = true;
     }
-    fn export(&mut self, ctx: &egui::Context, copy: bool) {
+    fn export(&mut self, ctx: &egui::Context, copy: bool) -> bool {
         if self.result.is_some() {
-            return;
+            return false;
         }
         if copy && !self.clipboard_pipe {
             self.status = "当前没有可用的剪贴板连接".into();
-            return;
+            return false;
         }
         let image = self.image.clone();
+        let clipboard_ack = self.clipboard_ack;
         let font = self.font.clone();
         let annotations = self.document.annotations.clone();
         let path = self.save_path.clone();
@@ -145,11 +157,21 @@ impl Editor {
                 doc.annotations = annotations;
                 let png = doc.render(&image, font.as_deref())?.png()?;
                 if copy {
-                    let mut out = io::stdout().lock();
-                    out.write_all(b"LXICOPY1")?;
-                    out.write_all(&(png.len() as u32).to_le_bytes())?;
-                    out.write_all(&png)?;
-                    out.flush()?;
+                    {
+                        let mut out = io::stdout().lock();
+                        out.write_all(b"LXICOPY1")?;
+                        out.write_all(&(png.len() as u32).to_le_bytes())?;
+                        out.write_all(&png)?;
+                        out.flush()?;
+                    }
+                    if clipboard_ack {
+                        use std::os::fd::AsFd;
+                        let socket = std::os::unix::net::UnixStream::from(
+                            io::stdout().as_fd().try_clone_to_owned()?,
+                        );
+                        socket.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+                        lingxi_image::read_clipboard_reply(socket)?;
+                    }
                     Ok("已复制图片".into())
                 } else {
                     let path = std::path::Path::new(&path);
@@ -170,10 +192,12 @@ impl Editor {
             let _ = sender.send(result);
             ctx.request_repaint();
         });
+        true
     }
 }
 impl eframe::App for Editor {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let text_was_focused = editing_text(ctx);
         if ctx.input(|input| input.viewport().close_requested()) && self.result.is_some() {
             self.close_when_ready = true;
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -299,8 +323,9 @@ impl eframe::App for Editor {
                     .add_enabled(self.result.is_none(), egui::Button::new("完成并复制"))
                     .clicked()
                 {
-                    self.export(ctx, true);
-                    self.close_when_ready = self.result.is_some();
+                    if self.export(ctx, true) {
+                        self.close_when_ready = true;
+                    }
                 }
             });
             if let Some(at) = self.text_at {
@@ -308,6 +333,7 @@ impl eframe::App for Editor {
                     ui.label("文字：");
                     let response = ui.add(
                         egui::TextEdit::singleline(&mut self.text)
+                            .id(egui::Id::new("annotation-text"))
                             .char_limit(1024)
                             .desired_width(360.),
                     );
@@ -349,7 +375,11 @@ impl eframe::App for Editor {
             }
             ui.horizontal(|ui| {
                 ui.label("保存到：");
-                ui.add(egui::TextEdit::singleline(&mut self.save_path).desired_width(500.));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.save_path)
+                        .id(egui::Id::new("screenshot-save-path"))
+                        .desired_width(500.),
+                );
                 if ui
                     .add_enabled(self.result.is_none(), egui::Button::new("保存 PNG"))
                     .clicked()
@@ -532,8 +562,8 @@ impl eframe::App for Editor {
                     }
                 });
         });
-        if !ctx.wants_keyboard_input() {
-            ctx.input(|input| {
+        if !text_was_focused && !editing_text(ctx) {
+            ctx.input_mut(|input| {
                 if input.modifiers.is_none() {
                     for (key, tool) in [
                         (egui::Key::V, Tool::Select),
@@ -546,16 +576,35 @@ impl eframe::App for Editor {
                         }
                     }
                 }
-                if input.modifiers.command && input.key_pressed(egui::Key::Z) {
-                    if input.modifiers.shift {
-                        self.document.redo();
-                    } else {
-                        self.document.undo();
-                    }
+                if input.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND | egui::Modifiers::SHIFT,
+                    egui::Key::Z,
+                )) {
+                    self.document.redo();
+                    self.refresh();
+                } else if input.consume_shortcut(&egui::KeyboardShortcut::new(
+                    egui::Modifiers::COMMAND,
+                    egui::Key::Z,
+                )) {
+                    self.document.undo();
                     self.refresh();
                 }
-                if input.modifiers.command && input.key_pressed(egui::Key::C) {
-                    self.export(ctx, true);
+                // Winit turns Ctrl+C into Event::Copy instead of a C key press.
+                let copy = input
+                    .events
+                    .iter()
+                    .any(|event| matches!(event, egui::Event::Copy))
+                    || input.consume_shortcut(&egui::KeyboardShortcut::new(
+                        egui::Modifiers::COMMAND,
+                        egui::Key::C,
+                    ));
+                if copy {
+                    input
+                        .events
+                        .retain(|event| !matches!(event, egui::Event::Copy));
+                    if self.export(ctx, true) {
+                        self.close_when_ready = true;
+                    }
                 }
             });
         }
@@ -605,6 +654,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let clipboard_pipe = args.iter().any(|a| a == "--clipboard-pipe");
+    let clipboard_ack = args.iter().any(|a| a == "--clipboard-ack");
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Glow,
         viewport: egui::ViewportBuilder::default()
@@ -615,7 +665,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     eframe::run_native(
         "灵犀截图",
         options,
-        Box::new(move |cc| Ok(Box::new(Editor::new(cc, image, clipboard_pipe)))),
+        Box::new(move |cc| {
+            Ok(Box::new(Editor::new(
+                cc,
+                image,
+                clipboard_pipe,
+                clipboard_ack,
+            )))
+        }),
     )?;
     Ok(())
 }

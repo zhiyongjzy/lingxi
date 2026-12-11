@@ -203,21 +203,7 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
         .insert_source(capture_channel, |event, _, data| {
             if let Event::Msg(message) = event {
                 let (state, _, _) = data.runtime_parts();
-                match message {
-                    crate::compositor::capture::CaptureEvent::Clipboard { generation, bytes } => {
-                        if generation == state.capture.clipboard_generation {
-                            state.set_capture_clipboard(bytes);
-                        }
-                    }
-                    crate::compositor::capture::CaptureEvent::EditedClipboard(bytes) => {
-                        state.capture.clipboard_generation =
-                            state.capture.clipboard_generation.wrapping_add(1);
-                        state.set_capture_clipboard(bytes);
-                    }
-                    crate::compositor::capture::CaptureEvent::Notice(text) => {
-                        state.show_notice(&text)
-                    }
-                }
+                state.handle_capture_event(message);
             }
         })
         .map_err(|e| io::Error::other(e.to_string()))?;

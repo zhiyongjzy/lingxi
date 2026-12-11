@@ -2,6 +2,8 @@
 //! and the test thread dispatches the actual compositor; no desktop is replaced.
 #[path = "capture_tests.rs"]
 mod capture;
+#[path = "capture_ux_tests.rs"]
+mod capture_ux;
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
 #[path = "firefox_tests.rs"]
@@ -97,6 +99,7 @@ enum Request {
     BindOutput(u32),
     Sync,
     ReadClipboard,
+    ReadClipboardAs(String),
     Stop,
 }
 
@@ -833,9 +836,13 @@ impl Harness {
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
                 let id = match request {
-                    Request::ReadClipboard => {
+                    request @ (Request::ReadClipboard | Request::ReadClipboardAs(_)) => {
                         use std::io::Read;
                         use std::os::fd::AsFd;
+                        let mime = match request {
+                            Request::ReadClipboardAs(mime) => mime,
+                            _ => "image/png".into(),
+                        };
                         queue.roundtrip(&mut client).unwrap();
                         let offer = client
                             .clipboard_offer
@@ -845,7 +852,7 @@ impl Harness {
                         input
                             .set_read_timeout(Some(Duration::from_secs(5)))
                             .unwrap();
-                        offer.receive("image/png".into(), output.as_fd());
+                        offer.receive(mime, output.as_fd());
                         drop(output);
                         queue.roundtrip(&mut client).unwrap();
                         let mut png = Vec::new();

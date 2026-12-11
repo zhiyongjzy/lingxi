@@ -537,27 +537,25 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
     ];
     let (sender, receiver) = smithay::reexports::calloop::channel::channel();
     h.state.capture.sender = Some(sender);
-    let image = lingxi_image::Image::new(640, 480, vec![255; 640 * 480 * 4]).unwrap();
-    h.state
-        .deliver_screenshot(image.clone(), true, h.state.outputs.primary_id());
+    let original = h.request(Request::Create(true));
+    let old = Arc::new(
+        lingxi_image::Image::new(2, 2, vec![0, 0, 200, 255].repeat(4))
+            .unwrap()
+            .png()
+            .unwrap(),
+    );
+    h.state.set_capture_clipboard(old.clone());
+    let frozen = super::capture_ux::freeze(&mut h, true);
+    let image = frozen.crop(20, 20, 640, 480).unwrap();
+    super::capture_ux::drag(&mut h, (20., 20.), (660., 500.));
+    assert!(h.state.capture.editor_pids.is_empty());
+    tap(&mut h, 18); // E enters annotation explicitly.
     let settle = |h: &mut Harness, r: &mut GlesRenderer, millis: u64| {
         let end = Instant::now() + Duration::from_millis(millis);
         while Instant::now() < end {
             h.pump();
             while let Ok(event) = receiver.try_recv() {
-                use crate::compositor::capture::CaptureEvent;
-                match event {
-                    CaptureEvent::Clipboard { generation, bytes } => {
-                        if generation == h.state.capture.clipboard_generation {
-                            h.state.set_capture_clipboard(bytes);
-                        }
-                    }
-                    CaptureEvent::EditedClipboard(bytes) => {
-                        h.state.capture.clipboard_generation += 1;
-                        h.state.set_capture_clipboard(bytes);
-                    }
-                    CaptureEvent::Notice(text) => panic!("capture worker: {text}"),
-                }
+                h.state.handle_capture_event(event);
             }
             crate::renderer::capture::process(r, &None, &mut h.state, [0.1, 0.1, 0.1, 1.]);
             for output in h.state.space.outputs() {
@@ -569,7 +567,10 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
     };
     for _ in 0..30 {
         settle(&mut h, &mut r, 300);
-        if h.state.focused_window().is_some() {
+        if h.state
+            .focused_window()
+            .is_some_and(|w| h.state.floating_geo(&w).is_some())
+        {
             break;
         }
     }
@@ -578,17 +579,9 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
         h.state.floating_geo(&editor).is_some(),
         "owned editor uses ordinary floating placement policy"
     );
-    assert_eq!(
-        lingxi_image::Image::from_png(
-            h.state
-                .capture
-                .clipboard_png
-                .as_ref()
-                .expect("original screenshot automatically copied")
-        )
-        .unwrap()
-        .rgba,
-        image.rgba
+    assert!(
+        Arc::ptr_eq(h.state.capture.clipboard_png.as_ref().unwrap(), &old),
+        "choosing annotation must not copy the image yet"
     );
     let origin = h.state.window_surface_origin(&editor).unwrap();
     tap(&mut h, 20); // T chooses text without a text field focused.
@@ -617,6 +610,31 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
     );
     tap(&mut h, 57);
     settle(&mut h, &mut r, 300); // Space commits 你好.
+    key(&mut h, 29, true);
+    tap(&mut h, 30);
+    tap(&mut h, 46);
+    key(&mut h, 29, false); // Ctrl+A, Ctrl+C in the text field.
+    settle(&mut h, &mut r, 400);
+    assert!(
+        h.state.by_surface.values().any(|w| w.window == editor),
+        "text copying must not close the editor"
+    );
+    let reader = h.request(Request::Create(true));
+    h.request(Request::ReadClipboardAs("text/plain;charset=utf-8".into()));
+    assert_eq!(
+        String::from_utf8(
+            h.events
+                .lock()
+                .unwrap()
+                .clipboard_copies
+                .last()
+                .unwrap()
+                .clone()
+        )
+        .unwrap(),
+        "你好"
+    );
+    h.request(Request::Destroy(reader));
     let source = CaptureSource::Window(
         h.state.window_id(&editor).unwrap(),
         editor.wl_surface().unwrap().into_owned(),
@@ -632,14 +650,6 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
     eprintln!("Editor/IME artifacts: {}", trial.directory.display());
     // Add text button follows the 360px text field, on the second toolbar row.
     click(&mut h, &mut r, 460., 39.);
-    // Copy is available even when text input still owns keyboard focus.
-    click(&mut h, &mut r, 935., 13.);
-    settle(&mut h, &mut r, 700);
-    let marked = h.state.capture.clipboard_png.clone().unwrap();
-    assert!(
-        lingxi_image::Image::from_png(&marked).unwrap().rgba != image.rgba,
-        "committed CJK annotation must change exported pixels"
-    );
     let source = CaptureSource::Window(
         h.state.window_id(&editor).unwrap(),
         editor.wl_surface().unwrap().into_owned(),
@@ -648,9 +658,23 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
         crate::renderer::capture::screenshot(&mut r, &None, &h.state, &source, false, [0.; 4])
             .unwrap();
     std::fs::write(trial.directory.join("editor.png"), snapshot.png().unwrap()).unwrap();
-    editor.toplevel().unwrap().send_close();
+    tap(&mut h, 47); // V selects objects; canvas click removes remaining text focus.
+    click(&mut h, &mut r, 500., 400.);
+    key(&mut h, 29, true);
+    tap(&mut h, 46);
+    key(&mut h, 29, false);
     settle(&mut h, &mut r, 800);
+    let marked = h.state.capture.clipboard_png.clone().unwrap();
+    assert!(
+        lingxi_image::Image::from_png(&marked).unwrap().rgba != image.rgba,
+        "committed CJK annotation must change exported pixels"
+    );
     assert!(!h.state.by_surface.values().any(|w| w.window == editor));
+    assert_eq!(
+        h.focus_id(),
+        Some(original),
+        "Ctrl+C publication and editor close restore the original application"
+    );
     assert_eq!(
         h.state.capture.clipboard_png.as_ref().unwrap().as_ref(),
         marked.as_ref()
