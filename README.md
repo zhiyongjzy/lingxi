@@ -150,7 +150,8 @@ Super+Alt+L 通过统一控制器启动可配置的标准锁屏客户端，默�
 笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。内部 PAM 锁仍是显式
 `input.experimental_internal_lock = true` 才选择的旧实验路径，不作为自动后备。
 `input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
-默认白名单为空；输入法保持独立启动，飞白代码及 GNOME/IBus 逻辑保持原样。
+默认白名单为空；输入法保持独立进程，可通过用户自启动脚本随灵犀启动，见
+[飞白自动启动](INPUT-METHOD.md#随灵犀自动启动)。飞白代码及 GNOME/IBus 逻辑保持原样。
 DMA-BUF 只在渲染器成功导入后接受。
 
 ## 配置

@@ -22,7 +22,45 @@ trusted_executables = ["/home/jzy/code/feibai/target/release/feibai"]
 授权只赋予被核对过的连接，其他应用仍然看不到这两个接口。
 
 文件身份在灵犀启动时读取。重新编译替换二进制后，应重新启动灵犀，以更新授权身份。
-配置热重载目前尚未实现。
+其他配置可以热重载；输入法授权变更仍需要重新启动灵犀。
+
+## 随灵犀自动启动
+
+授权与启动是两件事：`trusted_executables` 只允许访问协议，不会启动飞白。
+灵犀在创建自己的 Wayland socket 后，会执行可执行的
+`~/.config/lingxi/autostart.sh`，并向脚本传入实际 `WAYLAND_DISPLAY` 和
+`LINGXI_AUTOSTART=1`。不需要固定 `wayland-0`、延时等待或修改系统服务。
+
+没有现有自启动脚本时，可以使用仓库里的最小例子：
+
+```sh
+mkdir -p ~/.config/lingxi
+cp scripts/autostart.example.sh ~/.config/lingxi/autostart.sh
+chmod +x ~/.config/lingxi/autostart.sh
+```
+
+已有脚本时，将飞白启动部分合入现有脚本，保留壁纸和通知等设置。
+例子默认启动 `$HOME/code/feibai/target/release/feibai`，必须与授权配置指向同一
+实际二进制。按 Wayland display 加进程锁，避免重复执行脚本时再次启动飞白；
+锁随进程结束释放，残留的锁文件不会阻止下一次启动。
+这不检查或结束其他桌面里的同名输入法，也不修改 GNOME/IBus 设置。
+
+从本地 TTY 启动时，**去掉 `--no-autostart`**：
+
+```sh
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.feibai-n100.toml
+```
+
+脚本明确使用 `XDG_CURRENT_DESKTOP=Lingxi`，清除外层 `WAYLAND_SOCKET` 和
+`DISPLAY`，使飞白走当前灵犀的原生 Wayland 协议。
+保留 `--no-autostart` 时所有脚本启动项仍被禁用，适合手动调试。
+脚本只在每次启动时执行一次，不会因配置重载或 TTY 恢复重复执行；
+飞白意外退出后可在灵犀终端里重新运行。
+
+日志在 `~/.local/state/feibai/feibai.log`，正常接入可看到
+`created input method` 和 `created virtual keyboard`。用 Super+Enter 打开终端，
+输入 `nihao`、空格提交，可验证候选框与中文提交。
 
 ## N100 试用
 
