@@ -36,7 +36,7 @@ fn seed(h: &mut Harness) -> Arc<Vec<u8>> {
             .png()
             .unwrap(),
     );
-    h.state.set_capture_clipboard(png.clone());
+    h.state.set_capture_clipboard(png.clone()).unwrap();
     png
 }
 fn events(h: &mut Harness, receiver: &smithay::reexports::calloop::channel::Channel<CaptureEvent>) {
@@ -73,7 +73,7 @@ fn released_region_waits_for_copy_then_restores_focus_and_pastes_png() {
     assert_eq!(h.focus_id(), None);
     assert!(h.state.capture.editor_pids.is_empty());
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
     assert_eq!(
@@ -88,7 +88,7 @@ fn released_region_waits_for_copy_then_restores_focus_and_pastes_png() {
     ));
     assert_eq!(h.focus_id(), None);
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
     events(&mut h, &receiver);
@@ -144,7 +144,7 @@ fn click_empty_area_reselect_and_toolbar_cancel_preserve_clipboard() {
     key(&mut h, 29, false);
     assert!(h.state.capture.selection.is_some());
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
     drag(&mut h, (100., 100.), (180., 150.));
@@ -208,7 +208,7 @@ fn click_empty_area_reselect_and_toolbar_cancel_preserve_clipboard() {
     button(&mut h, 0x110, false);
     assert!(h.state.capture.selection.is_none());
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
 }
@@ -220,7 +220,7 @@ fn copy_failure_and_cancelled_result_do_not_replace_old_clipboard() {
     let old = seed(&mut h);
     freeze(&mut h, true);
     drag(&mut h, (100., 100.), (180., 150.));
-    let generation = h.state.capture.clipboard_generation;
+    let generation = h.state.clipboard.generation;
     h.state.capture.selection.as_mut().unwrap().phase = SelectionPhase::Copying { generation };
     h.state.handle_capture_event(CaptureEvent::EncodeFailed {
         generation,
@@ -240,7 +240,7 @@ fn copy_failure_and_cancelled_result_do_not_replace_old_clipboard() {
     events(&mut h, &receiver);
     assert!(h.state.capture.selection.is_none());
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
     freeze(&mut h, true);
@@ -251,7 +251,7 @@ fn copy_failure_and_cancelled_result_do_not_replace_old_clipboard() {
     assert!(h.state.locked);
     assert!(h.state.capture.selection.is_none());
     assert!(Arc::ptr_eq(
-        h.state.capture.clipboard_png.as_ref().unwrap(),
+        h.state.clipboard.bytes("image/png").unwrap(),
         &old
     ));
 }
@@ -326,7 +326,7 @@ fn explicit_copy_only_region_finishes_on_mouse_release() {
     ));
     events(&mut h, &receiver);
     assert!(h.state.capture.selection.is_none());
-    assert!(h.state.capture.clipboard_png.is_some());
+    assert!(h.state.clipboard.bytes("image/png").is_some());
     assert!(h.state.capture.editor_pids.is_empty());
 }
 
@@ -361,7 +361,7 @@ fn editor_waits_for_compositor_clipboard_acknowledgement() {
         drag(&mut h, (100., 100.), (180., 150.));
         h.state.annotate_screenshot();
         assert!(Arc::ptr_eq(
-            h.state.capture.clipboard_png.as_ref().unwrap(),
+            h.state.clipboard.bytes("image/png").unwrap(),
             &old
         ));
         let event = receiver.recv().unwrap();
@@ -379,14 +379,14 @@ fn editor_waits_for_compositor_clipboard_acknowledgement() {
         }
         if reject {
             assert!(Arc::ptr_eq(
-                h.state.capture.clipboard_png.as_ref().unwrap(),
+                h.state.clipboard.bytes("image/png").unwrap(),
                 &old
             ));
             assert!(std::fs::read_to_string(&marker).unwrap().contains("locked"));
         } else {
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), "published");
             assert_eq!(
-                h.state.capture.clipboard_png.as_ref().unwrap().as_ref(),
+                h.state.clipboard.bytes("image/png").unwrap().as_ref(),
                 &png
             );
         }

@@ -434,7 +434,7 @@ delegate_seat!(LingxiState);
 // ========== Data Device (Clipboard/DnD) ==========
 
 impl SelectionHandler for LingxiState {
-    type SelectionUserData = Option<std::sync::Weak<Vec<u8>>>;
+    type SelectionUserData = super::clipboard::SelectionData;
     fn send_selection(
         &mut self,
         ty: smithay::wayland::selection::SelectionTarget,
@@ -443,28 +443,22 @@ impl SelectionHandler for LingxiState {
         _seat: smithay::input::Seat<Self>,
         user_data: &Self::SelectionUserData,
     ) {
-        if ty != smithay::wayland::selection::SelectionTarget::Clipboard || mime_type != "image/png"
+        if self.locked || ty != smithay::wayland::selection::SelectionTarget::Clipboard
         {
             return;
         }
-        let Some(bytes) = user_data.as_ref().and_then(std::sync::Weak::upgrade) else {
+        let Some(item) = user_data.as_ref().and_then(std::sync::Weak::upgrade) else {
             return;
         };
-        let _ = self
-            .capture
-            .io
-            .submit(super::capture_io::Job::Bytes { fd, bytes });
+        self.clipboard.io.write(fd, item, mime_type);
     }
     fn new_selection(
         &mut self,
         ty: smithay::wayland::selection::SelectionTarget,
-        _source: Option<smithay::wayland::selection::SelectionSource>,
-        _seat: smithay::input::Seat<Self>,
+        source: Option<smithay::wayland::selection::SelectionSource>,
+        seat: smithay::input::Seat<Self>,
     ) {
-        if ty == smithay::wayland::selection::SelectionTarget::Clipboard {
-            self.capture.clipboard_generation = self.capture.clipboard_generation.wrapping_add(1);
-            self.capture.clipboard_png = None;
-        }
+        self.clipboard_changed(ty, source, seat);
     }
 }
 

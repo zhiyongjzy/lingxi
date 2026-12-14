@@ -212,8 +212,18 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
             }
         })
         .map_err(|e| io::Error::other(e.to_string()))?;
-    let (state, _, runtime) = data.runtime_parts();
+    let (state, _, _) = data.runtime_parts();
     state.capture.sender = Some(capture_sender);
+    let (clipboard_sender, clipboard_channel) =
+        smithay::reexports::calloop::channel::channel::<crate::compositor::clipboard::ClipboardEvent>();
+    handle.insert_source(clipboard_channel, |event, _, data| {
+        if let Event::Msg(message) = event {
+            let (state, _, _) = data.runtime_parts();
+            state.handle_clipboard_event(message);
+        }
+    }).map_err(|e| io::Error::other(e.to_string()))?;
+    let (state, _, runtime) = data.runtime_parts();
+    state.clipboard.sender = Some(clipboard_sender);
     let directory = std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .ok_or_else(|| io::Error::other("XDG_RUNTIME_DIR is required for control IPC"))?;
@@ -329,23 +339,31 @@ pub fn accept_client(
 ) {
     let trusted_input_method = state.input_method_policy.authorizes(&stream);
     let trusted_capture = state.capture.policy.authorizes(&stream);
+    let trusted_clipboard = !state.locked && state.clipboard.policy.authorizes(&stream);
     let ui = crate::security::peer_pid(&stream)
         .filter(|pid| state.children.iter().any(|child| child.id() == *pid))
         .and_then(|pid| state.capture.editor_pids.get(&pid).copied());
     if trusted_input_method {
         tracing::info!("authorized configured input method connection");
     }
-    if let Err(error) = display.handle().insert_client(
+    match display.handle().insert_client(
         stream,
         std::sync::Arc::new(ClientState {
             trusted_input_method,
             trusted_capture,
+            trusted_clipboard,
             ui_floating: ui.is_some(),
             ui_output: ui.flatten(),
             ..ClientState::default()
         }),
     ) {
-        tracing::warn!("client connection rejected: {error}");
+        Ok(client) if trusted_clipboard => {
+            let mut clients = state.clipboard.clients.borrow_mut();
+            clients.retain(|c| c.get_data::<ClientState>().is_some_and(|data| !data.disconnected.load(std::sync::atomic::Ordering::Acquire)));
+            clients.push(client);
+        }
+        Err(error) => tracing::warn!("client connection rejected: {error}"),
+        _ => (),
     }
 }
 

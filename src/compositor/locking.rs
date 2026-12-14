@@ -29,6 +29,7 @@ impl LingxiState {
             return;
         }
         self.locked = true;
+        self.protect_clipboard();
         self.request_cursor(smithay::input::pointer::CursorImageStatus::default_named());
         self.end_drag();
         self.ime_popup = None;

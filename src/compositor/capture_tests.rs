@@ -544,7 +544,7 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
             .png()
             .unwrap(),
     );
-    h.state.set_capture_clipboard(old.clone());
+    h.state.set_capture_clipboard(old.clone()).unwrap();
     let frozen = super::capture_ux::freeze(&mut h, true);
     let image = frozen.crop(20, 20, 640, 480).unwrap();
     super::capture_ux::drag(&mut h, (20., 20.), (660., 500.));
@@ -580,7 +580,7 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
         "owned editor uses ordinary floating placement policy"
     );
     assert!(
-        Arc::ptr_eq(h.state.capture.clipboard_png.as_ref().unwrap(), &old),
+        Arc::ptr_eq(h.state.clipboard.bytes("image/png").unwrap(), &old),
         "choosing annotation must not copy the image yet"
     );
     let origin = h.state.window_surface_origin(&editor).unwrap();
@@ -664,7 +664,7 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
     tap(&mut h, 46);
     key(&mut h, 29, false);
     settle(&mut h, &mut r, 800);
-    let marked = h.state.capture.clipboard_png.clone().unwrap();
+    let marked = h.state.clipboard.bytes("image/png").cloned().unwrap();
     assert!(
         lingxi_image::Image::from_png(&marked).unwrap().rgba != image.rgba,
         "committed CJK annotation must change exported pixels"
@@ -676,7 +676,7 @@ fn capture_editor_native_ime_gpu_and_clipboard_outlive_editor() {
         "Ctrl+C publication and editor close restore the original application"
     );
     assert_eq!(
-        h.state.capture.clipboard_png.as_ref().unwrap().as_ref(),
+        h.state.clipboard.bytes("image/png").unwrap().as_ref(),
         marked.as_ref()
     );
     h.request(Request::Create(true));

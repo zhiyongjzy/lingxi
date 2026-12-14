@@ -108,8 +108,8 @@ impl crate::compositor::LingxiState {
             Query::Config => config,
             Query::Version => json!({"protocol":VERSION,"version":env!("CARGO_PKG_VERSION")}),
             Query::State => json!({"windows":windows,"workspaces":workspaces,"outputs":outputs,
-                "focused_window":focused,"active_workspace":self.active_workspace+1,"showing_desktop":self.showing_desktop(),"locked":self.locked,"lock":self.lock_snapshot(),"config":config,
-                "capture":{"selecting":self.capture.selection.is_some(),"phase":self.capture.selection.as_ref().map(|s|s.phase.name()),"pending_screenshots":self.capture.pending.len(),"editors":self.capture.editor_pids.len(),"sessions":self.capture.protocol.sessions.len(),"pending_frames":self.capture.protocol.pending.len(),"dmabuf_device":self.capture.protocol.device,"dmabuf_formats":self.capture.protocol.formats.len(),"clipboard_image":self.capture.clipboard_png.is_some()}}),
+                "focused_window":focused,"active_workspace":self.active_workspace+1,"showing_desktop":self.showing_desktop(),"locked":self.locked,"lock":self.lock_snapshot(),"config":config,"clipboard":self.clipboard.snapshot(),
+                "capture":{"selecting":self.capture.selection.is_some(),"phase":self.capture.selection.as_ref().map(|s|s.phase.name()),"pending_screenshots":self.capture.pending.len(),"editors":self.capture.editor_pids.len(),"sessions":self.capture.protocol.sessions.len(),"pending_frames":self.capture.protocol.pending.len(),"dmabuf_device":self.capture.protocol.device,"dmabuf_formats":self.capture.protocol.formats.len(),"clipboard_image":self.clipboard.bytes("image/png").is_some()}}),
         }
     }
 }

@@ -205,9 +205,7 @@ impl FrozenSelection {
 }
 pub(crate) struct CaptureState {
     pub io: super::capture_io::Pool,
-    pub clipboard_generation: u64,
     pub editor_pids: std::collections::HashMap<u32, Option<OutputId>>,
-    pub clipboard_png: Option<Arc<Vec<u8>>>,
     pub protocol: super::capture_protocol::ProtocolState,
     pub policy: ExecutablePolicy,
     pub pending: Vec<ScreenshotRequest>,
@@ -231,8 +229,6 @@ impl CaptureState {
         });
         Self {
             io: super::capture_io::Pool::new(),
-            clipboard_generation: 0,
-            clipboard_png: None,
             editor_pids: Default::default(),
             protocol: super::capture_protocol::ProtocolState::new(display),
             policy,
@@ -243,13 +239,13 @@ impl CaptureState {
             return_focus: None,
         }
     }
-    pub fn cancel_selection(&mut self) {
+    pub fn cancel_selection(&mut self, clipboard: &mut super::clipboard::Clipboard) {
         if self
             .selection
             .as_ref()
             .is_some_and(|s| matches!(s.phase, SelectionPhase::Copying { .. }))
         {
-            self.clipboard_generation = self.clipboard_generation.wrapping_add(1);
+            clipboard.advance();
         }
         self.selection = None;
         self.pending.retain(|request| !request.region);
@@ -328,7 +324,7 @@ impl LingxiState {
         }
         self.end_input_mode();
         // A new user capture supersedes older pending outputs, including editor-free captures.
-        self.capture.clipboard_generation = self.capture.clipboard_generation.wrapping_add(1);
+        self.clipboard.advance();
         if kind == "region" {
             self.capture.return_focus = self.focused_window().and_then(|w| self.window_id(&w));
             self.cancel_pointer_gesture();
@@ -451,9 +447,8 @@ impl LingxiState {
                     self.capture_notice("Screenshot service is unavailable");
                     return;
                 };
-                self.capture.clipboard_generation =
-                    self.capture.clipboard_generation.wrapping_add(1);
-                let generation = self.capture.clipboard_generation;
+                self.clipboard.advance();
+                let generation = self.clipboard.generation;
                 let selection = self.capture.selection.as_mut().unwrap();
                 selection.phase = SelectionPhase::Copying { generation };
                 selection.revision += 1;
@@ -517,7 +512,7 @@ impl LingxiState {
                     .selection
                     .as_ref()
                     .is_some_and(|s| s.phase == SelectionPhase::Copying { generation });
-                if generation != self.capture.clipboard_generation
+                if generation != self.clipboard.generation
                     || self.locked
                     || self.input_paused
                 {
@@ -527,7 +522,13 @@ impl LingxiState {
                     }
                     return;
                 }
-                self.set_capture_clipboard(bytes);
+                if let Err(error) = self.set_capture_clipboard(bytes) {
+                    if copying {
+                        self.capture.selection.as_mut().unwrap().phase = SelectionPhase::Review;
+                    }
+                    self.capture_notice(&format!("Copy failed: {error}"));
+                    return;
+                }
                 if copying {
                     self.capture.selection = None;
                     self.end_input_mode();
@@ -540,7 +541,7 @@ impl LingxiState {
                     .selection
                     .as_ref()
                     .is_some_and(|s| s.phase == SelectionPhase::Copying { generation });
-                if generation != self.capture.clipboard_generation && !copying {
+                if generation != self.clipboard.generation && !copying {
                     return;
                 }
                 if let Some(selection) = self
@@ -555,17 +556,12 @@ impl LingxiState {
             }
             CaptureEvent::EditedClipboard { bytes, reply } => {
                 let error = if self.locked || self.input_paused {
-                    Some("Desktop is locked or paused; please retry after returning")
+                    Some("Desktop is locked or paused; please retry after returning".to_string())
                 } else {
-                    None
+                    self.set_capture_clipboard(bytes).err()
                 };
-                if error.is_none() {
-                    self.capture.clipboard_generation =
-                        self.capture.clipboard_generation.wrapping_add(1);
-                    self.set_capture_clipboard(bytes);
-                }
                 if let Some(socket) = reply {
-                    let bytes = Arc::new(lingxi_image::clipboard_reply(error.map_or(Ok(()), Err)));
+                    let bytes = Arc::new(lingxi_image::clipboard_reply(error.as_deref().map_or(Ok(()), Err)));
                     if let Err(error) = self
                         .capture
                         .io
@@ -662,10 +658,10 @@ impl LingxiState {
             return;
         };
         let image = Arc::new(image);
-        self.capture.clipboard_generation = self.capture.clipboard_generation.wrapping_add(1);
+        self.clipboard.advance();
         if let Err(error) = self.capture.io.submit(super::capture_io::Job::Encode {
             image: image.clone(),
-            generation: self.capture.clipboard_generation,
+            generation: self.clipboard.generation,
             sender: sender.clone(),
         }) {
             self.show_notice(&error);
@@ -774,15 +770,11 @@ impl LingxiState {
         }
         Ok(())
     }
-    pub(crate) fn set_capture_clipboard(&mut self, png: Arc<Vec<u8>>) {
-        self.capture.clipboard_png = Some(png.clone());
-        smithay::wayland::selection::data_device::set_data_device_selection(
-            &self.display_handle,
-            &self.seat,
-            vec!["image/png".into()],
-            Some(Arc::downgrade(&png)),
-        );
+    pub(crate) fn set_capture_clipboard(&mut self, png: Arc<Vec<u8>>) -> Result<(), String> {
+        self.clipboard.advance();
+        self.publish_clipboard_png(png)?;
         self.show_notice("已复制截图");
+        Ok(())
     }
     pub(crate) fn restore_capture_focus(&mut self) {
         if self.locked || self.input_paused {

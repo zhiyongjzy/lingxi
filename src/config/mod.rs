@@ -24,6 +24,8 @@ pub struct LingxiConfig {
     #[serde(default)]
     pub capture: CaptureConfig,
     #[serde(default)]
+    pub clipboard: ClipboardConfig,
+    #[serde(default)]
     pub wallpaper: wallpaper::WallpaperConfig,
     #[serde(default)]
     pub outputs: Vec<outputs::OutputConfig>,
@@ -59,6 +61,13 @@ pub struct CaptureConfig {
     pub trusted_executables: Vec<String>,
     /// Empty selects lingxi-screenshot next to this compositor's executable.
     pub editor: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize, Clone, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct ClipboardConfig {
+    /// Privileged data-control clients; standard focused copy/paste needs no grant.
+    pub trusted_executables: Vec<String>,
 }
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
@@ -212,6 +221,7 @@ impl Default for LingxiConfig {
             input_method: InputMethodConfig::default(),
             lock: LockConfig::default(),
             capture: CaptureConfig::default(),
+            clipboard: ClipboardConfig::default(),
             wallpaper: wallpaper::WallpaperConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
@@ -463,6 +473,10 @@ impl LingxiConfig {
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        crate::security::ExecutablePolicy::from_paths(
+            &self.clipboard.trusted_executables,
+            "clipboard.trusted_executables",
+        )?;
         crate::security::ExecutablePolicy::from_paths(
             &self.capture.trusted_executables,
             "capture.trusted_executables",

@@ -154,6 +154,9 @@ Super+Alt+L 通过统一控制器启动可配置的标准锁屏客户端，默�
 [飞白自动启动](INPUT-METHOD.md#随灵犀自动启动)。飞白代码及 GNOME/IBus 逻辑保持原样。
 DMA-BUF 只在渲染器成功导入后接受。
 
+剪贴板统一保留最后一项文字/图片内容，来源退出后仍可粘贴；后台工具可通过
+配置授权使用 ext/wlr data-control。使用方式、限制和锁屏行为见 [剪贴板](CLIPBOARD.md)。
+
 ## 配置
 
 `~/.config/lingxi/lingxi.toml`:

@@ -4,6 +4,8 @@ mod activation;
 pub(crate) mod capture;
 pub(crate) mod capture_io;
 pub(crate) mod capture_protocol;
+pub(crate) mod clipboard;
+mod clipboard_io;
 mod configuration;
 pub mod cursor;
 mod desktop_view;
@@ -70,6 +72,9 @@ pub use workspace::{ManagedWindow, WindowId, Workspace};
 /// 合成器全局状态
 pub struct LingxiState {
     pub(crate) capture: capture::CaptureState,
+    pub(crate) clipboard: clipboard::Clipboard,
+    pub(crate) ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
+    pub(crate) wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
     // === Smithay 协议状态 ===
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -178,6 +183,7 @@ pub struct ClientState {
     pub(crate) ui_floating: bool,
     pub(crate) ui_output: Option<outputs::OutputId>,
     pub(crate) trusted_capture: bool,
+    pub(crate) trusted_clipboard: bool,
     pub(crate) trusted_input_method: bool,
     pub(crate) trusted_lock: bool,
     pub(crate) wake: Option<LoopSignal>,
@@ -209,6 +215,13 @@ impl LingxiState {
         let mut seat_state = SeatState::new();
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
+        let clipboard = clipboard::Clipboard::new(&config.clipboard);
+        let ext_data_control_state = smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+            &dh, Some(&primary_selection_state), clipboard::trusted,
+        );
+        let wlr_data_control_state = smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+            &dh, Some(&primary_selection_state), clipboard::trusted,
+        );
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -270,6 +283,9 @@ impl LingxiState {
         Self {
             compositor_state,
             capture,
+            clipboard,
+            ext_data_control_state,
+            wlr_data_control_state,
             xdg_shell_state,
             shm_state,
             seat_state,

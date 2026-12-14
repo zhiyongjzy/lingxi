@@ -12,6 +12,9 @@ impl LingxiState {
         mut config: LingxiConfig,
     ) -> Result<PreparedConfig, String> {
         config.validate()?;
+        if config.clipboard != self.config.clipboard {
+            return Err("clipboard authorization changes require restarting Lingxi".into());
+        }
         if config.capture.trusted_executables != self.config.capture.trusted_executables {
             return Err("capture authorization changes require restarting Lingxi".into());
         }

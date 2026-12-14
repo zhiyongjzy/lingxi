@@ -85,7 +85,7 @@ impl LingxiState {
         self.controls.mru.insert(0, id);
     }
     pub(crate) fn end_input_mode(&mut self) {
-        self.capture.cancel_selection();
+        self.capture.cancel_selection(&mut self.clipboard);
         let changed = self.controls.mode != Mode::Normal || !self.controls.resize_status.is_empty();
         self.controls.mode = Mode::Normal;
         self.restore_capture_focus();

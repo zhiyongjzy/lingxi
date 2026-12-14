@@ -4,6 +4,8 @@
 mod capture;
 #[path = "capture_ux_tests.rs"]
 mod capture_ux;
+#[path = "clipboard_tests.rs"]
+mod clipboard;
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
 #[path = "desktop_view_tests.rs"]
@@ -104,6 +106,13 @@ enum Request {
     Sync,
     ReadClipboard,
     ReadClipboardAs(String),
+    CopyClipboard(Arc<clipboard::Payload>),
+    ClearClipboard,
+    DropClipboardSources,
+    BindDataControl(bool),
+    ReadDataControl(bool, String),
+    CopyDataControl(bool, Arc<clipboard::Payload>),
+    ClearDataControl(bool),
     Stop,
 }
 
@@ -320,6 +329,8 @@ struct TestClient {
     want_text: bool,
     activation_token: Option<String>,
     clipboard_offer: Option<wl_data_offer::WlDataOffer>,
+    ext_clipboard_offer: Option<wayland_protocols::ext::data_control::v1::client::ext_data_control_offer_v1::ExtDataControlOfferV1>,
+    wlr_clipboard_offer: Option<wayland_protocols_wlr::data_control::v1::client::zwlr_data_control_offer_v1::ZwlrDataControlOfferV1>,
 }
 #[derive(Default)]
 struct ProtocolEvents {
@@ -802,6 +813,11 @@ impl Harness {
             let data_manager: wl_data_device_manager::WlDataDeviceManager =
                 globals.bind(&qh, 1..=3, ()).unwrap();
             let _data_device = data_manager.get_data_device(&seat, &qh, ());
+            let mut clipboard_sources = Vec::new();
+            let mut ext_data_control = None;
+            let mut wlr_data_control = None;
+            let mut ext_sources = Vec::new();
+            let mut wlr_sources = Vec::new();
             let _keyboard = seat.get_keyboard(&qh, ());
             let pointer = seat.get_pointer(&qh, ());
             let cursor_manager: wp_cursor_shape_manager_v1::WpCursorShapeManagerV1 =
@@ -840,6 +856,63 @@ impl Harness {
             reply.send(0).unwrap();
             while let Ok(request) = receiver.recv() {
                 let id = match request {
+                    Request::CopyClipboard(payload) => {
+                        let source = data_manager.create_data_source(&qh, payload.clone());
+                        for mime in payload.formats.keys() { source.offer(mime.clone()); }
+                        _data_device.set_selection(Some(&source), client.events.lock().unwrap().input_serial);
+                        clipboard_sources.push(source);
+                        0
+                    }
+                    Request::ClearClipboard => { _data_device.set_selection(None, 0); 0 }
+                    Request::DropClipboardSources => {
+                        for source in clipboard_sources.drain(..) { source.destroy(); }
+                        0
+                    }
+                    Request::BindDataControl(ext) => {
+                        if ext {
+                            let manager: clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+                            ext_data_control = Some(manager.get_data_device(&seat, &qh, ()));
+                        } else {
+                            let manager: clipboard::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1 = globals.bind(&qh, 1..=2, ()).unwrap();
+                            wlr_data_control = Some(manager.get_data_device(&seat, &qh, ()));
+                        }
+                        0
+                    }
+                    Request::ReadDataControl(ext, mime) => {
+                        use std::{io::Read, os::fd::AsFd};
+                        queue.roundtrip(&mut client).unwrap();
+                        let (mut input, output) = UnixStream::pair().unwrap();
+                        input.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                        if ext { client.ext_clipboard_offer.as_ref().unwrap().receive(mime, output.as_fd()); }
+                        else { client.wlr_clipboard_offer.as_ref().unwrap().receive(mime, output.as_fd()); }
+                        drop(output);
+                        queue.roundtrip(&mut client).unwrap();
+                        let mut bytes = Vec::new();
+                        input.read_to_end(&mut bytes).unwrap();
+                        client.events.lock().unwrap().clipboard_copies.push(bytes);
+                        0
+                    }
+                    Request::CopyDataControl(ext, payload) => {
+                        if ext {
+                            let manager: clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
+                            let source = manager.create_data_source(&qh, payload.clone());
+                            for mime in payload.formats.keys() { source.offer(mime.clone()); }
+                            ext_data_control.as_ref().unwrap().set_selection(Some(&source));
+                            ext_sources.push(source);
+                        } else {
+                            let manager: clipboard::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1 = globals.bind(&qh, 1..=2, ()).unwrap();
+                            let source = manager.create_data_source(&qh, payload.clone());
+                            for mime in payload.formats.keys() { source.offer(mime.clone()); }
+                            wlr_data_control.as_ref().unwrap().set_selection(Some(&source));
+                            wlr_sources.push(source);
+                        }
+                        0
+                    }
+                    Request::ClearDataControl(ext) => {
+                        if ext { ext_data_control.as_ref().unwrap().set_selection(None); }
+                        else { wlr_data_control.as_ref().unwrap().set_selection(None); }
+                        0
+                    }
                     request @ (Request::ReadClipboard | Request::ReadClipboardAs(_)) => {
                         use std::io::Read;
                         use std::os::fd::AsFd;
@@ -1238,7 +1311,11 @@ impl Harness {
                         name
                     }
                     Request::Sync => 0,
-                    Request::Stop => break,
+                    Request::Stop => {
+                        drop(ext_data_control);
+                        drop(wlr_data_control);
+                        break;
+                    }
                 };
                 // Include configure acknowledgements in the synchronization point.
                 queue.roundtrip(&mut client).unwrap();
@@ -2672,10 +2749,13 @@ fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
             .to_string_lossy()
             .into_owned(),
     ];
+    config.clipboard.trusted_executables = config.input_method.trusted_executables.clone();
     let mut h = Harness::with_config(config);
     for interface in [
         "zwp_input_method_manager_v2",
         "zwp_virtual_keyboard_manager_v1",
+        "ext_data_control_manager_v1",
+        "zwlr_data_control_manager_v1",
     ] {
         let name = h.global_names[interface];
         let (server, client) = UnixStream::pair().unwrap();
@@ -2702,7 +2782,7 @@ fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
                         &qh,
                         (),
                     );
-            } else {
+            } else if interface == "zwp_virtual_keyboard_manager_v1" {
                 globals
                     .registry()
                     .bind::<zwp_virtual_keyboard_manager_v1::ZwpVirtualKeyboardManagerV1, _, _>(
@@ -2711,6 +2791,10 @@ fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
                         &qh,
                         (),
                     );
+            } else if interface == "ext_data_control_manager_v1" {
+                globals.registry().bind::<clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1, _, _>(name, 1, &qh, ());
+            } else {
+                globals.registry().bind::<clipboard::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1, _, _>(name, 2, &qh, ());
             }
             sender
                 .send(queue.roundtrip(&mut TestClient::default()).is_err())

@@ -21,10 +21,6 @@ pub(crate) enum Job {
         image: Arc<Image>,
         sender: Sender<CaptureEvent>,
     },
-    Bytes {
-        fd: OwnedFd,
-        bytes: Arc<Vec<u8>>,
-    },
     Reply {
         socket: Arc<std::os::unix::net::UnixStream>,
         bytes: Arc<Vec<u8>>,
@@ -79,11 +75,6 @@ impl Pool {
                                         let _ = sender.send(CaptureEvent::Notice(format!(
                                             "图片传递失败：{e}"
                                         )));
-                                    }
-                                }
-                                Job::Bytes { fd, bytes } => {
-                                    if let Ok(mut writer) = DeadlineWriter::new(fd) {
-                                        let _ = writer.write_all(&bytes);
                                     }
                                 }
                                 Job::Reply { socket, bytes } => {
