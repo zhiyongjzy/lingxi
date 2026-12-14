@@ -369,6 +369,7 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn cycle_mru(&mut self, forward: bool) {
+        self.leave_show_desktop();
         self.controls.mode = Mode::Normal;
         self.controls.resize_status.clear();
         if self.controls.switcher.is_none() {
@@ -839,6 +840,7 @@ impl LingxiState {
                         "resize-mode" => "Adjust window width / height".into(),
                         "fullscreen" => "Toggle fullscreen".into(),
                         "floating" => "Toggle floating".into(),
+                        "show-desktop" => "Show desktop / restore windows".into(),
                         "workspace" => format!("Go to workspace {arg}"),
                         "movetoworkspace" => format!("Send window to workspace {arg}"),
                         "lock" => "Lock screen".into(),

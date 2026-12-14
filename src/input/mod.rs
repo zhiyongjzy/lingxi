@@ -36,6 +36,7 @@ pub enum Action {
     SwapPrev,
     ToggleFullscreen,
     ToggleFloating,
+    ToggleShowDesktop,
     ResizeMode,
     ResizeBy(f64, f64),
     Workspace(usize),
@@ -65,6 +66,7 @@ impl Action {
             "lock" => no_arg(Self::Lock),
             "fullscreen" => no_arg(Self::ToggleFullscreen),
             "floating" => no_arg(Self::ToggleFloating),
+            "show-desktop" => no_arg(Self::ToggleShowDesktop),
             "resize-mode" => no_arg(Self::ResizeMode),
             "help" => no_arg(Self::Help),
             "reload" => no_arg(Self::ReloadConfig),
@@ -139,7 +141,7 @@ impl LingxiState {
             surface
         };
         if let Some(window) = surface.as_ref().and_then(|s| self.surface_window(s)) {
-            if !self.is_visible(&window) {
+            if !self.is_presented(&window) {
                 return;
             }
             self.workspaces[self.active_workspace].last_focus = Some(window);
@@ -199,7 +201,7 @@ impl LingxiState {
         let owner = surface
             .as_ref()
             .and_then(|surface| self.surface_window(surface))
-            .filter(|window| self.is_visible(window));
+            .filter(|window| self.is_presented(window));
         if let Some(window) = &owner {
             let output = self.window_output_id(window);
             self.focused_output = output;
@@ -638,6 +640,7 @@ impl LingxiState {
             Action::Move(dir) => self.move_direction(dir),
             Action::FocusNext => self.cycle_mru(true),
             Action::FocusPrev => self.cycle_mru(false),
+            Action::ToggleShowDesktop => self.toggle_show_desktop(),
             Action::SwapNext => self.swap_focused(true),
             Action::SwapPrev => self.swap_focused(false),
             Action::ToggleFullscreen => {
@@ -713,6 +716,7 @@ impl LingxiState {
         if cmd.trim().is_empty() {
             return;
         }
+        self.leave_show_desktop();
         let Some(socket) = &self.wayland_socket else {
             tracing::warn!("child launch attempted before socket setup");
             return;
@@ -1185,7 +1189,7 @@ impl LingxiState {
         }
         for top in [true, false] {
             if !top {
-                for window in self.visible_windows() {
+                for window in self.presented_windows() {
                     let Some(origin) = self.window_surface_origin(&window) else {
                         continue;
                     };

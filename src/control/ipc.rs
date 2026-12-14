@@ -28,6 +28,7 @@ const MAX_REPLY: usize = 1_048_576;
 const CLIENT_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(crate) enum PendingCommand {
+    ShowDesktop,
     Query(Query),
     Lock,
     Screenshot {
@@ -495,6 +496,8 @@ impl Worker {
                             Err("Screenshot options require the screenshot command".into())
                         } else if request.command == "lock" {
                             Ok(PendingCommand::Lock)
+                        } else if request.command == "show-desktop" {
+                            Ok(PendingCommand::ShowDesktop)
                         } else if request.command == "reload" {
                             Ok(PendingCommand::Reload(self.load()))
                         } else {

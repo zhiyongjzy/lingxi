@@ -5,7 +5,8 @@
 
 | 操作 | 按键 |
 | --- | --- |
-| 打开终端 / 应用启动器 | Super+Enter / Super+D |
+| 打开终端 / 应用启动器 | Super+Enter / Super+A |
+| 显示桌面 / 恢复窗口 | Super+D，按一次显示，再按一次恢复 |
 | 向左、下、上、右切焦点 | Super+H/J/K/L；方向键也可用 |
 | 平铺窗口与该方向邻居交换；浮动窗口移动 50px | Super+Shift+H/J/K/L 或方向键 |
 | 进入宽高调整模式 | Super+R |
@@ -55,7 +56,7 @@ action = "unbind"
 完全自定义时，在配置开头、任何 `[section]` 前设置 `clear_default_binds = true`。
 重复的自定义键位、无效动作或参数会报错。
 可用动作是 `exec`、`close`、`quit`、`focus`、`move`、`mru`、`resize-mode`、
-`fullscreen`、`floating`、`workspace`、`movetoworkspace`、`lock`、`help`、
+`fullscreen`、`floating`、`show-desktop`、`workspace`、`movetoworkspace`、`lock`、`help`、
 `pointer-move`、`pointer-resize`、`screenshot`。截图参数为 `region/screen/window`；`unbind` 仅用于删除默认项。
 `focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
 工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
@@ -107,6 +108,10 @@ cd /home/jzy/code/lingxi-hjkl-20261130
 
 
 ## 配置重载
+
+显示桌面暂时隐藏当前工作区在所有屏幕上的普通窗口，保留布局、浮动位置和全屏状态。
+再次按快捷键恢复原焦点；启动应用、Alt+Tab 或切换工作区会退出桌面状态。
+配置热重载、显示器变化保持桌面状态。详见 [显示桌面与壁纸操作](docs/show-desktop.md)。
 
 选定的 TOML 文件保存后自动重载；失败保留已应用配置，窗口和工作区保留。手动调用 `lingxi msg reload`，用 `lingxi msg config` 查看修订号/最近错误。也可以自行配置 `Super+Shift+C` 的 `reload` 动作；现有焦点、调整模式和退出键位继续使用原定义。输入法授权和实验锁屏开关属于启动期设置，修改需重新启动。
 

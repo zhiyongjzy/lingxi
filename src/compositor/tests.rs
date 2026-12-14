@@ -6,6 +6,8 @@ mod capture;
 mod capture_ux;
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "desktop_view_tests.rs"]
+mod desktop_view;
 #[path = "firefox_tests.rs"]
 mod firefox;
 #[path = "foreign_dialog_tests.rs"]

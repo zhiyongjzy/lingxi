@@ -55,7 +55,7 @@ impl crate::compositor::LingxiState {
             json!({"id":record.id.0,"title":title,"app_id":app_id,
                 "workspace":record.workspace+1,"output_id":record.output.map(|id|id.0),
                 "parent_id":record.policy.parent.map(|id|id.0),"mapped":record.mapped,
-                "visible":self.is_visible(&record.window),"focused":focused==Some(record.id.0),
+                "visible":self.is_presented(&record.window),"focused":focused==Some(record.id.0),
                 "floating":record.policy.floating,"maximized":record.policy.maximized,
                 "fullscreen":self.window_layout(&record.window).is_some_and(|layout| layout.fullscreen.as_ref()==Some(&record.window)),
                 "geometry":geometry.map(|g|json!({"x":g.loc.x,"y":g.loc.y,"width":g.size.w,"height":g.size.h}))})
@@ -108,7 +108,7 @@ impl crate::compositor::LingxiState {
             Query::Config => config,
             Query::Version => json!({"protocol":VERSION,"version":env!("CARGO_PKG_VERSION")}),
             Query::State => json!({"windows":windows,"workspaces":workspaces,"outputs":outputs,
-                "focused_window":focused,"active_workspace":self.active_workspace+1,"locked":self.locked,"lock":self.lock_snapshot(),"config":config,
+                "focused_window":focused,"active_workspace":self.active_workspace+1,"showing_desktop":self.showing_desktop(),"locked":self.locked,"lock":self.lock_snapshot(),"config":config,
                 "capture":{"selecting":self.capture.selection.is_some(),"phase":self.capture.selection.as_ref().map(|s|s.phase.name()),"pending_screenshots":self.capture.pending.len(),"editors":self.capture.editor_pids.len(),"sessions":self.capture.protocol.sessions.len(),"pending_frames":self.capture.protocol.pending.len(),"dmabuf_device":self.capture.protocol.device,"dmabuf_formats":self.capture.protocol.formats.len(),"clipboard_image":self.capture.clipboard_png.is_some()}}),
         }
     }

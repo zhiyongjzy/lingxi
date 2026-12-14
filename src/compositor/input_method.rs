@@ -91,7 +91,7 @@ impl LingxiState {
         let parent = popup.get_parent()?;
         let base = if let Some(window) = self
             .window_for_surface(&parent.surface)
-            .filter(|w| self.is_visible(w))
+            .filter(|w| self.is_presented(w))
         {
             self.window_surface_origin(&window)?
         } else {

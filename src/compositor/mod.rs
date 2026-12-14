@@ -6,6 +6,7 @@ pub(crate) mod capture_io;
 pub(crate) mod capture_protocol;
 mod configuration;
 pub mod cursor;
+mod desktop_view;
 pub mod focus;
 mod foreign;
 pub(crate) mod geometry;
@@ -143,6 +144,7 @@ pub struct LingxiState {
     pub animations: AnimationManager,
     pub scene_cache: crate::renderer::scene::SceneCache,
     pub(crate) wallpapers: wallpaper::Wallpapers,
+    pub(crate) desktop_view: Option<desktop_view::DesktopView>,
     // === 工作区 ===
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
@@ -314,6 +316,7 @@ impl LingxiState {
             animations,
             scene_cache: crate::renderer::scene::SceneCache::new(),
             wallpapers: wallpaper::Wallpapers::default(),
+            desktop_view: None,
             workspaces,
             active_workspace: 0,
             next_window_id: 0,
@@ -408,7 +411,8 @@ impl LingxiState {
             && self.parent_chain_visible(window)
     }
 
-    /// Top-to-bottom window order, shared by rendering and pointer hit testing.
+    /// Top-to-bottom workspace order. `presented_windows` additionally applies
+    /// transient desktop visibility for rendering, hit testing and callbacks.
     pub fn visible_windows(&self) -> Vec<Window> {
         if self.locked || self.outputs.active_ids().is_empty() {
             return Vec::new();
@@ -479,6 +483,7 @@ impl LingxiState {
             self.relayout();
             return;
         }
+        self.leave_show_desktop();
         let area = self.usable_area_for(output);
         self.space
             .map_element(window.clone(), (area.x as i32, area.y as i32), false);
@@ -583,6 +588,13 @@ impl LingxiState {
     }
 
     pub fn restore_workspace_focus(&mut self) {
+        if self.showing_desktop() {
+            self.set_keyboard_focus_with_selection(
+                None,
+                smithay::utils::SERIAL_COUNTER.next_serial(),
+            );
+            return;
+        }
         let output = self.current_output_id();
         let target = self.workspaces[self.active_workspace]
             .last_focus
@@ -1074,12 +1086,16 @@ impl LingxiState {
         let keyboard = self.seat.get_keyboard()?;
         let focus_surface = keyboard.current_focus()?;
         self.surface_window(&focus_surface)
-            .filter(|w| self.is_visible(w))
+            .filter(|w| self.is_presented(w))
     }
 
     /// Switch to workspace N (0-based index)
     pub fn switch_workspace(&mut self, target: usize) {
-        if self.locked || target >= self.workspaces.len() || target == self.active_workspace {
+        if self.locked || target >= self.workspaces.len() {
+            return;
+        }
+        self.leave_show_desktop();
+        if target == self.active_workspace {
             return;
         }
         self.needs_render = true;

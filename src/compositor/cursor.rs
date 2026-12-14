@@ -47,6 +47,9 @@ impl LingxiState {
         if self.controls.mode == Mode::Capture {
             return CursorImageStatus::Named(self.capture_cursor_icon());
         }
+        if self.showing_desktop() && self.pointer_projection.is_none() {
+            return CursorImageStatus::default_named();
+        }
         if let Some(gesture) = &self.controls.gesture {
             return CursorImageStatus::Named(match gesture.kind {
                 GestureKind::Move => CursorIcon::Grabbing,

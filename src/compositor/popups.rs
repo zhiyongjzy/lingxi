@@ -70,7 +70,7 @@ impl LingxiState {
             return false;
         }
         if let Some(window) = self.window_for_surface(root) {
-            return self.is_visible(&window);
+            return self.is_presented(&window);
         }
         self.space.outputs().any(|output| {
             layer_map_for_output(output)

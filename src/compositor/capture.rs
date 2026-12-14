@@ -49,6 +49,11 @@ impl CaptureSource {
             }
             Self::Window(id, surface) => {
                 let window = state.window_by_id(*id)?;
+                if state.showing_desktop()
+                    && state.workspace_of(&window) == Some(state.active_workspace)
+                {
+                    return None;
+                }
                 if window.wl_surface().as_deref() != Some(surface) {
                     return None;
                 }

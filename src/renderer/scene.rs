@@ -318,7 +318,7 @@ fn build_scene_for(
         state.config.decoration.shadow_offset_y,
     );
 
-    let ordered = state.visible_windows();
+    let ordered = state.presented_windows();
 
     for (draw_idx, window) in ordered.iter().enumerate() {
         let loc = state.space.element_location(window).unwrap_or_default();
@@ -594,7 +594,7 @@ fn callback_roots(
         }
         return roots;
     }
-    for window in state.visible_windows() {
+    for window in state.presented_windows() {
         let primary = state
             .space
             .element_bbox(&window)

@@ -119,6 +119,68 @@ fn pixel(image: &lingxi_image::Image, x: usize, y: usize) -> [u8; 4] {
 }
 
 #[test]
+#[ignore = "requires readable GPU render node; no physical display or input seat"]
+fn show_desktop_gpu_screen_capture_hides_windows_and_restores_without_damage() {
+    let mut r = renderer();
+    let mut h = Harness::new();
+    h.state.config.wallpaper.color = [0.1, 0.2, 0.3];
+    h.state.refresh_wallpapers(false);
+    let id = h.request(Request::Create(true));
+    h.request(Request::Paint(id, [200, 80, 20, 255]));
+    let window = h.window(id);
+    let out = h.state.primary_output().unwrap().clone();
+    wallpaper::prepare(&mut r, &mut h.state);
+    let source = super::super::capture::CaptureSource::Output(
+        h.state.outputs.output_id(&out).unwrap(),
+        out.clone(),
+    );
+    let (before, _) =
+        crate::renderer::capture::screenshot(&mut r, &None, &h.state, &source, false, [0.; 4])
+            .unwrap();
+    assert!(before.rgba.chunks_exact(4).any(|p| p == [20, 80, 200, 255]));
+    h.state
+        .apply_action(crate::input::Action::ToggleShowDesktop);
+    let elements = scene::build_scene(&mut r, &None, &h.state, &out, false);
+    let root = smithay::backend::renderer::element::Id::from_wayland_resource(
+        window.toplevel().unwrap().wl_surface(),
+    );
+    assert!(elements.iter().all(|e| e.id() != &root));
+    let (desktop, _) =
+        crate::renderer::capture::screenshot(&mut r, &None, &h.state, &source, false, [0.; 4])
+            .unwrap();
+    assert!(
+        desktop.rgba.chunks_exact(4).all(|p| p[0].abs_diff(26) <= 1
+            && p[1].abs_diff(51) <= 1
+            && p[2].abs_diff(77) <= 1
+            && p[3] == 255),
+        "unexpected desktop pixel: {:?}",
+        &desktop.rgba[..4]
+    );
+    let content = scene::build_scene_content(&mut r, &None, &h.state, &out, false);
+    assert!(content.iter().all(|e| e.id() != &root));
+    let size = out.current_mode().unwrap().size;
+    let mut target: GlesTexture = r
+        .create_buffer(Fourcc::Abgr8888, (size.w, size.h).into())
+        .unwrap();
+    let mut tracker = OutputDamageTracker::from_output(&out);
+    for age in [0, 1] {
+        let elements = scene::build_scene(&mut r, &None, &h.state, &out, false);
+        let mut frame = r.bind(&mut target).unwrap();
+        let result = tracker
+            .render_output(&mut r, &mut frame, age, &elements, [0.; 4])
+            .unwrap();
+        assert_eq!(result.damage.is_some(), age == 0);
+    }
+    h.state
+        .apply_action(crate::input::Action::ToggleShowDesktop);
+    let (restored, _) =
+        crate::renderer::capture::screenshot(&mut r, &None, &h.state, &source, false, [0.; 4])
+            .unwrap();
+    assert_eq!(before.rgba, restored.rgba);
+    h.state.validate_model().unwrap();
+}
+
+#[test]
 #[ignore = "requires a readable GPU render node; run explicitly over SSH"]
 fn native_wallpaper_gpu_modes_capture_lock_and_context_recovery() {
     let files = super::super::wallpaper_loader::tests::Samples::new();

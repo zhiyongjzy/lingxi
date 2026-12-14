@@ -30,7 +30,7 @@ pub enum Command {
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
-       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|screenshot
+       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|show-desktop|screenshot
 Screenshot options: --kind region|screen|window [--target ID] [--no-edit] [--cursor]
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
@@ -160,7 +160,7 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
             }
             "--help" | "-h" => return Ok(Command::Help),
             "state" | "windows" | "workspaces" | "outputs" | "focused-window" | "config"
-            | "version" | "reload" | "lock" | "screenshot" => {
+            | "version" | "reload" | "lock" | "show-desktop" | "screenshot" => {
                 if command.replace(arg).is_some() {
                     return Err("Choose one IPC command".into());
                 }

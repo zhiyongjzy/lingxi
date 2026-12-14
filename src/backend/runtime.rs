@@ -174,6 +174,11 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
         if let Event::Msg(pending)=event {
             let reloading=matches!(&pending.command,crate::control::ipc::PendingCommand::Reload(_));
             let result=match pending.command {
+                crate::control::ipc::PendingCommand::ShowDesktop => {
+                    let (state,_,_) = data.runtime_parts();
+                    state.control_command(crate::control::Command::Action(crate::input::Action::ToggleShowDesktop));
+                    Ok(serde_json::json!({"showing_desktop":state.showing_desktop()}))
+                }
                 crate::control::ipc::PendingCommand::Query(query) => {
                     let (state,_,_)=data.runtime_parts();
                     Ok(state.control_command(crate::control::Command::Query(query)))

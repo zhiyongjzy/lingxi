@@ -233,7 +233,8 @@ fn default_binds() -> Vec<KeyBind> {
         })
     };
     add("Super+Return", "exec", Some("alacritty"));
-    add("Super+D", "exec", Some("fuzzel"));
+    add("Super+A", "exec", Some("fuzzel"));
+    add("Super+D", "show-desktop", None);
     add("Print", "screenshot", Some("region"));
     add("Alt+Print", "screenshot", Some("window"));
     add("Alt+Sys_Req", "screenshot", Some("window"));
