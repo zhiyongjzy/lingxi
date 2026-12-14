@@ -161,6 +161,22 @@ DMA-BUF 只在渲染器成功导入后接受。
 
 `~/.config/lingxi/lingxi.toml`:
 
+N100 日常启动使用仓库中的 [正式配置 lingxi.toml](lingxi.toml)，包含飞白授权、
+后台剪贴板工具授权、当前壁纸和已准备的锁屏客户端路径：
+
+```sh
+cd /home/jzy/code/lingxi
+./target/release/lingxi --check-config --config lingxi.toml
+./target/release/lingxi --drm --session --config lingxi.toml
+```
+
+该配置按 N100 的 `jzy` 用户路径填写；换机器时修改相应绝对路径。飞白沿用
+`~/.config/lingxi/autostart.sh` 自启动，启动命令不加 `--no-autostart`。
+锁屏运行文件位于 Git 忽略的 `.runtime-deps/hyprlock/`，不随源码提交；新机器
+需要准备客户端或将配置改为已安装的 Hyprlock 路径，参见 [锁屏说明](SESSION-LOCK.md)。
+图片保留在 Pictures 中，仓库只记录路径。直接指定 `--config` 不覆盖现有用户配置；
+也可以自行复制为 `~/.config/lingxi/lingxi.toml`，之后省略 `--config`。
+
 未知字段、错误的快捷键和参数现在会报错。旧配置中尚未实现的
 `layout.default_layout` 和 `layout.master_ratio` 应删除；更新后的完整例子是
 [lingxi.example.toml](lingxi.example.toml)。

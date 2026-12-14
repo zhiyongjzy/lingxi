@@ -39,7 +39,7 @@ cp scripts/autostart.example.sh ~/.config/lingxi/autostart.sh
 chmod +x ~/.config/lingxi/autostart.sh
 ```
 
-已有脚本时，将飞白启动部分合入现有脚本，保留壁纸和通知等设置。
+已有脚本时，将飞白启动部分合入现有脚本。当前最小脚本只启动飞白；壁纸由灵犀内置处理。
 例子默认启动 `$HOME/code/feibai/target/release/feibai`，必须与授权配置指向同一
 实际二进制。按 Wayland display 加进程锁，避免重复执行脚本时再次启动飞白；
 锁随进程结束释放，残留的锁文件不会阻止下一次启动。
@@ -49,7 +49,7 @@ chmod +x ~/.config/lingxi/autostart.sh
 
 ```sh
 cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.feibai-n100.toml
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 脚本明确使用 `XDG_CURRENT_DESKTOP=Lingxi`，清除外层 `WAYLAND_SOCKET` 和
@@ -64,17 +64,18 @@ cd /home/jzy/code/lingxi
 
 ## N100 试用
 
-独立新版目录：`/home/jzy/code/lingxi-hjkl-20261130`。
-`lingxi.feibai-n100.toml` 已包含当前飞白二进制路径，其余配置沿用示例配置。
+主仓库：`/home/jzy/code/lingxi`。
+[正式配置 lingxi.toml](lingxi.toml) 包含当前飞白路径、剪贴板授权、壁纸和锁屏设置。
 
 自行结束旧会话后，从可用本地 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi-hjkl-20261130
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
-用 Super+Enter 打开终端，在终端里独立启动飞白：
+已有自启动脚本时飞白会自动启动；调试时可加 `--no-autostart`，再用 Super+Enter
+打开终端，独立启动飞白：
 
 ```sh
 /home/jzy/code/feibai/target/release/feibai

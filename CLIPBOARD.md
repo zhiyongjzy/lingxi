@@ -47,6 +47,9 @@ Alacritty 通常使用 Ctrl+Shift+C / Ctrl+Shift+V。截图的复制入口保持
 trusted_executables = ["/usr/bin/wl-copy", "/usr/bin/wl-paste"]
 ```
 
+N100 的 [正式配置 lingxi.toml](lingxi.toml) 已填写这两个路径，可直接指定
+`--config lingxi.toml` 使用。
+
 每个路径必须是已存在的可执行文件。授权使用内核提供的连接凭据、同用户 UID
 和可执行文件的设备号/inode；不依赖进程名称、窗口标题或 app_id。其他剪贴板
 工具可按同样方式添加自己的可执行文件。

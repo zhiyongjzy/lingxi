@@ -1,0 +1,101 @@
+# 灵犀正式配置：N100 / jzy
+# 从 /home/jzy/code/lingxi 启动：
+#   ./target/release/lingxi --check-config --config lingxi.toml
+#   ./target/release/lingxi --drm --session --config lingxi.toml
+# 可复制到 ~/.config/lingxi/lingxi.toml，之后启动时省略 --config。
+# 换机器或用户名时，修改飞白、壁纸及锁屏客户端的绝对路径。
+# 图片保存在 Pictures 中；仓库只记录路径，不包含图片文件。
+
+# 使用程序维护的默认快捷键；不复制整套键位，避免随版本更新失效。
+# Super+A 启动器；Super+D 显示桌面/恢复；Super+Enter 终端。
+# Super+H/J/K/L 或方向键切焦点；加 Shift 移动/交换窗口。
+# Super+R 调整模式；Super+Alt+L 锁屏；Super+F1 查看键位。
+# Print 区域截图；Alt+Print 窗口截图；Ctrl+Print 屏幕截图。
+# 键盘的 Print 若为副功能，需同时按 Fn。
+clear_default_binds = false
+
+[general]
+border_size = 2
+gaps_inner = 5
+gaps_outer = 10
+cursor_size = 24
+active_border_color = [0.0, 0.9, 0.8, 1.0]
+inactive_border_color = [0.3, 0.3, 0.3, 1.0]
+
+[animations]
+enabled = true
+window_open_ms = 200
+window_close_ms = 150
+workspace_switch_ms = 300
+
+[layout]
+split_ratio = 0.5
+
+[decoration]
+rounding = 10
+shadow_enabled = true
+shadow_range = 15
+shadow_color = [0.0, 0.0, 0.0, 0.5]
+shadow_offset_x = 0.0
+shadow_offset_y = 4.0
+
+[input]
+resize_step = 10
+move_step = 50
+repeat_delay_ms = 350
+repeat_rate = 25
+experimental_internal_lock = false
+
+[input_method]
+# 授权飞白使用 input-method-v2 / virtual-keyboard-v1。
+# 自启动由 ~/.config/lingxi/autostart.sh 执行，沿用已有的飞白启动脚本。
+# 本表只负责授权；启动命令中的 --no-autostart 会禁用该脚本。
+trusted_executables = ["/home/jzy/code/feibai/target/release/feibai"]
+
+[clipboard]
+# 允许这两个工具在后台读写、监听剪贴板，无需临时获取窗口焦点。
+# 普通应用的复制粘贴、截图复制及最后一项内容保留，无需额外授权。
+trusted_executables = ["/usr/bin/wl-copy", "/usr/bin/wl-paste"]
+
+[wallpaper]
+enabled = true
+path = "/home/jzy/Pictures/Wallpapers/Mercedes-Benz/1600_II_26C0366_017.jpg"
+mode = "fill"
+color = [0.15, 0.15, 0.15]
+
+[capture]
+# 空 editor 使用灵犀可执行文件旁的 lingxi-screenshot。
+editor = []
+# 普通截图不需要此授权；接入 Portal 时再添加其实际可执行文件。
+trusted_executables = []
+
+[lock]
+# 使用 N100 已准备并验证的独立 Hyprlock 客户端，运行文件位于 Git 忽略目录。
+# 系统正式安装 Hyprlock 后，可将第一个参数改为 /usr/bin/hyprlock。
+command = [
+    "/home/jzy/code/lingxi/.runtime-deps/hyprlock/bin/lingxi-hyprlock",
+    "--config", "{default-config}",
+    "--grace", "0",
+    "--immediate-render", "--no-fade-in",
+]
+# 明确使用 N100 已有的 PAM 策略；不创建或修改 /etc/pam.d 文件。
+pam_service = "login"
+restart_limit = 2
+startup_timeout_ms = 10000
+
+# 不固定显示器名称、分辨率或连接口，使用已连接显示器的首选模式。
+# 需要指定缩放/位置时，先通过 lingxi msg outputs 查询名称，再添加：
+# [[outputs]]
+# name = "HDMI-A-1"
+# scale = 1.0
+# transform = "normal"
+# position = [0, 0]
+
+# 个别快捷键可覆盖默认值；所有 [[binds]] 都是根级数组表。
+# [[binds]]
+# keys = "Super+Return"
+# action = "exec"
+# arg = "alacritty"
+
+# 一般设置可热重载：lingxi msg reload。
+# input_method / clipboard / capture 的授权变化需要重启灵犀。
