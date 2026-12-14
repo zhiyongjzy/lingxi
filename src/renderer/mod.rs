@@ -11,6 +11,7 @@ pub mod cursor;
 pub mod elements;
 pub mod scene;
 pub mod shaders;
+pub(crate) mod wallpaper;
 
 /// 渲染特效参数
 pub struct RenderEffects {

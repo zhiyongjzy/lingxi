@@ -12,6 +12,7 @@ resolver = "3"
 
 [dependencies]
 lingxi-image = { path = "crates/lingxi-image" }
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Smithay: Wayland compositor framework
 smithay = { version = "0.7", default-features = false, features = [
     "backend_drm",

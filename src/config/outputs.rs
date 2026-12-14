@@ -22,6 +22,8 @@ pub struct OutputConfig {
     pub transform: OutputTransform,
     #[serde(default)]
     pub position: Option<[i32; 2]>,
+    #[serde(default)]
+    pub wallpaper: Option<super::wallpaper::WallpaperOverride>,
 }
 fn enabled() -> bool {
     true

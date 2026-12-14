@@ -275,6 +275,7 @@ impl LingxiState {
         self.clear_pointer_focus();
         self.reconcile_window_outputs();
         self.scene_cache.retain_outputs(&self.outputs.active_ids());
+        self.refresh_wallpapers(false);
         self.focused_output = self.current_output_id();
         if let Some(point) = self.project_pointer(self.pointer_location) {
             self.pointer_location = point;

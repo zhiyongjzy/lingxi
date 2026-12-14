@@ -27,6 +27,7 @@ use crate::renderer::shaders::LingxiShaders;
 /// Stable identities let the damage tracker recognize unchanged decorations.
 pub struct SceneCache {
     pub(crate) cursor: std::cell::RefCell<super::cursor::CursorThemeCache>,
+    pub(crate) wallpaper: super::wallpaper::WallpaperCache,
     hud: std::cell::RefCell<std::collections::HashMap<OutputId, crate::renderer::hud::HudCache>>,
     font: Option<crate::renderer::hud::Font>,
     lock_ids: [Id; 32],
@@ -54,6 +55,7 @@ impl SceneCache {
     pub fn new() -> Self {
         Self {
             cursor: std::cell::RefCell::new(super::cursor::CursorThemeCache::default()),
+            wallpaper: super::wallpaper::WallpaperCache::default(),
             hud: std::cell::RefCell::new(std::collections::HashMap::new()),
             font: crate::renderer::hud::Font::load(),
             lock_ids: std::array::from_fn(|_| Id::new()),
@@ -439,6 +441,7 @@ fn build_scene_for(
 
     // --- 下层 layer (Bottom/Background) ---
     push_layer_surfaces(renderer, output, &mut elements, false);
+    super::wallpaper::push(state, output, output_id, &mut elements);
 
     elements
 }

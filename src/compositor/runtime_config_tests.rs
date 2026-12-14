@@ -79,6 +79,7 @@ fn virtual_output_reload_is_complete_and_invalid_mode_keeps_previous_state() {
     };
     let mut config = backend.h.state.config.clone();
     config.outputs = vec![OutputConfig {
+        wallpaper: None,
         name: "test".into(),
         enabled: true,
         mode: None,

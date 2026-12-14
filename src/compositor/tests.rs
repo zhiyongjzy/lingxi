@@ -18,6 +18,8 @@ mod output_lifecycle;
 mod runtime_config;
 #[path = "runtime_frame_tests.rs"]
 mod runtime_frame;
+#[path = "wallpaper_scene_tests.rs"]
+mod wallpaper_scene;
 #[path = "window_policy_tests.rs"]
 mod window_policy;
 use super::*;

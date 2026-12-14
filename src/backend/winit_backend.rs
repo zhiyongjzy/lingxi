@@ -135,6 +135,7 @@ pub fn run(config: crate::config::LingxiConfig) {
         }
         data.core.state.validate_dmabuf_imports(backend.renderer());
         data.core.state.pre_render_tick();
+        crate::renderer::wallpaper::prepare(backend.renderer(), &mut data.core.state);
         crate::renderer::capture::process(
             backend.renderer(),
             &shaders,

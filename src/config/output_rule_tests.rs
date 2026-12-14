@@ -25,6 +25,7 @@ fn rule(name: &str, scale: f64, position: Option<[i32; 2]>) -> OutputConfig {
         scale,
         transform: OutputTransform::Normal,
         position,
+        wallpaper: None,
     }
 }
 

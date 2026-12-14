@@ -1205,6 +1205,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1455,6 +1457,7 @@ name = "lingxi"
 version = "0.1.0"
 dependencies = [
  "calloop 0.14.4",
+ "image",
  "libc",
  "lingxi-image",
  "pam-sys",

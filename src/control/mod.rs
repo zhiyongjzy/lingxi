@@ -86,8 +86,18 @@ impl crate::compositor::LingxiState {
             }))).collect();
         }
         outputs.sort_by_key(|o| o["key"].as_str().unwrap_or("").to_owned());
+        for output in &mut outputs {
+            output["wallpaper"] = output["id"]
+                .as_u64()
+                .map(|id| {
+                    self.wallpapers
+                        .snapshot(crate::compositor::outputs::OutputId(id))
+                })
+                .unwrap_or(Value::Null);
+        }
         let config = json!({"revision":self.control.revision,"path":self.config.source_path,
-            "last_error":self.control.last_error,"output_error":self.control.output_error,"socket":self.control.socket});
+            "last_error":self.control.last_error,"output_error":self.control.output_error,"socket":self.control.socket,
+            "wallpaper":self.config.wallpaper});
         match query {
             Query::Windows => json!(windows),
             Query::Workspaces => json!(workspaces),

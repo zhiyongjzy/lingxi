@@ -20,6 +20,13 @@ workspace_switch_ms = 300
 [layout]
 split_ratio = 0.5
 
+[wallpaper]
+# 内置 PNG/JPEG 静态壁纸；绝对路径，可热重载。未设置图片时使用纯色背景。
+# path = "/home/you/Pictures/wallpaper.jpg"
+mode = "fill" # fill / fit / center / stretch
+color = [0.15, 0.15, 0.15] # RGB，不透明；透明图片和 fit 留白也使用此颜色
+# enabled = false # 禁用图片，保留纯色
+
 [decoration]
 # 圆角半径 (px)，设为 0 关闭圆角
 rounding = 10

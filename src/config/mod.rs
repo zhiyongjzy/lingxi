@@ -2,6 +2,7 @@
 
 use serde::Deserialize;
 pub mod outputs;
+pub mod wallpaper;
 
 #[derive(Debug, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -22,6 +23,8 @@ pub struct LingxiConfig {
     pub lock: LockConfig,
     #[serde(default)]
     pub capture: CaptureConfig,
+    #[serde(default)]
+    pub wallpaper: wallpaper::WallpaperConfig,
     #[serde(default)]
     pub outputs: Vec<outputs::OutputConfig>,
     #[serde(default)]
@@ -209,6 +212,7 @@ impl Default for LingxiConfig {
             input_method: InputMethodConfig::default(),
             lock: LockConfig::default(),
             capture: CaptureConfig::default(),
+            wallpaper: wallpaper::WallpaperConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
             binds: default_binds(),
@@ -480,6 +484,21 @@ impl LingxiConfig {
             return Err("layout.split_ratio must be between 0.1 and 0.9".into());
         }
         outputs::validate_rules(&self.outputs)?;
+        self.wallpaper.validate()?;
+        let mut paths = std::collections::HashSet::new();
+        if let Some(path) = self.wallpaper.image_path() {
+            paths.insert(path.clone());
+        }
+        for output in &self.outputs {
+            let wallpaper = self.wallpaper.with_override(output.wallpaper.as_ref());
+            wallpaper.validate()?;
+            if let Some(path) = wallpaper.image_path() {
+                paths.insert(path.clone());
+            }
+        }
+        if paths.len() > 8 {
+            return Err("At most 8 distinct wallpaper paths are supported".into());
+        }
         if self.lock.command.is_empty()
             || self.lock.command.len() > 64
             || self

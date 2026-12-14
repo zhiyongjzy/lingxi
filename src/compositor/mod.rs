@@ -22,6 +22,8 @@ mod test_input;
 #[cfg(test)]
 mod tests;
 mod virtual_keyboard;
+pub(crate) mod wallpaper;
+mod wallpaper_loader;
 pub mod window;
 mod window_policy;
 mod workspace;
@@ -140,6 +142,7 @@ pub struct LingxiState {
     // === 动画 & 布局 ===
     pub animations: AnimationManager,
     pub scene_cache: crate::renderer::scene::SceneCache,
+    pub(crate) wallpapers: wallpaper::Wallpapers,
     // === 工作区 ===
     pub workspaces: Vec<Workspace>,
     pub active_workspace: usize,
@@ -310,6 +313,7 @@ impl LingxiState {
             drag_offset: (0.0, 0.0),
             animations,
             scene_cache: crate::renderer::scene::SceneCache::new(),
+            wallpapers: wallpaper::Wallpapers::default(),
             workspaces,
             active_workspace: 0,
             next_window_id: 0,
@@ -899,6 +903,7 @@ impl LingxiState {
     /// winit 与 drm 两个后端主循环共用, 避免重复 (架构 F).
     /// 注: dispatch_clients/flush 与 event_loop.dispatch 的顺序两后端刻意不同, 不在此统一.
     pub fn pre_render_tick(&mut self) {
+        self.wallpapers.poll();
         self.outputs
             .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();

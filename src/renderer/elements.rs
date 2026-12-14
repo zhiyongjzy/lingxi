@@ -186,5 +186,6 @@ smithay::backend::renderer::element::render_elements! {
     Solid = smithay::backend::renderer::element::solid::SolidColorRenderElement,
     Memory = smithay::backend::renderer::element::memory::MemoryRenderBufferRenderElement<GlesRenderer>,
     CaptureImage = CaptureImageElement,
+    Wallpaper = super::wallpaper::WallpaperElement,
     Shadow = PixelShaderElement,
 }

@@ -380,6 +380,9 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
             }
         }
         data.state.pre_render_tick();
+        if data.lifecycle.can_render() {
+            crate::renderer::wallpaper::prepare(&mut data.renderer, &mut data.state);
+        }
         crate::renderer::capture::process(
             &mut data.renderer,
             &data.shaders,

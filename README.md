@@ -183,6 +183,10 @@ blur_size = 8
 shadow_enabled = true
 ```
 
+内置静态壁纸支持 PNG/JPEG、四种显示方式、每屏覆盖和配置热重载，无需额外壁纸进程。
+壁纸绑定屏幕，跨工作区保持不变；加载失败保留上一张正常图片。配置与验证见
+[内置壁纸](docs/native-wallpaper.md)。
+
 ## License
 
 MIT

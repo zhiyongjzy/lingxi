@@ -95,6 +95,7 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     while !data.state.shutdown_requested {
         data.state.validate_dmabuf_imports(&mut renderer);
         data.state.pre_render_tick();
+        crate::renderer::wallpaper::prepare(&mut renderer, &mut data.state);
         crate::renderer::capture::process(
             &mut renderer,
             &shaders,

@@ -49,6 +49,7 @@ impl LingxiState {
         }
         self.keybinds = prepared.binds;
         self.config = prepared.config;
+        self.refresh_wallpapers(true);
         self.animations.duration = if self.config.animations.enabled {
             Duration::from_millis(self.config.animations.window_open_ms)
         } else {
