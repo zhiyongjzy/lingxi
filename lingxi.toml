@@ -44,7 +44,6 @@ resize_step = 10
 move_step = 50
 repeat_delay_ms = 350
 repeat_rate = 25
-experimental_internal_lock = false
 
 [input_method]
 # 授权飞白使用 input-method-v2 / virtual-keyboard-v1。
@@ -71,7 +70,6 @@ trusted_executables = []
 
 [lock]
 # 内置锁屏界面，提交密码时按需启动本程序的认证子进程。
-backend = "native"
 pam_service = "login"
 auth_timeout_ms = 30000
 background = "wallpaper" # wallpaper / solid

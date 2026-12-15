@@ -221,7 +221,7 @@ pub(crate) fn push(
         elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
             dim,
             coordinates.local_rectangle_to_physical(Rectangle::from_size(coordinates.rect.size)),
-            state.session_lock.epoch as usize,
+            state.lock_outputs.epoch as usize,
             [0., 0., 0., alpha],
             Kind::Unspecified,
         )));
@@ -229,9 +229,9 @@ pub(crate) fn push(
     }
     // This base is present even if fonts, image decoding or the UI buffer fail.
     elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-        state.scene_cache.lock_ids.last().unwrap().clone(),
+        state.scene_cache.lock_id.clone(),
         coordinates.local_rectangle_to_physical(Rectangle::from_size(coordinates.rect.size)),
-        state.session_lock.epoch as usize,
+        state.lock_outputs.epoch as usize,
         [0.094, 0.11, 0.14, 1.],
         Kind::Unspecified,
     )));

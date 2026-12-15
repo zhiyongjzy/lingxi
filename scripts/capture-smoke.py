@@ -50,7 +50,7 @@ def main():
     try:
         wlr = prefix / "libexec/xdg-desktop-portal-wlr"
         config = artifact / "lingxi.toml"
-        base_config = "[input]\nexperimental_internal_lock=true\n[capture]\ntrusted_executables = [" + json.dumps(str(wlr)) + "]\n"
+        base_config = "[capture]\ntrusted_executables = [" + json.dumps(str(wlr)) + "]\n"
         config.write_text(base_config)
         host = start("lingxi", [str(args.binary.resolve()), "--headless", "--no-autostart", "--config", str(config)], subprocess.PIPE)
         if not select.select([host.stdout], [], [], 12)[0]:

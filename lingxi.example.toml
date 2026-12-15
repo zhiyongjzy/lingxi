@@ -47,11 +47,9 @@ move_step = 50
 repeat_delay_ms = 350
 repeat_rate = 25
 # 内部锁屏尚未通过实机认证、VT 和挂起恢复验收，默认不启用
-experimental_internal_lock = false
 
 [lock]
 # 内置锁屏界面，提交密码时按需启动本程序的认证子进程。
-backend = "native"
 pam_service = "login"
 auth_timeout_ms = 30000
 background = "wallpaper" # wallpaper / solid

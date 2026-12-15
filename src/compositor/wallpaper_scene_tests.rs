@@ -374,12 +374,4 @@ fn native_wallpaper_gpu_modes_capture_lock_and_context_recovery() {
     assert!((background[1] as i32 - 22).abs() <= 2);
     assert!((background[2] as i32 - 11).abs() <= 2);
     assert_eq!(background[3], 255);
-    h.state.locked = false;
-    h.state.session_lock.active = true;
-    let locked = scene::build_scene_content(&mut replacement, &None, &h.state, &out, false);
-    assert!(
-        locked
-            .iter()
-            .all(|e| e.id() != &h.state.wallpapers.bindings[&id].image_id)
-    );
 }

@@ -181,8 +181,7 @@ impl LingxiState {
         let pressed = self.controls.pressed.drain().collect::<Vec<_>>();
         if let Some(kb) = self.seat.get_keyboard() {
             for key in pressed {
-                let intercepted = (self.locked && !self.session_lock.active)
-                    || self.controls.consumed.contains(&key);
+                let intercepted = self.locked || self.controls.consumed.contains(&key);
                 kb.input(
                     self,
                     key,

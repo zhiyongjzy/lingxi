@@ -38,11 +38,7 @@ impl LingxiState {
     }
     pub fn effective_cursor(&self) -> CursorImageStatus {
         if self.locked {
-            return if self.session_lock.active {
-                CursorImageStatus::default_named()
-            } else {
-                CursorImageStatus::Hidden
-            };
+            return CursorImageStatus::Hidden;
         }
         if self.controls.mode == Mode::Capture {
             return CursorImageStatus::Named(self.capture_cursor_icon());

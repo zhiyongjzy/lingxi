@@ -472,8 +472,8 @@ cd /home/jzy/code/lingxi-keybindings-20261130
 New exit shortcut: **Super+Shift+E**, then release modifiers and press Enter.
 Esc or clicking cancels. **Super+R** enters width/height adjustment, **Super+F1** shows
 help. See [KEYBINDINGS.md](KEYBINDINGS.md) for all bindings and migration instructions.
-Internal locking now requires explicit `input.experimental_internal_lock` opt-in;
-Super+L otherwise reports that locking is not enabled. Physical acceptance remains pending.
+This is a historical release record. Current main uses native locking via Super+Alt+L;
+see [NATIVE-LOCK.md](NATIVE-LOCK.md) for configuration and physical acceptance.
 
 ## Previous stabilization verification
 
@@ -592,7 +592,7 @@ VT transitions, reconnects or locking. No display-manager session entry is insta
 - Multi-monitor geometry, scale/HiDPI, connector allocation and hotplug.
 - Window-size animation is not yet rendered as interpolation of client content.
   Close-animation settings remain reserved because closing snapshots are absent.
-- External session-lock presentation/ownership and authorized input methods;
+- Native lock presentation/output coverage and authorized input methods;
   XWayland, screencopy/portals, IPC and config reload.
 - Browser/terminal/clipboard/menu interactions and several hours of continuous use.
 

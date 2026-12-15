@@ -60,9 +60,6 @@ fn startup_only_rejection_preserves_config_bindings_model_and_revision() {
     config.general.gaps_outer = 77;
     config.input_method.trusted_executables = vec!["/usr/bin/true".into()];
     assert!(h.state.prepare_config(config).is_err());
-    let mut config = original.clone();
-    config.input.experimental_internal_lock = true;
-    assert!(h.state.prepare_config(config).is_err());
     assert_eq!(h.state.config, original);
     assert!(Arc::ptr_eq(&h.state.keybinds, &bindings));
     assert_eq!(h.state.control.revision, 0);

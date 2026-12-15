@@ -100,7 +100,7 @@ src/
 ## 开发
 
 Smithay 直接使用 crates.io 的 0.7 版本，由 Cargo.lock 固定具体版本。
-使用普通 Cargo 构建，无额外源码准备步骤。锁屏协议的已知上游限制见 [SESSION-LOCK.md](SESSION-LOCK.md)。
+使用普通 Cargo 构建，无额外源码准备步骤。锁屏使用内置界面和按需启动的认证进程，见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
 
 ```bash
 # 在已有桌面中嵌套运行，使用隔离配置，不启动个人桌面服务
@@ -146,11 +146,8 @@ N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修�
 
 Super+Alt+L 默认打开 [灵犀内置锁屏](NATIVE-LOCK.md)，复用壁纸，提交密码时才启动
 同一个程序的认证子进程。系统 PAM 服务和超时可配置，认证失败、崩溃或过期结果保持锁定。
-可显式选择外部标准锁屏客户端。协议仅对
-控制器拥有的连接开放，灵犀负责全部输出覆盖、输入隔离和客户端崩溃后的保护与恢复。
-原版 Smithay 0.7 下已完成 192 项回归与真实 hyprlock/swaylock 发布版离屏试验，另有三项已知上游限制保留为 ignored；用户密码、多屏热插拔、TTY/挂起及
-笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。
-旧 `input.experimental_internal_lock = true` 作为兼容配置识别，新的配置使用 `lock.backend`。
+灵犀负责全部输出覆盖、输入隔离和认证进程异常后的保护。锁屏只有内置实现，
+配置保留 PAM 服务、认证超时和背景选项；实际多屏、TTY/挂起和笔记本仍需实机验收。
 `input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
 默认白名单为空；输入法保持独立进程，可通过用户自启动脚本随灵犀启动，见
 [飞白自动启动](INPUT-METHOD.md#随灵犀自动启动)。飞白代码及 GNOME/IBus 逻辑保持原样。
@@ -174,7 +171,7 @@ cd /home/jzy/code/lingxi
 
 该配置按 N100 的 `jzy` 用户路径填写；换机器时修改相应绝对路径。飞白沿用
 `~/.config/lingxi/autostart.sh` 自启动，启动命令不加 `--no-autostart`。
-默认内置锁屏无需准备 Hyprlock 运行文件，参见 [内置锁屏说明](NATIVE-LOCK.md)。
+锁屏无需准备额外客户端运行文件，参见 [内置锁屏说明](NATIVE-LOCK.md)。
 图片保留在 Pictures 中，仓库只记录路径。直接指定 `--config` 不覆盖现有用户配置；
 也可以自行复制为 `~/.config/lingxi/lingxi.toml`，之后省略 `--config`。
 

@@ -83,8 +83,53 @@ impl Drop for NativeLock {
     }
 }
 impl LingxiState {
+    pub(crate) fn request_lock(&mut self) -> Result<(), String> {
+        if !std::path::Path::new("/etc/pam.d")
+            .join(&self.config.lock.pam_service)
+            .is_file()
+        {
+            let error = format!(
+                "PAM service /etc/pam.d/{} is missing",
+                self.config.lock.pam_service
+            );
+            self.native_lock.error = Some(error.clone());
+            tracing::warn!(%error, "Lock request failed");
+            return Err(error);
+        }
+        self.begin_internal_lock();
+        Ok(())
+    }
+    pub(crate) fn lock_snapshot(&self) -> serde_json::Value {
+        let ready = if self.locked {
+            let view = self.scene_cache.native_lock.borrow();
+            self.outputs
+                .active_ids()
+                .into_iter()
+                .filter(|id| view.ready(*id))
+                .map(|id| id.0)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let phase = if !self.locked {
+            "unlocked"
+        } else if self.native_lock.busy() {
+            "authenticating"
+        } else if self.lock_outputs.confirmed {
+            "locked"
+        } else {
+            "locking"
+        };
+        serde_json::json!({
+            "backend": "native", "phase": phase, "epoch": self.lock_outputs.epoch,
+            "protected": self.locked, "confirmed": self.lock_outputs.confirmed,
+            "client_pid": null, "auth_pid": self.native_lock.auth.as_ref().map(|a| a.pid()),
+            "last_error": self.native_lock.error,
+            "ready_outputs": ready, "covered_outputs": self.lock_outputs.covered_outputs(),
+        })
+    }
     pub(crate) fn native_lock_active(&self) -> bool {
-        self.locked && !self.session_lock.active
+        self.locked
     }
     pub fn begin_internal_lock(&mut self) {
         if self.locked {
@@ -93,7 +138,7 @@ impl LingxiState {
         self.native_lock.cancel();
         self.native_lock.error = None;
         self.native_lock.clock_deadline = None;
-        self.session_lock.begin_native();
+        self.lock_outputs.begin();
         self.protect_session();
         self.sync_lock_outputs();
         self.refresh_native_lock_keyboard();
@@ -115,7 +160,7 @@ impl LingxiState {
     pub fn submit_password(&mut self) {
         if !self.native_lock_active()
             || self.outputs.active_ids().is_empty()
-            || !self.session_lock.confirmed
+            || !self.lock_outputs.confirmed
             || self.input_paused
             || self.native_lock.busy()
         {
@@ -130,7 +175,7 @@ impl LingxiState {
         let password = std::mem::take(&mut self.native_lock.password);
         self.native_lock.serial = self.native_lock.serial.wrapping_add(1);
         let attempt = Attempt {
-            epoch: self.session_lock.epoch,
+            epoch: self.lock_outputs.epoch,
             serial: self.native_lock.serial,
         };
         match Process::spawn(
@@ -190,7 +235,7 @@ impl LingxiState {
     ) {
         if !self.native_lock_active()
             || self.input_paused
-            || attempt.epoch != self.session_lock.epoch
+            || attempt.epoch != self.lock_outputs.epoch
             || self.native_lock.expected != Some(attempt)
         {
             return;
@@ -212,7 +257,7 @@ impl LingxiState {
                     }
                 }
                 self.locked = false;
-                self.session_lock.finish_native();
+                self.lock_outputs.finish();
                 self.native_lock.error = None;
                 self.native_lock.clock_deadline = None;
                 self.relayout();
@@ -234,7 +279,7 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn native_lock_lines(&self) -> Vec<String> {
-        let state = if !self.session_lock.confirmed {
+        let state = if !self.lock_outputs.confirmed {
             "Securing displays..."
         } else if self.native_lock.busy() {
             "Checking password..."
@@ -268,7 +313,7 @@ impl LingxiState {
     #[cfg(test)]
     pub(crate) fn test_native_authentication(&mut self, result: Result<(), String>) {
         let attempt = Attempt {
-            epoch: self.session_lock.epoch,
+            epoch: self.lock_outputs.epoch,
             serial: self.native_lock.serial + 1,
         };
         self.native_lock.serial = attempt.serial;

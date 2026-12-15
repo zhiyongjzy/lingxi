@@ -1,4 +1,4 @@
-//! Shared protection boundary for native and external lock presentation.
+//! Native lock protection boundary for input, windows, capture and selections.
 use super::LingxiState;
 impl LingxiState {
     pub(crate) fn protect_session(&mut self) {

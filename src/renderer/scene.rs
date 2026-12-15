@@ -30,7 +30,7 @@ pub struct SceneCache {
     pub(crate) wallpaper: super::wallpaper::WallpaperCache,
     hud: std::cell::RefCell<std::collections::HashMap<OutputId, crate::renderer::hud::HudCache>>,
     pub(crate) font: Option<crate::renderer::hud::Font>,
-    pub(crate) lock_ids: [Id; 32],
+    pub(crate) lock_id: Id,
     pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
     focus_ids: [Id; 12],
     shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
@@ -59,7 +59,7 @@ impl SceneCache {
             wallpaper: super::wallpaper::WallpaperCache::default(),
             hud: std::cell::RefCell::new(std::collections::HashMap::new()),
             font: crate::renderer::hud::Font::load(),
-            lock_ids: std::array::from_fn(|_| Id::new()),
+            lock_id: Id::new(),
             native_lock: Default::default(),
             focus_ids: std::array::from_fn(|_| Id::new()),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
@@ -121,34 +121,6 @@ fn build_scene_for(
     let Some(output_id) = state.outputs.output_id(output) else {
         return elements;
     };
-
-    if state.session_lock.active {
-        if draw_cursor {
-            super::cursor::push_cursor(renderer, state, output, &mut elements);
-        }
-        if let Some(surface) = state.lock_surface(output) {
-            elements.extend(
-                render_elements_from_surface_tree(
-                    renderer,
-                    surface.wl_surface(),
-                    (0, 0),
-                    coordinates.scale,
-                    1.0,
-                    Kind::Unspecified,
-                )
-                .into_iter()
-                .map(LingxiRenderElement::Surface),
-            );
-        }
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            state.scene_cache.lock_ids.last().unwrap().clone(),
-            coordinates.local_rectangle_to_physical(Rectangle::from_size(coordinates.rect.size)),
-            state.session_lock.epoch as usize,
-            [0.094, 0.11, 0.14, 1.0],
-            Kind::Unspecified,
-        )));
-        return elements;
-    }
 
     if state.native_lock_active() {
         super::lock::push(
@@ -507,9 +479,6 @@ fn callback_roots(
     use smithay::desktop::PopupManager;
     let mut roots = Vec::new();
     if state.locked {
-        if let Some(surface) = state.lock_surface(output) {
-            roots.push(surface.wl_surface().clone());
-        }
         return roots;
     }
     for window in state.presented_windows() {

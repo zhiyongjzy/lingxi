@@ -33,7 +33,7 @@ def main():
     image = artifact / "generated-wallpaper.png"
     png(image)
     config = artifact / "lingxi.toml"
-    config.write_text('[lock]\nbackend="native"\npam_service="login"\nbackground="wallpaper"\nbackground_dim=0.55\n[wallpaper]\npath=' + json.dumps(str(image)) + '\nmode="fill"\n')
+    config.write_text('[lock]\npam_service="login"\nbackground="wallpaper"\nbackground_dim=0.55\n[wallpaper]\npath=' + json.dumps(str(image)) + '\nmode="fill"\n')
     env = os.environ.copy()
     for key in ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "LINGXI_SOCKET", "DBUS_SESSION_BUS_ADDRESS"]:
         env.pop(key, None)

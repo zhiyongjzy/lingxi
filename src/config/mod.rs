@@ -2,7 +2,7 @@
 
 use serde::Deserialize;
 pub mod lock;
-pub use lock::{LockBackend, LockConfig};
+pub use lock::LockConfig;
 pub mod outputs;
 pub mod wallpaper;
 
@@ -80,8 +80,6 @@ pub struct InputConfig {
     pub move_step: u32,
     pub repeat_delay_ms: u64,
     pub repeat_rate: u32,
-    /// Internal PAM lock has not passed physical recovery acceptance.
-    pub experimental_internal_lock: bool,
 }
 impl Default for InputConfig {
     fn default() -> Self {
@@ -90,7 +88,6 @@ impl Default for InputConfig {
             move_step: 50,
             repeat_delay_ms: 350,
             repeat_rate: 25,
-            experimental_internal_lock: false,
         }
     }
 }

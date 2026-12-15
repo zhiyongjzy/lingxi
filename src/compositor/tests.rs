@@ -1673,8 +1673,7 @@ fn floating_visibility_raise_and_retile_use_consistent_geometry() {
 }
 
 #[test]
-fn lock_refuses_protocol_unlock_and_new_client_focus() {
-    use smithay::wayland::session_lock::SessionLockHandler;
+fn native_lock_refuses_new_client_focus_and_untrusted_globals() {
     let mut h = Harness::new();
     h.request(Request::Create(true));
     h.state.begin_internal_lock();
@@ -1682,7 +1681,6 @@ fn lock_refuses_protocol_unlock_and_new_client_focus() {
     assert!(h.state.visible_windows().is_empty());
     h.request(Request::Create(true));
     assert_eq!(h.focus_id(), None);
-    h.state.unlock();
     assert!(h.state.locked);
     h.state.switch_workspace(1);
     assert_eq!(h.state.active_workspace, 0);
@@ -2134,7 +2132,7 @@ fn help_and_quit_cancel_active_drag_and_default_native_lock_protects() {
     key(&mut h, 56, false);
     key(&mut h, 125, false);
     assert!(h.state.native_lock_active());
-    assert!(!h.state.session_lock.confirmed);
+    assert!(!h.state.lock_outputs.confirmed);
     assert!(h.state.native_lock.auth.is_none());
     h.state.execute_action(Action::Quit);
     button(&mut h, 0x110, true);

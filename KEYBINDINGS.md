@@ -67,12 +67,10 @@ resize_step = 10
 move_step = 50
 repeat_delay_ms = 350
 repeat_rate = 25
-experimental_internal_lock = false
 ```
 
-Super+Alt+L 默认启动可配置的标准锁屏客户端（hyprlock）；准备要求、状态查询和
-异常恢复见 [SESSION-LOCK.md](SESSION-LOCK.md)。锁屏客户端失败后，同一快捷键可重试。
-只有显式启用 `experimental_internal_lock` 才选择旧内部锁屏路径。
+Super+Alt+L 打开灵犀内置锁屏，按 Enter 提交密码时才启动认证进程；
+状态查询和异常处理见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。认证失败或超时后保持锁定，可重新输入密码。
 Super+L 用于向右切焦点。实机密码认证、TTY 和挂起恢复仍需分别确认。
 
 Super+Alt+L 保留 L 的 Lock 含义，同时给高频的 HJKL 导航保留短组合键。

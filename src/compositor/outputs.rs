@@ -65,16 +65,6 @@ impl OutputRegistry {
             .find(|entry| &entry.output == output)
             .map(|entry| entry.id)
     }
-    /// Bound wl_output objects can outlive logical retirement. This lookup is
-    /// for protocol association only; rendering and input use active outputs.
-    pub(crate) fn protocol_output_id(&self, output: &Output) -> Option<OutputId> {
-        self.output_id(output).or_else(|| {
-            self.retired
-                .iter()
-                .find(|(entry, _)| &entry.output == output)
-                .map(|(entry, _)| entry.id)
-        })
-    }
     pub fn primary_id(&self) -> Option<OutputId> {
         self.primary
     }

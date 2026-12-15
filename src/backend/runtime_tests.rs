@@ -111,7 +111,7 @@ fn completed_worker_wakes_authentication_without_a_poll_timer() {
     let mut data = data(&event_loop);
     data.state.begin_internal_lock();
     let attempt = crate::auth::process::Attempt {
-        epoch: data.state.session_lock.epoch,
+        epoch: data.state.lock_outputs.epoch,
         serial: 1,
     };
     data.state.native_lock.expected = Some(attempt);

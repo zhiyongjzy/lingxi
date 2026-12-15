@@ -3,8 +3,8 @@
 use smithay::{
     delegate_compositor, delegate_cursor_shape, delegate_data_device,
     delegate_input_method_manager, delegate_layer_shell, delegate_output,
-    delegate_primary_selection, delegate_seat, delegate_session_lock, delegate_shm,
-    delegate_text_input_manager, delegate_xdg_decoration, delegate_xdg_shell,
+    delegate_primary_selection, delegate_seat, delegate_shm, delegate_text_input_manager,
+    delegate_xdg_decoration, delegate_xdg_shell,
     desktop::{LayerSurface as DesktopLayerSurface, Window, layer_map_for_output},
     input::{Seat, SeatHandler, SeatState},
     reexports::wayland_server::{
@@ -443,8 +443,7 @@ impl SelectionHandler for LingxiState {
         _seat: smithay::input::Seat<Self>,
         user_data: &Self::SelectionUserData,
     ) {
-        if self.locked || ty != smithay::wayland::selection::SelectionTarget::Clipboard
-        {
+        if self.locked || ty != smithay::wayland::selection::SelectionTarget::Clipboard {
             return;
         }
         let Some(item) = user_data.as_ref().and_then(std::sync::Weak::upgrade) else {
@@ -653,31 +652,3 @@ impl Dispatch<ZwpVirtualKeyboardV1, VirtualKeyboardUserData<Self>> for LingxiSta
         state.virtual_keyboards.remove(resource);
     }
 }
-
-// The standard Smithay 0.7 dispatcher owns protocol handling. The controller's
-// input/scene protection and trusted-connection policy remain compositor policy.
-
-use smithay::reexports::wayland_server::protocol::wl_output::WlOutput;
-use smithay::wayland::session_lock::{LockSurface, SessionLockHandler, SessionLocker};
-
-impl SessionLockHandler for LingxiState {
-    fn lock_state(&mut self) -> &mut smithay::wayland::session_lock::SessionLockManagerState {
-        &mut self.session_lock_state
-    }
-
-    fn lock(&mut self, confirmation: SessionLocker) {
-        self.accept_session_lock(confirmation);
-    }
-
-    fn unlock(&mut self) {
-        self.unlock_session();
-    }
-
-    fn new_surface(&mut self, surface: LockSurface, output: WlOutput) {
-        if let Some(output) = smithay::output::Output::from_resource(&output) {
-            self.add_lock_surface(surface, output);
-        }
-    }
-}
-
-delegate_session_lock!(LingxiState);

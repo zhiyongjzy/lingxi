@@ -14,12 +14,12 @@ mod foreign;
 pub(crate) mod geometry;
 pub mod handlers;
 pub mod input_method;
+pub(crate) mod lock_outputs;
 mod locking;
 mod multi_output;
 pub(crate) mod native_lock;
 pub(crate) mod outputs;
 mod popups;
-pub(crate) mod session_lock;
 mod surface_preferences;
 #[cfg(test)]
 mod test_input;
@@ -51,7 +51,6 @@ use smithay::{
         input_method::{InputMethodManagerState, PopupSurface},
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        session_lock::SessionLockManagerState,
         shell::wlr_layer::WlrLayerShellState,
         shell::xdg::XdgShellState,
         shell::xdg::decoration::XdgDecorationState,
@@ -101,7 +100,6 @@ pub struct LingxiState {
     pub input_method_state: InputMethodManagerState,
     pub text_input_state: TextInputManagerState,
     pub virtual_keyboard_state: VirtualKeyboardManagerState,
-    pub session_lock_state: SessionLockManagerState,
     /// Output 管理 (含 zxdg_output_manager_v1, waybar 等需要 xdg-output 协议)
     pub output_manager_state: OutputManagerState,
 
@@ -112,10 +110,10 @@ pub struct LingxiState {
     pub popup_manager: PopupManager,
     pub popups: popups::PopupPolicy,
 
-    // === Session protection; internal PAM remains an explicit legacy experiment ===
+    // === Native session protection, output coverage and isolated authentication ===
     /// 当前是否锁屏
     pub locked: bool,
-    pub(crate) session_lock: session_lock::SessionLock,
+    pub(crate) lock_outputs: lock_outputs::LockOutputs,
     pub(crate) native_lock: native_lock::NativeLock,
 
     // === 核心状态 ===
@@ -184,7 +182,6 @@ pub struct ClientState {
     pub(crate) trusted_capture: bool,
     pub(crate) trusted_clipboard: bool,
     pub(crate) trusted_input_method: bool,
-    pub(crate) trusted_lock: bool,
     pub(crate) wake: Option<LoopSignal>,
     pub(crate) disconnected: std::sync::atomic::AtomicBool,
     pub compositor_state: CompositorClientState,
@@ -255,12 +252,6 @@ impl LingxiState {
                 .is_some_and(|data| data.trusted_input_method)
         });
 
-        // Only the controller-owned connection receives session-lock privilege.
-        let session_lock_state = SessionLockManagerState::new::<Self, _>(&dh, |client| {
-            client
-                .get_data::<ClientState>()
-                .is_some_and(|data| data.trusted_lock)
-        });
         // Output 管理 (zxdg_output_manager_v1, 让 waybar 等客户端能拿准确的 monitor 信息)
         let output_manager_state = OutputManagerState::new_with_xdg_output::<Self>(&dh);
 
@@ -309,13 +300,12 @@ impl LingxiState {
             input_method_state,
             text_input_state,
             virtual_keyboard_state,
-            session_lock_state,
             output_manager_state,
             ime_popup: None,
             popup_manager: PopupManager::default(),
             popups: popups::PopupPolicy::default(),
             locked: false,
-            session_lock: session_lock::SessionLock::new(),
+            lock_outputs: lock_outputs::LockOutputs::new(),
             native_lock: native_lock::NativeLock::default(),
             space: Space::default(),
             outputs: outputs::OutputRegistry::default(),
@@ -939,9 +929,7 @@ impl LingxiState {
             .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();
         self.poll_authentication();
-        // Lock child teardown must precede generic wait/reap, so a stale PID
-        // cannot be mistaken for a newly created process group.
-        self.tick_session_lock();
+        self.sync_lock_outputs();
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(None) => true,
             Ok(Some(_)) => false,
@@ -1095,7 +1083,6 @@ impl LingxiState {
             .into_iter()
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
             .chain(self.outputs.deadline())
-            .chain(self.session_lock.deadline())
             .chain(self.native_lock.deadline())
             .chain(self.capture_cursor_deadline())
             .min()

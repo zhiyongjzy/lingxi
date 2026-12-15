@@ -18,7 +18,7 @@ pub(crate) struct FrameSchedule {
     dirty: bool,
     pending: bool,
     suspended: bool,
-    pub(crate) lock_frame: Option<crate::compositor::session_lock::LockFrame>,
+    pub(crate) lock_frame: Option<crate::compositor::lock_outputs::LockFrame>,
     consecutive_failures: u32,
     pub stats: FrameStats,
 }

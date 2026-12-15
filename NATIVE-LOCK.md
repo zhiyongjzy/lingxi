@@ -1,12 +1,11 @@
 # 灵犀内置锁屏
 
 内置锁屏由灵犀绘制，复用原生壁纸和文字渲染；认证由按需启动的独立进程完成。
-默认使用内置模式，无需安装 Hyprlock。`Super+Alt+L` 与 `lingxi msg lock`
+锁屏只有内置实现，无需安装额外客户端。`Super+Alt+L` 与 `lingxi msg lock`
 共用入口，锁定所有输出和所有工作区。
 
 ```toml
 [lock]
-backend = "native"
 pam_service = "login"
 auth_timeout_ms = 30000
 background = "wallpaper" # wallpaper / solid
@@ -31,7 +30,7 @@ lingxi msg lock
 lingxi msg state
 ```
 
-`lock.backend` 为 `native`；`phase` 为 `locking`、`locked` 或 `authenticating`。
+IPC 状态中的 `lock.backend` 始终为 `native`；`phase` 为 `locking`、`locked` 或 `authenticating`。
 `ready_outputs` 表示已生成内置界面缓冲区的输出；`confirmed` 与 `covered_outputs`
 来自实际帧呈现确认，`auth_pid` 仅在提交密码后存在。
 `confirmed` 表示输出已完成保护帧呈现；它不能代替实机观察。
@@ -58,27 +57,19 @@ TTY/seat 暂停会清空密码并取消认证，恢复后仍保持锁定。多�
 沿用现有输出代次与保护帧确认，消失的输出不能确认替代输出。
 
 第一版支持普通单密码认证。需要第二次输入的 MFA、密码更新、指纹或复杂 PAM 对话
-尚未作为内置功能提供，无法完成时保持锁定。遇到这类认证策略可显式使用外部客户端。
+尚未提供相应界面，无法完成时保持锁定。
 本实现不改 `/etc/pam.d`，也不自动清除系统认证失败记录。
 
-## 外部客户端兼容
+## 配置与保护
 
-原有标准锁屏客户端仍可显式选择：
+`[lock]` 仅包含 PAM 服务、认证超时、背景类型和压暗程度。省略此段时使用默认值。
+已删除客户端启动和后端选择配置，旧配置中的 `backend`、`command`、`restart_limit`、
+`startup_timeout_ms` 以及旧输入配置中的实验开关均应移除；仓库示例和正式配置已更新。
+已锁定时拒绝修改锁屏设置。
 
-```toml
-[lock]
-backend = "external"
-command = ["hyprlock", "--config", "{default-config}", "--grace", "0", "--immediate-render", "--no-fade-in"]
-pam_service = "hyprlock"
-```
-
-旧配置仅写 `command`、未写 `backend` 时，继续选择外部模式。省略 `[lock]` 时选择
-内置模式。旧 `input.experimental_internal_lock = true` 作为兼容项仍识别，新的配置
-应使用 `lock.backend`。切换后端需要重启；已锁定时拒绝修改锁屏设置。
-
-外部客户端继续使用 ext-session-lock-v1，保留客户端崩溃后的保护与监督；原版
-Smithay 0.7 的已知外部协议限制见 [SESSION-LOCK.md](SESSION-LOCK.md)。内置界面
-不通过外部锁屏对象解锁。不存在无认证 IPC unlock 或信号解锁接口。
+输出保护独立位于 `lock_outputs` 模块，确认每个输出实际呈现的锁屏代次和几何代次。
+界面和认证不经由外部 Wayland 锁屏客户端，未发布外部锁屏管理接口。
+不存在无认证 IPC unlock 或信号解锁接口。
 
 ## 验证
 
@@ -96,10 +87,10 @@ python3 scripts/native-lock-smoke.py --binary target/release/lingxi \
 离屏验证不接管物理显示器，不触发真实密码认证。还需要用户验收正确密码、实际多屏、
 TTY 与挂起恢复。N100 的 login PAM 使用系统失败计数，先核对键盘布局与 Caps Lock。
 
-2026-12-15 在 N100 验证：工作区测试共 245 项通过、20 项忽略；显式运行的
+2026-12-15 清理后在 N100 验证：工作区测试共 231 项通过、16 项忽略；已删除外部
+锁屏专用测试，原生认证、输入隔离和多屏覆盖测试保留。显式运行的
 `native_wallpaper_gpu` 通过。发布版离屏验证确认壁纸压暗、内置界面显示、保护帧呈现、
 锁定时拒绝截图和配置修改，以及未提交密码时没有认证进程。剪切板回归通过。
-独立外部 Hyprlock 验证确认原窗口保留和客户端崩溃恢复；使用测试信号解锁，未验证真实密码。
 
 合成器自身退出的登录边界需要在最终会话部署时保证：应回到需要认证的登录界面。
 从已登录 TTY shell 手动启动时，合成器退出可能返回原 shell。自动空闲锁屏、自动熄屏

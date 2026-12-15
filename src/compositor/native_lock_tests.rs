@@ -10,11 +10,11 @@ fn confirm(h: &mut Harness) {
         let frame = h.state.lock_frame(&output).unwrap();
         h.state.confirm_lock_frame(frame);
     }
-    assert!(h.state.session_lock.confirmed);
+    assert!(h.state.lock_outputs.confirmed);
 }
 fn attach(h: &mut Harness, behavior: &str, timeout: Duration) -> Attempt {
     let attempt = Attempt {
-        epoch: h.state.session_lock.epoch,
+        epoch: h.state.lock_outputs.epoch,
         serial: 10,
     };
     h.state.native_lock.expected = Some(attempt);
@@ -39,7 +39,7 @@ fn native_lock_shortcut_covers_outputs_and_does_not_start_authentication() {
     key(&mut h, 56, false);
     key(&mut h, 125, false);
     assert!(h.state.native_lock_active());
-    assert!(!h.state.session_lock.confirmed);
+    assert!(!h.state.lock_outputs.confirmed);
     assert!(h.state.native_lock.auth.is_none());
     assert!(h.focus_id().is_none());
     assert_eq!(h.state.lock_snapshot()["backend"], "native");
@@ -54,7 +54,7 @@ fn native_lock_shortcut_covers_outputs_and_does_not_start_authentication() {
     assert_eq!(h.focus_id(), Some(id));
 }
 #[test]
-fn native_auth_process_failure_timeout_and_crash_keep_session_locked() {
+fn native_auth_process_failure_timeout_and_crash_keep_locked() {
     for behavior in ["reject", "stall", "crash", "wrongepoch", "earlyreply"] {
         let mut h = Harness::new();
         h.request(Request::Create(true));
@@ -76,7 +76,7 @@ fn native_auth_private_pam_success_unlocks_and_account_denial_does_not() {
         h.state.begin_internal_lock();
         confirm(&mut h);
         let attempt = Attempt {
-            epoch: h.state.session_lock.epoch,
+            epoch: h.state.lock_outputs.epoch,
             serial: 2,
         };
         h.state.native_lock.expected = Some(attempt);
@@ -190,7 +190,7 @@ fn native_lock_no_outputs_never_confirms_or_authenticates_and_reconnects() {
     h.state.reconcile_outputs(vec![]);
     h.state.submit_password();
     assert!(h.state.native_lock.auth.is_none());
-    assert!(!h.state.session_lock.confirmed);
+    assert!(!h.state.lock_outputs.confirmed);
     h.state.reconcile_outputs(vec![("test".into(), output)]);
     confirm(&mut h);
     assert!(h.state.locked);
@@ -225,7 +225,7 @@ fn native_lock_all_outputs_and_resource_generations_must_be_presented() {
     h.state.begin_internal_lock();
     let frame = h.state.lock_frame(&first).unwrap();
     h.state.confirm_lock_frame(frame);
-    assert!(!h.state.session_lock.confirmed);
+    assert!(!h.state.lock_outputs.confirmed);
     let old = h.state.lock_frame(&second).unwrap();
     second.change_current_state(
         None,
@@ -235,8 +235,8 @@ fn native_lock_all_outputs_and_resource_generations_must_be_presented() {
     );
     h.state.sync_lock_outputs();
     h.state.confirm_lock_frame(old);
-    assert!(!h.state.session_lock.confirmed);
+    assert!(!h.state.lock_outputs.confirmed);
     let current = h.state.lock_frame(&second).unwrap();
     h.state.confirm_lock_frame(current);
-    assert!(h.state.session_lock.confirmed);
+    assert!(h.state.lock_outputs.confirmed);
 }

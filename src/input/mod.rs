@@ -130,12 +130,7 @@ impl LingxiState {
         surface: Option<WlSurface>,
         serial: smithay::utils::Serial,
     ) {
-        let surface = if (self.locked
-            && surface
-                .as_ref()
-                .is_none_or(|s| !self.lock_allows_surface(s)))
-            || self.primary_output().is_none()
-        {
+        let surface = if self.locked || self.primary_output().is_none() {
             None
         } else {
             surface
@@ -276,40 +271,6 @@ impl LingxiState {
         }
         // 任何输入都可能改变画面 (光标移动/焦点/动作) → 标记重绘
         self.needs_render = true;
-        if self.locked && self.session_lock.active {
-            match event {
-                InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
-                InputEvent::PointerMotion { event } => {
-                    self.handle_pointer_motion_relative::<B>(event)
-                }
-                InputEvent::PointerMotionAbsolute { event } => {
-                    self.handle_pointer_motion_absolute::<B>(event)
-                }
-                InputEvent::PointerButton { event } => {
-                    if event.state() == ButtonState::Pressed {
-                        let focus = self
-                            .lock_surface_under(self.pointer_location)
-                            .map(|(s, _)| s);
-                        self.set_keyboard_focus_with_selection(focus, SERIAL_COUNTER.next_serial());
-                    }
-                    if let Some(pointer) = self.seat.get_pointer() {
-                        pointer.button(
-                            self,
-                            &ButtonEvent {
-                                serial: SERIAL_COUNTER.next_serial(),
-                                time: Event::time_msec(&event),
-                                button: event.button_code(),
-                                state: event.state(),
-                            },
-                        );
-                        pointer.frame(self);
-                    }
-                }
-                InputEvent::PointerAxis { event } => self.handle_pointer_axis::<B>(event),
-                _ => {}
-            }
-            return;
-        }
         if self.locked {
             match event {
                 InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
@@ -352,52 +313,6 @@ impl LingxiState {
         let keycode = event.key_code();
         let press_state = event.state();
 
-        if self.locked && self.session_lock.active {
-            self.controls.repeat = None;
-            let fresh = if press_state == KeyState::Pressed {
-                self.controls.pressed.insert(keycode)
-            } else {
-                self.controls.pressed.remove(&keycode);
-                false
-            };
-            let binds = self.keybinds.clone();
-            if let Some(keyboard) = self.seat.get_keyboard() {
-                let (result, changed) =
-                    keyboard.input_intercept(self, keycode, press_state, |state, mods, keysym| {
-                        if press_state == KeyState::Released {
-                            return if state.controls.consumed.remove(&keycode) {
-                                FilterResult::Intercept(Action::Noop)
-                            } else {
-                                FilterResult::Forward
-                            };
-                        }
-                        if state.controls.consumed.contains(&keycode) {
-                            return FilterResult::Intercept(Action::Noop);
-                        }
-                        if fresh
-                            && matches!(
-                                check_configurable_keybind(mods, &keysym, &binds),
-                                Some(Action::Lock)
-                            )
-                        {
-                            state.controls.consumed.insert(keycode);
-                            FilterResult::Intercept(Action::Lock)
-                        } else {
-                            FilterResult::Forward
-                        }
-                    });
-                match result {
-                    FilterResult::Forward => {
-                        keyboard.input_forward(self, keycode, press_state, serial, time, changed)
-                    }
-                    FilterResult::Intercept(Action::Lock) => {
-                        let _ = self.request_lock();
-                    }
-                    _ => {}
-                }
-            }
-            return;
-        }
         if self.locked {
             self.controls.repeat = None;
             if press_state == KeyState::Pressed {
@@ -602,9 +517,6 @@ impl LingxiState {
     }
     pub(crate) fn apply_action(&mut self, action: Action) {
         if self.locked {
-            if self.session_lock.active && matches!(action, Action::Lock) {
-                let _ = self.request_lock();
-            }
             return;
         }
         if !matches!(action, Action::Noop) {
@@ -803,7 +715,7 @@ impl LingxiState {
         self.update_pointer_focus(true);
     }
     pub(crate) fn update_pointer_focus(&mut self, force: bool) {
-        if (self.locked && !self.session_lock.active)
+        if self.locked
             || self.input_paused
             || self.primary_output().is_none()
             || self.controls.gesture.is_some()
@@ -1190,7 +1102,7 @@ impl LingxiState {
         pos: Point<f64, Logical>,
     ) -> Option<(WlSurface, Point<f64, Logical>)> {
         if self.locked {
-            return self.lock_surface_under(pos);
+            return None;
         }
         for top in [true, false] {
             if !top {

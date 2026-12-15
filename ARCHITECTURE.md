@@ -21,7 +21,12 @@ flowchart TD
     State --> Animation[AnimationManager]
     State --> Scene[可见窗口顺序 / SceneCache]
     Scene --> GLES[GLES / 损伤跟踪 / 输出]
-    State --> Auth[PAM 工作线程 / 结果通道]
+    State --> Lock[NativeLock / 输入与认证状态]
+    Lock --> LockUI[缓存的原生锁屏界面与壁纸]
+    LockUI --> Scene
+    Lock --> Auth[按次启动认证子进程 / 私有 Unix socket]
+    State --> Coverage[LockOutputs / 逐输出呈现代次]
+    Coverage --> GLES
 ```
 
 ## 窗口身份与生命周期
@@ -60,10 +65,16 @@ flowchart TD
 底的顺序。切到空工作区、移动或关闭窗口时，键盘和选择焦点同步更新；XDG Activated
 状态也跟随焦点。普通浮动窗口点击交给应用，Super + 左键才启动合成器拖动。
 
-内部锁屏清空普通焦点和 grab，并拦截输入；键盘按下和释放都更新 XKB，鼠标释放也
-清除内部按钮状态。PAM 在独立线程认证，通过通道返回结果，不能阻塞 Wayland 循环。
-外部 session-lock 仍不发布。input-method-v2 与虚拟键盘只向明确授权的程序连接提供，
-模态界面和锁屏期间不转发虚拟按键。实际 PAM、VT 切换和挂起的完整锁屏安全性仍需要实机验证。
+原生锁屏清空普通焦点和 grab，并拦截输入；键盘按下和释放都更新 XKB，鼠标释放也
+清除内部按钮状态。`NativeLock` 管理密码编辑和认证任务，界面复用壁纸与文字渲染。
+每次提交密码才通过 `Command::spawn` 启动同一个可执行文件的认证模式，PAM 不在
+Wayland 事件线程运行；私有 Unix socket 与进程退出事件返回结果，超时终止并回收进程。
+只有当前锁屏代次、当前任务的有效成功回复和正常退出同时满足时才解锁。
+
+`LockOutputs` 独立管理各输出的锁屏代次、几何代次和实际呈现确认；新增、替换或恢复
+输出必须呈现对应保护帧。锁屏只有原生实现，不发布外部锁屏管理接口。
+input-method-v2 与虚拟键盘只向明确授权的程序连接提供，模态界面和锁屏期间不转发虚拟按键。
+实际多屏、VT 切换和挂起的完整锁屏安全性仍需要实机验证。详见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
 
 ## 原生窗口行为与激活
 
@@ -133,7 +144,7 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 
 ## 仍需后续实现和验收
 
-每屏独立切换工作区、输出排列/缩放配置、热插拔与 VT 恢复实机验收、完整 GPU 迁移、XWayland、更多输入法/文本输入协议、外部锁屏、屏幕
+每屏独立切换工作区、输出排列/缩放配置、热插拔与 VT 恢复实机验收、完整 GPU 迁移、XWayland、更多输入法/文本输入协议、屏幕
 共享/portal、IPC 和配置热重载。尺寸动画目前只计算状态，尚未将客户内容插值绘制；
 关闭动画需要先实现窗口快照。物理 DRM、真实输入、挂起恢复和长时间日常使用仍需
 人工验证。使用 Smithay 不会自动补齐这些桌面策略。
