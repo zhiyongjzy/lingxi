@@ -332,14 +332,7 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
             super::runtime::accept_client(&data.state, &data.display, client_stream);
         })
         .expect("Failed to register socket");
-    if export_session {
-        match super::session_environment::export(&socket_name) {
-            Ok(()) => info!("Native session environment exported for user services"),
-            Err(error) => tracing::warn!(%error,"User service environment export failed"),
-        }
-    }
-
-    // 10. 启动 autostart 服务 (壁纸 swaybg / 状态栏 waybar / 通知 mako)
+    // 10. 完成 IPC 和会话环境，再启动本会话的自启动程序。
 
     // 不用 Timer，直接在主循环里渲染
     eprintln!("[DRM] 进入主循环");
@@ -364,7 +357,36 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
         runtime: RuntimeState::default(),
     };
     runtime::register_control(&loop_handle, &mut data).expect("Failed to register control IPC");
+    let _session_environment = if export_session {
+        let control = data
+            .state
+            .control
+            .socket
+            .as_deref()
+            .expect("Registered IPC socket");
+        match super::session_environment::export(&socket_name, control.as_os_str()) {
+            Ok(guard) => {
+                info!("Native session environment exported for user services");
+                Some(guard)
+            }
+            Err(error) => {
+                tracing::warn!(%error, "User service environment export failed");
+                if std::env::var("LINGXI_SESSION_MANAGED").as_deref() == Ok("1") {
+                    return;
+                }
+                None
+            }
+        }
+    } else {
+        None
+    };
     spawn_autostart(&mut data.state);
+    if export_session {
+        if let Err(error) = super::session_environment::ready() {
+            tracing::error!(%error, "Native session readiness failed");
+            return;
+        }
+    }
 
     // Initial modeset requests a real flip event too. Never fake acknowledgement
     // or render into another queued buffer before that event has arrived.

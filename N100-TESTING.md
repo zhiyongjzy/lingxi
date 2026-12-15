@@ -1,6 +1,43 @@
 # N100 验证记录
 
-## 当前 main 验证摘要 — 2026-12-15
+## 标准会话服务验证 — 2026-12-15
+
+会话服务基于 main 3ffc777 实现，开发验证目录为 `/home/jzy/code/lingxi-session-integration-20261215`。
+工作区回归 241 passed、0 failed、16 ignored（主程序 222、算法 15、图像模型 4）。
+标准安装/start/check、图形 target、D-Bus 后端激活与环境归属清理的设计见
+[会话服务](docs/session-services.md)。原来的手动服务和配置脚本已经删除。
+
+systemd 私有 unit 验证通过正常退出、崩溃、再次启动、就绪顺序，以及图形服务/子进程
+回收、独立音频服务和真实用户环境保留。使用模拟主进程，没有接管物理座席。
+产物：`/tmp/lingxi-session-units-20261215-04/`。
+
+最终发布版的五个真实 CLI 夹具场景通过：首次启动、失败恢复、已有图形会话、未授权
+后端、SSH 启动拒绝；验证只传入原登录会话/座席/VT 身份。产物为
+`/tmp/lingxi-session-cli-20261215-final/`，完整最终回归日志为
+`/tmp/lingxi-session-final-tests-20261215.log`。发布版构建无编译警告；格式与空白检查通过。
+
+新安装入口生成临时 XDG 文件，私有 D-Bus 自动激活公共 Portal、wlr 和 GTK 后端。
+ScreenCast 来源位图为 3，GTK FileChooser v4 可用；屏幕/窗口的 SHM 和 DMA-BUF 流、
+取消/重试、缩放旋转重新协商、持续 300 帧（299 次变化）和锁屏停止均通过。
+产物：`/tmp/lingxi-session-capture-20261215-01/`。
+
+真实 DRM 会话保持原来的实例运行，没有自动安装软件包或修改用户的真实会话配置。
+具体 Firefox/Teams 通话及新的标准入口重启需用户实测；公司笔记本部署仍待最终确认。
+
+日常从 main 主仓库重新编译，安装缺少的后端/会话管理器并登记用户配置：
+
+```sh
+cd /home/jzy/code/lingxi
+cargo build --workspace --release --locked -j 2
+sudo pacman -S --needed xdg-desktop-portal-wlr wireplumber
+./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
+```
+
+安装不结束当前桌面。保存工作并退出旧灵犀后，在本地 TTY 的主仓库目录执行
+`./target/release/lingxi session start`；进入新会话后用
+`./target/release/lingxi session check` 检查，再实测 Firefox/Teams。
+
+## 上一轮原生锁屏清理验证 — 2026-12-15
 
 代码基线 c46c9e5，已推送。当前能力、未完成功能和优先级见 [实现状态](docs/implementation-status.md)。
 主仓库是 /home/jzy/code/lingxi；日常启动使用 main 与 lingxi.toml，旧 worktree 只用于复现对应旧版本。

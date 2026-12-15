@@ -1,6 +1,6 @@
 # 灵犀实现状态
 
-核对日期：2026-12-15。代码基线：main `c46c9e5`，已推送到 GitHub。
+核对日期：2026-12-15。本轮在 main `3ffc777` 基础上增加标准会话服务。
 本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
 二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
 
@@ -28,11 +28,11 @@
 | 事件驱动运行时 | Wayland FD、进程退出、后台结果与截止时间接入 Calloop；各输出独立调度 | [运行时](../RUNTIME.md)；空闲不固定 16 ms 轮询，短时回归不等于全天性能基准 |
 | IPC 与热重载 | 查询状态/窗口/工作区/输出、配置检查、原子保存重载和错误保留旧值 | [运行时配置](../RUNTIME-CONFIG.md)；授权白名单属于启动期配置，修改需重启 |
 | 截图与标注 | 区域/窗口/屏幕截图；区域松手显示工具栏、Ctrl+C 复制；箭头、框、中文文字、撤销/重做、PNG 保存 | [截图交互](../CAPTURE-UX.md)；区域选区限定一个屏幕，标注由同仓库独立 Rust 客户端完成 |
-| 屏幕共享 | 标准 ext 捕获接口、整屏/单窗口、SHM/DMA-BUF，接 Portal/PipeWire | [捕获架构](../CAPTURE.md)；公共 ScreenCast 与消费者已隔离验证，具体会议应用和常规会话服务集成仍待验收/完善 |
+| 屏幕共享 | 标准 ext 捕获接口、整屏/单窗口、SHM/DMA-BUF，接 Portal/PipeWire | [捕获架构](../CAPTURE.md)；公共 ScreenCast 已隔离验证，具体会议应用仍待实机验收 |
 | 剪贴板 | 普通复制粘贴、primary selection、最后一项多 MIME 内容保留、授权后台 data-control | [剪贴板](../CLIPBOARD.md)；内存缓存，无历史列表，内容大小与读取时间有上限 |
 | 壁纸与显示桌面 | 原生 PNG/JPEG 壁纸、4 种显示方式、每屏覆盖、配置重载；Super+D 显示/恢复 | [壁纸](native-wallpaper.md)、[显示桌面](show-desktop.md)；没有动画壁纸或图形选图器 |
 | 原生锁屏 | 压暗壁纸、时间/用户/键盘状态、按次启动同一程序的 PAM 认证子进程、超时回收 | [锁屏](../NATIVE-LOCK.md)；用户已试用可用，当前源码和运行配置已移除外部锁屏客户端 |
-| 会话入口与自启动 | DRM 原生、Winit 嵌套、GPU headless；`--drm --session` 导出 D-Bus/systemd 激活环境 | [会话环境](../SESSION-ENV.md)；现有最小自启动脚本只启动飞白，还没有完整图形会话服务生命周期管理 |
+| 会话入口与自启动 | DRM 原生、Winit 嵌套、GPU headless；标准用户服务安装/启动/诊断、就绪通知及有归属的环境清理 | [会话服务](session-services.md)；飞白最小自启动保留；真实 DRM 会话重启仍待用户验收 |
 
 ## 代码入口
 
@@ -43,15 +43,15 @@
 | 运行时和设备恢复 | [runtime.rs](../src/backend/runtime.rs)、[frame.rs](../src/backend/frame.rs)、[drm_outputs.rs](../src/backend/drm_outputs.rs)、[output_lifecycle.rs](../src/backend/output_lifecycle.rs) |
 | 配置/IPC | [config/mod.rs](../src/config/mod.rs)、[outputs.rs](../src/config/outputs.rs)、[configuration.rs](../src/compositor/configuration.rs)、[control/ipc.rs](../src/control/ipc.rs) |
 | GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
-| 捕获、标注与共享 | [capture.rs](../src/compositor/capture.rs)、[capture_protocol.rs](../src/compositor/capture_protocol.rs)、[截图客户端](../crates/lingxi-screenshot/src/main.rs)、[共享辅助脚本](../scripts/capture-services.py) |
+| 捕获、标注与共享 | [capture.rs](../src/compositor/capture.rs)、[capture_protocol.rs](../src/compositor/capture_protocol.rs)、[截图客户端](../crates/lingxi-screenshot/src/main.rs)、[会话适配](../src/session/mod.rs) |
 | 剪贴板与锁屏 | [clipboard.rs](../src/compositor/clipboard.rs)、[native_lock.rs](../src/compositor/native_lock.rs)、[lock_outputs.rs](../src/compositor/lock_outputs.rs)、[auth/process.rs](../src/auth/process.rs) |
-| 会话导出与飞白自启动 | [session_environment.rs](../src/backend/session_environment.rs)、[自启动例子](../scripts/autostart.example.sh) |
+| 会话导出与飞白自启动 | [session_environment.rs](../src/backend/session_environment.rs)、[服务资源](../resources/session)、[自启动例子](../scripts/autostart.example.sh) |
 
 ## 确认尚未实现或尚未完成的部分
 
 | 项目 | 当前情况 | 优先级 |
 | --- | --- | --- |
-| 会话服务集成 | ScreenCast 仍通过 `scripts/capture-services.py` 手动接入；主配置的捕获授权默认为空。环境导出已有实现，规范的服务启动/退出、旧环境清理和重启验收还需补齐 | 下一开发任务 |
+| 会话服务实机验收 | 标准安装/start/check、图形 target 和退出清理已实现，手动服务脚本已删除；真实 DRM 新会话和 Firefox/Teams 对端仍需用户验收 | 当前优先验收项 |
 | TTY 切换快捷键 | 当前 DRM libinput 入口直接把事件交给 `LingxiState`，没有处理 Ctrl+Alt+F1–F12 或 XF86Switch_VT；libseat 暂停/恢复处理已经存在 | 与恢复验收一起处理；不能把恢复实现等同于快捷键已可用 |
 | 物理恢复与长期使用 | 双屏/不同缩放、拔插、VT、挂起、锁屏中恢复，以及数小时/数日使用还没有完整验收记录 | 与会话集成并行验证 |
 | 系统桌面便利功能 | 通知、状态栏、音量/亮度控制可以由独立应用/系统服务提供；默认媒体键调用 swayosd-client，最小自启动并不启动其服务 | 按实际需求接入，不代表已内置这些服务 |
@@ -74,7 +74,20 @@ PAM 每次提交在新进程中执行，主事件循环不等待认证；密码�
 
 ## 验证记录如何阅读
 
-最近一次代码基线 `c46c9e5` 的 N100 自动验证：
+本轮会话服务的 N100 验证：
+
+- 工作区测试 **241 passed、0 failed、16 ignored**：主程序 222 项、算法 15 项、图像模型 4 项。
+- 最终发布版构建无编译警告；格式与 Git 空白检查通过。真实启动 CLI 的五个私有夹具场景通过，覆盖登录身份传入、首次启动、失败恢复、重叠图形会话、未授权后端和 SSH 拒绝。
+- systemd 私有 unit 测试通过：就绪顺序、正常退出、崩溃、重复启动，图形服务和所属子进程回收，音频服务及真实会话环境保留。
+- 真实安装入口生成临时 XDG 配置，私有 D-Bus 自动激活公共 Portal/wlr/GTK；ScreenCast 发布屏幕与窗口，FileChooser v4 可用。
+- SHM 与 DMA-BUF 的屏幕/窗口流通过；持续共享 300 帧、299 次内容变化；取消、再次共享、缩放/旋转重新协商和锁屏停止通过。
+- 原来运行的 DRM 灵犀实例没有被替换，隔离共享测试结束后没有该私有 runtime 的残留进程。
+
+对应产物为 `/tmp/lingxi-session-units-20261215-04/` 和
+`/tmp/lingxi-session-capture-20261215-01/`。真实 DRM 标准入口重启、具体 Firefox/Teams
+通话对端，以及物理多屏/恢复仍需人工验收。
+
+上一轮锁屏清理基线 `c46c9e5` 的 N100 自动验证：
 
 - 工作区测试 **231 passed、0 failed、16 ignored**：主程序 212 项、算法 15 项、图像模型 4 项。
 - 另显式运行 `native_wallpaper_gpu`，通过。
@@ -102,7 +115,7 @@ GPU 离屏结果分别记录，不能互相替代。
 
 ## 当前开发顺序
 
-1. 完善会话服务管理：在已有会话导出和自启动边界上处理 Portal 等服务的启动、退出、重启及环境归属。
+1. 验收标准会话服务与具体会议共享：实际退出/再次启动、诊断、屏幕/窗口共享、取消/停止/再次共享。
 2. 完成物理恢复与日常使用验收：双屏、VT、拔插、挂起、锁屏中的恢复；根据可复现问题修改实现。
 3. 按日常痛点接入通知/媒体键等便利功能，再考虑窗口规则与视觉扩展。
 
@@ -117,9 +130,11 @@ N100 主仓库是 `/home/jzy/code/lingxi`，历史 worktree 用于复现旧版�
 cd /home/jzy/code/lingxi
 cargo build --workspace --release --locked
 ./target/release/lingxi --check-config --config lingxi.toml
-./target/release/lingxi --drm --session --config lingxi.toml
+./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
+./target/release/lingxi session start
 ```
 
 当前正式 TOML 和示例已删除旧锁屏的 `backend`、`command`、`restart_limit`、
 `startup_timeout_ms` 和 `input.experimental_internal_lock`。已有个人配置要按同样方式迁移。
 图片不在 Git 内；换电脑需修改飞白与壁纸路径。`--no-autostart` 用于隔离调试，会禁用飞白自启动。
+标准会话的外部依赖、安装预览与诊断见 [会话服务](session-services.md)。

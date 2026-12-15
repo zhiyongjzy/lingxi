@@ -1,6 +1,6 @@
 # 截图、标注与屏幕共享
 
-当前版本核对：2026-12-15 main `c46c9e5`。截图/标注与公共 ScreenCast 已实现，服务部署仍由手动脚本完成；区域交互以 CAPTURE-UX 为准。
+2026-12-15：截图/标注与公共 ScreenCast 已实现，服务部署改用标准 systemd 用户会话和 D-Bus 激活；区域交互以 CAPTURE-UX 为准。
 完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 
 区域截图的后续交互已优化为“松手显示小工具栏，Ctrl+C 复制退出，标注按需进入”，
@@ -71,53 +71,23 @@ flowchart LR
 虚拟键盘、锁屏权限分别管理。窗口捕获独立渲染根表面及其 popup，其他窗口遮挡不会
 进入截图；仅在光标实际属于目标窗口时包含该光标。
 
-## 构建与当前 N100 试用
+## 构建与共享使用
 
-本轮候选目录：`/home/jzy/code/lingxi-capture-20261210`，分支 `codex/capture-20261210`。
-2026-12-11 合入 N100 主仓库 main，2026-12-15 已随最新 main 推送。旧目录是历史验证产物。
-上述开发目录保留已验证的二进制与私有配置；当前物理桌面没有被自动重启，主仓库的
-运行中二进制没有被替换。公司笔记本部署仍需最终确认。
+在已有编译环境运行 `cargo build --workspace --locked --release -j 2`，把 `lingxi` 和
+`lingxi-screenshot` 放在同一目录。普通截图继续直接使用正式配置，不依赖 Portal。
 
-```sh
-# 在已有编译环境构建；同时产出两个二进制
-cargo build --workspace --locked --release -j 2
-```
+共享使用 [标准会话服务](docs/session-services.md)：安装发行版 Portal/PipeWire 依赖，
+执行 `lingxi session install --config PATH --apply`，结束旧会话后从本地 TTY 执行
+`lingxi session start`。原来的飞白自启动保留。用 `lingxi session check` 查看当前实例
+授权、公共 ScreenCast 来源、Wayland/PipeWire socket 和会话管理器状态。
 
-部署时将 `lingxi` 与 `lingxi-screenshot` 放在同一目录；也可用 `[capture].editor`
-指定编辑器命令。首版默认字体从已有系统字体中读取，不附带 Qt。
+会话服务取代旧的 `capture-services.py` 和 `prepare-capture-config.py`，这两个脚本已经删除。
+Portal 前端和 GTK 后端复用标准用户服务，wlr 使用标准 D-Bus 名按需激活；退出和异常退出
+回收图形服务及所属环境。详细的职责、备份、环境归属、版本要求和诊断见会话服务文档。
 
-普通截图可直接使用 main 的正式 lingxi.toml；共享试用还需要准备捕获依赖和授权配置。
-历史候选目录有旧运行文件，main 不会自动继承它们。需要共享时，在 main 中按本页准备
-脚本生成 .runtime-deps/capture-config，再保存工作、结束旧会话，从本地 TTY 启动：
-
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session \
-  --config .runtime-deps/capture-config/lingxi.toml --no-autostart
-```
-
-飞白继续按原来的方式启动。本配置由 main 的 `lingxi.feibai-n100.toml` 复制生成，
-基础文件不会被准备脚本覆盖；用此调试命令时飞白需手动启动。先测 Print、Alt+Print、Ctrl+Print，确认原图可粘贴到支持图片的应用；
-添加中文/箭头/矩形，复制后关闭编辑器，再次粘贴。先取消一次区域选择，确认普通
-点击、输入、应用菜单和窗口焦点继续正常。
-
-需要测试浏览器共享时，在灵犀打开的终端运行：
-
-```sh
-python3 scripts/capture-services.py
-```
-
-该开发用辅助进程启动所需的 PipeWire/WirePlumber，并运行独立共享后端和 Portal。
-已有 PipeWire/WirePlumber 会话会复用。运行期间替换当前用户的 Portal 端点，配置明确
-把 ScreenCast 交给 wlr，GTK FileChooser 保留；Ctrl+C 回收辅助进程自己启动的服务。
-它不安装系统包、不修改个人配置；正常发行打包应交给标准 D-Bus/用户服务管理。
-`--session` 为 GTK 等 D-Bus 激活的客户端导出显示环境，不能省略后再假设文件选择可用。
-
-然后在浏览器发起屏幕共享，分别选择屏幕和单窗口，测试取消、停止及再次共享。
+在浏览器发起共享，分别选择屏幕和单窗口，测试取消、停止及再次共享。
 共享时切换工作区，单窗口来源应继续显示该窗口；遮挡不会变成其他窗口的内容。
-锁屏或 TTY 暂停会停止共享，恢复桌面后需要重新发起。
-
-查询状态及仅复制原图：
+锁屏或 TTY 暂停停止共享，恢复桌面后重新发起。真正的会议对端收到画面仍需人工验收。
 
 ```sh
 ./target/release/lingxi msg state
@@ -125,20 +95,13 @@ python3 scripts/capture-services.py
 ./target/release/lingxi msg screenshot --kind window --target WINDOW_ID --cursor
 ```
 
-IPC 回复表示请求已接收；`state.capture.clipboard_image` 表示合成器当前持有图片剪贴板。
-通过 SSH 查询时，可按原有 IPC 规则显式传 `--socket PATH`；图片数据不放入 JSON 响应。
+IPC 回复表示请求已接收；`state.capture.clipboard_image` 表示当前持有图片剪贴板。
+通过 SSH 查询可显式传 `--socket PATH`；标准会话也会向用户管理器导出 `LINGXI_SOCKET`。
+图片数据不进入 JSON 响应。
 
-重新准备运行依赖与配置（仅 N100/Arch；其他发行版使用其对应的软件包）：
-
-```sh
-python3 scripts/prepare-capture-runtime.py
-python3 scripts/prepare-capture-config.py \
-  --base-config /home/jzy/code/lingxi/lingxi.toml
-```
-
-所有文件写入候选 `.runtime-deps/`，不使用 sudo。外部共享后端为未修改的发布版
-xdg-desktop-portal-wlr 0.9.0（源码提交 3b81ace）；Portal 1.22.1、WirePlumber 0.5.19。
-主程序继续使用 crates.io Smithay 0.7.0，无 patch、fork 或 vendoring。
+`prepare-capture-runtime.py` 保留为隔离测试的依赖准备工具，写入 `.runtime-deps/`；
+日常部署优先使用发行版软件包。历史捕获运行前缀使用未修改的 wlr 0.9.0、Portal 1.22.1
+和 WirePlumber 0.5.19。主程序继续依赖 crates.io Smithay 0.7.0。
 
 ## 历史验证记录（2026-12-10）
 

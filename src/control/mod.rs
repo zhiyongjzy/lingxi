@@ -97,7 +97,11 @@ impl crate::compositor::LingxiState {
         }
         let config = json!({"revision":self.control.revision,"path":self.config.source_path,
             "last_error":self.control.last_error,"output_error":self.control.output_error,"socket":self.control.socket,
-            "wallpaper":self.config.wallpaper});
+            "wallpaper":self.config.wallpaper,
+            "capture":{"trusted_executables":self.config.capture.trusted_executables,
+                "authorized_executables":self.config.capture.trusted_executables.iter()
+                    .filter(|path|self.capture.policy.includes_path(std::path::Path::new(path)))
+                    .collect::<Vec<_>>()}});
         match query {
             Query::Windows => json!(windows),
             Query::Workspaces => json!(workspaces),

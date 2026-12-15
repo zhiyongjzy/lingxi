@@ -680,6 +680,15 @@ pub struct CaptureOptions {
     pub cursor: bool,
 }
 pub(crate) fn message(options: &MessageOptions) -> Result<(), String> {
+    let data = request(options)?;
+    if options.json {
+        println!("{data}");
+    } else {
+        println!("{}", serde_json::to_string_pretty(&data).unwrap());
+    }
+    Ok(())
+}
+pub(crate) fn request(options: &MessageOptions) -> Result<Value, String> {
     let mut stream = UnixStream::connect(&options.socket)
         .map_err(|e| format!("{}: {e}", options.socket.display()))?;
     stream
@@ -715,15 +724,7 @@ pub(crate) fn message(options: &MessageOptions) -> Result<(), String> {
             .unwrap_or("IPC request failed")
             .to_owned());
     }
-    if options.json {
-        println!("{}", response["data"]);
-    } else {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&response["data"]).unwrap()
-        );
-    }
-    Ok(())
+    Ok(response["data"].clone())
 }
 
 #[cfg(test)]

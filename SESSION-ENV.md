@@ -1,6 +1,6 @@
 # 原生会话环境导出与 Super 子表面手势
 
-当前版本核对：2026-12-15 main `c46c9e5`。会话导出和窗口手势修复已合入 main，文件对话框与菜单已有用户试用反馈。
+2026-12-15：原来的会话导出和手势修复已合入 main；本轮标准会话服务、环境归属及异常退出清理见 [会话服务](docs/session-services.md)。文件对话框与菜单已有用户试用反馈。
 完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 
 基线：861db2b；分支 codex/pointer-session-20261204。
@@ -30,18 +30,18 @@ surface_under 返回实际命中的 surface，可能是渲染子表面。窗口�
 已对当前 N100 会话导出实际 socket、桌面名称和会话类型，并恢复失败的 GTK portal；
 不安装软件，不重启浏览器或当前合成器。用户随后确认文件对话框与菜单操作正常。
 
-长期入口使用显式 --drm --session。原生后端在 ListeningSocket 注册成功后、启动
-autostart 之前调用独立 session_environment 适配模块，把已拥有的 socket 名导出
-到 D-Bus/systemd 用户服务。仅导出 WAYLAND_DISPLAY、XDG_CURRENT_DESKTOP=Lingxi、
-XDG_SESSION_TYPE=wayland；不传播 GTK/Qt 强制后端、输入法白名单或整个进程环境。
+长期入口改用 `lingxi session start`。原生后端在 ListeningSocket 和控制 IPC 注册成功后、
+启动 autostart 之前调用 session_environment 适配模块，把实际 Wayland/IPC socket、
+XDG_CURRENT_DESKTOP=Lingxi、XDG_SESSION_TYPE=wayland 和本实例标识导出到 D-Bus/systemd。
+同时清空旧 DISPLAY；不传播 GTK/Qt 强制后端、输入法白名单或整个进程环境。
 
 调用系统现有 dbus-update-activation-environment --systemd，使用结构化 argv，不经
 shell，不新建包依赖。初始化最多等待两秒，超时终止并回收所创建的辅助进程，失败
 显式记入日志。运行后不新增轮询，也不让协议/渲染状态直接管理 portal 进程。
 
 --session 必须配 --drm；默认未启用。winit/headless 与配置检查不会调用环境导出。
-这一步提供服务启动所需环境，不是完整的 display-manager、图形 target、会话退出
-清理。公共 ScreenCast 捕获链路随后已实现，当前仍由手动脚本接入，完整会话服务管理是下一开发任务。
+仅使用该参数仍是手动启动模式。标准服务入口进一步管理 graphical-session.target、
+Portal 启动顺序和正常/异常退出清理；不自动注册 display-manager 入口。
 
 测试使用独立辅助程序验证 argv、失败和超时回收，不修改真实用户 D-Bus 环境。
 

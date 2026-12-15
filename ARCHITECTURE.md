@@ -42,6 +42,10 @@ flowchart TD
 
 ## 窗口身份与生命周期
 
+标准会话适配位于 `src/session/`，负责安装用户资源、启动 systemd 服务和只读诊断。
+原生后端在 Wayland/IPC 就绪后导出环境并发送通知；合成器状态不直接管理 Portal 或
+音视频进程。服务依赖、环境归属和退出回收见 [会话服务](docs/session-services.md)。
+
 `ManagedWindow` 保存 Smithay `Window`、不可变的 `WindowId`、所属工作区、输出身份和是否已显示。
 登记表按根 `wl_surface` 查找。`WindowId` 是合成器单调分配的身份：隐藏后重新显示保持
 同一个 ID；销毁后新窗口获得新 ID，避免客户端协议对象编号复用造成混淆。

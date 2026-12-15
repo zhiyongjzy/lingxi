@@ -20,6 +20,7 @@ pub mod input;
 pub mod layout;
 pub mod renderer;
 pub(crate) mod security;
+pub(crate) mod session;
 
 use tracing::info;
 
@@ -42,6 +43,13 @@ fn main() {
         Ok(cli::Command::Run(options)) => options,
         Ok(cli::Command::Message(options)) => {
             if let Err(error) = control::ipc::message(&options) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            return;
+        }
+        Ok(cli::Command::Session(command)) => {
+            if let Err(error) = session::run(command) {
                 eprintln!("{error}");
                 std::process::exit(2);
             }

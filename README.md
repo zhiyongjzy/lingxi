@@ -16,7 +16,7 @@
 - 有界 IPC 查询与配置热重载；错误配置保留已应用状态。
 - 区域/窗口/屏幕截图、按需启动的 Rust 标注编辑器、剪贴板最后一项内容保留。
 - 原生 PNG/JPEG 壁纸、每屏覆盖、显示桌面/恢复；原生锁屏与按次启动的 PAM 认证进程。
-- 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；服务集成仍使用手动辅助脚本。
+- 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；标准用户会话服务、一次性安装与运行状态检查。
 
 当前不提供 XWayland、最小化、系统窗口菜单、自动空闲锁屏/熄屏。
 圆角、阴影和位置动画已有；背景模糊、客户内容尺寸插值与关闭快照动画尚未完成。
@@ -39,12 +39,14 @@ N100 日常入口是 `/home/jzy/code/lingxi` 的 main。保存工作并结束旧
 ```sh
 cd /home/jzy/code/lingxi
 ./target/release/lingxi --check-config --config lingxi.toml
-./target/release/lingxi --drm --session --config lingxi.toml
+./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
+./target/release/lingxi session start
 ```
 
 [正式配置](lingxi.toml) 使用 N100 的 `jzy` 路径，包含飞白、wl-clipboard 授权、壁纸与原生锁屏。
 换机器需修改实际程序/图片路径。图片保存在 Pictures 中，不提交 Git。
-`--session` 导出实际 Wayland 显示环境供 D-Bus/systemd 用户服务使用，不会自动完成 Portal 部署。
+会话入口使用 systemd 用户服务管理 Portal，依赖安装、预览和诊断见
+[标准会话与屏幕共享服务](docs/session-services.md)。`lingxi session check` 核对正在运行的授权和共享前置条件。
 现有 `~/.config/lingxi/autostart.sh` 启动飞白；不加 `--no-autostart`。
 
 在已有桌面中隔离调试：
@@ -122,7 +124,7 @@ python3 scripts/clipboard-smoke.py --binary target/release/lingxi \
 ```
 
 GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔离脚本不验证真实用户密码、
-物理多屏或挂起恢复。下一步优先完善会话服务管理，并进行恢复与长期日常使用验收；
+物理多屏或挂起恢复。下一步优先验收标准会话中的真实会议共享，并进行恢复与长期日常使用验收；
 自动空闲功能、XWayland 和额外视觉效果后置，详见 [稳定化计划](STABILIZATION.md)。
 
 ## 文档导航
@@ -134,6 +136,7 @@ GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔�
 | 多屏、配置、GPU、会话 | [多屏](MULTI-OUTPUT.md)、[输出生命周期](OUTPUTS.md)、[配置](RUNTIME-CONFIG.md)、[GPU](GPU.md)、[运行时](RUNTIME.md)、[会话](SESSION-ENV.md) |
 | 截图、共享、剪贴板、锁屏 | [截图交互](CAPTURE-UX.md)、[捕获与共享](CAPTURE.md)、[剪贴板](CLIPBOARD.md)、[锁屏](NATIVE-LOCK.md) |
 | 壁纸和显示桌面 | [壁纸](docs/native-wallpaper.md)、[显示桌面](docs/show-desktop.md) |
+| 标准会话、Portal 和共享诊断 | [会话服务](docs/session-services.md) |
 
 ## License
 

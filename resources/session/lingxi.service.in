@@ -1,0 +1,20 @@
+[Unit]
+Description=Lingxi Wayland session
+BindsTo=graphical-session.target
+Before=graphical-session.target
+Wants=graphical-session-pre.target
+After=graphical-session-pre.target
+Wants=xdg-desktop-portal.service pipewire.socket wireplumber.service
+
+[Service]
+Type=notify
+NotifyAccess=main
+Environment=LINGXI_SESSION_MANAGED=1
+ExecStart=@COMPOSITOR@ --drm --session --config @CONFIG@
+ExecStopPost=@COMPOSITOR@ session cleanup
+Slice=session.slice
+KillMode=control-group
+TimeoutStartSec=60
+TimeoutStopSec=15
+StandardOutput=journal
+StandardError=journal

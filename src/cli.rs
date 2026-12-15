@@ -25,6 +25,7 @@ pub enum Command {
     Help,
     Version,
     Authenticate,
+    Session(crate::session::Command),
     Run(Options),
     Message(crate::control::ipc::MessageOptions),
 }
@@ -35,12 +36,18 @@ pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [-
 Screenshot options: --kind region|screen|window [--target ID] [--no-edit] [--cursor]
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
-Headless uses a GPU render node and does not take over a monitor or TTY.";
+Headless uses a GPU render node and does not take over a monitor or TTY.
+Session commands: lingxi session install --config PATH [--portal-backend PATH] [--apply]
+                  lingxi session start | check [--config PATH] [--json]
+                  lingxi session --help";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let collected: Vec<_> = args.into_iter().collect();
     if collected == ["--auth-worker"] {
         return Ok(Command::Authenticate);
+    }
+    if collected.first().is_some_and(|arg| arg == "session") {
+        return crate::session::parse(collected.into_iter().skip(1)).map(Command::Session);
     }
     if collected.first().is_some_and(|arg| arg == "msg") {
         return parse_message(collected.into_iter().skip(1));

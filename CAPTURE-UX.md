@@ -56,5 +56,5 @@ cd /home/jzy/code/lingxi
 
 窗口/整屏快捷键仍沿用首版直接打开编辑器的行为；这轮改变的是区域选择和编辑器复制退出。显式 `msg screenshot --kind region --no-edit` 在有效拖选后直接复制退出。实际双屏/物理 VT、具体会议应用仍需单独实测。
 
-需要共享时先按 CAPTURE.md 准备依赖及授权配置，再在该灵犀会话的终端运行
-`python3 scripts/capture-services.py`。此辅助脚本仍是开发用入口，常规服务生命周期管理待完善。
+共享使用 [标准会话服务](docs/session-services.md)：一次性安装用户配置，随后用
+`lingxi session start` 启动。Portal 和共享后端由 systemd/D-Bus 管理。

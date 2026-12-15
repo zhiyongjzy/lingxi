@@ -55,6 +55,9 @@ pub(crate) fn peer_pid(stream: &UnixStream) -> Option<u32> {
     (peer.pid > 0 && peer.uid == unsafe { libc::geteuid() }).then_some(peer.pid as u32)
 }
 impl ExecutablePolicy {
+    pub(crate) fn includes_path(&self, path: &Path) -> bool {
+        Executable::at(path).is_ok_and(|identity| self.executables.contains(&identity))
+    }
     pub fn from_paths(paths: &[String], label: &str) -> Result<Self, String> {
         let mut executables = HashSet::new();
         for path in paths {

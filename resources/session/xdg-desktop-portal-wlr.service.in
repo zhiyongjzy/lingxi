@@ -1,0 +1,14 @@
+[Unit]
+Description=Portal service (wlr screen sharing backend)
+PartOf=graphical-session.target
+After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.impl.portal.desktop.wlr
+ExecStart=@BACKEND@
+@LIBRARY_ENV@
+Slice=session.slice
+TimeoutStopSec=5
+Restart=on-failure
