@@ -1,5 +1,8 @@
 # 标准外部锁屏
 
+灵犀现在默认使用 [内置锁屏](NATIVE-LOCK.md)，按需启动独立认证进程。
+本文记录 `lock.backend = "external"` 的标准客户端兼容模式及已知上游限制。
+
 灵犀使用 `ext-session-lock-v1`，默认客户端为 hyprlock。灵犀负责整个会话的场景、输入、输出覆盖确认和异常恢复；客户端负责界面与系统 PAM 认证。锁屏覆盖全部屏幕、全部工作区，应用和窗口布局保留。
 
 ## 使用
@@ -19,6 +22,7 @@ SSH 终端需要指定当前实例的 `LINGXI_SOCKET` 或 `--socket PATH`。普�
 
 ```toml
 [lock]
+backend = "external"
 command = ["hyprlock", "--config", "{default-config}", "--grace", "0", "--immediate-render", "--no-fade-in"]
 pam_service = "hyprlock"
 restart_limit = 2

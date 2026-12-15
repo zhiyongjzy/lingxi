@@ -604,7 +604,7 @@ fn password_keys_reach_only_the_lock_surface_and_normal_shortcuts_cannot_spawn()
     let result = h.request(Op::Ping);
     assert!(result.keys.contains(&(30, true)) && result.keys.contains(&(30, false)));
     assert!(h.state.children.is_empty());
-    assert!(h.state.password_input.is_empty());
+    assert!(h.state.native_lock.password.is_empty());
     assert!(h.state.locked);
     h.state.execute_action(crate::input::Action::Quit);
     h.state
@@ -635,10 +635,7 @@ fn seat_pause_releases_lock_client_keys_without_replaying_shortcuts() {
 #[test]
 fn stale_internal_authentication_success_cannot_unlock_external_session() {
     let mut h = Fixture::new();
-    let (sender, receiver) = mpsc::channel();
-    h.state.auth_pending = Some(receiver);
-    sender.send(Ok(())).unwrap();
-    h.state.poll_authentication();
+    h.state.test_native_authentication(Ok(()));
     assert!(h.state.locked);
 }
 

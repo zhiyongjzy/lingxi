@@ -171,6 +171,7 @@ impl LingxiState {
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
         self.input_paused = true;
+        self.cancel_native_authentication();
         self.invalidate_activation();
         self.dismiss_all_popups();
         self.input_serials.clear();

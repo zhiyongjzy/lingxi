@@ -1,6 +1,8 @@
 //! 灵犀配置系统
 
 use serde::Deserialize;
+pub mod lock;
+pub use lock::{LockBackend, LockConfig};
 pub mod outputs;
 pub mod wallpaper;
 
@@ -68,36 +70,6 @@ pub struct CaptureConfig {
 pub struct ClipboardConfig {
     /// Privileged data-control clients; standard focused copy/paste needs no grant.
     pub trusted_executables: Vec<String>,
-}
-
-#[derive(Debug, Deserialize, Clone, PartialEq)]
-#[serde(default, deny_unknown_fields)]
-pub struct LockConfig {
-    pub command: Vec<String>,
-    pub pam_service: String,
-    pub restart_limit: u32,
-    pub startup_timeout_ms: u64,
-}
-impl Default for LockConfig {
-    fn default() -> Self {
-        Self {
-            command: [
-                "hyprlock",
-                "--config",
-                "{default-config}",
-                "--grace",
-                "0",
-                "--immediate-render",
-                "--no-fade-in",
-            ]
-            .into_iter()
-            .map(str::to_owned)
-            .collect(),
-            pam_service: "hyprlock".into(),
-            restart_limit: 2,
-            startup_timeout_ms: 10_000,
-        }
-    }
 }
 
 /// Input settings are independent of application key repeat.
@@ -514,26 +486,7 @@ impl LingxiConfig {
         if paths.len() > 8 {
             return Err("At most 8 distinct wallpaper paths are supported".into());
         }
-        if self.lock.command.is_empty()
-            || self.lock.command.len() > 64
-            || self
-                .lock
-                .command
-                .iter()
-                .any(|arg| arg.contains('\0') || arg.len() > 4096)
-            || self.lock.command[0].trim().is_empty()
-            || self.lock.pam_service.is_empty()
-            || self.lock.pam_service.len() > 64
-            || !self
-                .lock
-                .pam_service
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            || self.lock.restart_limit > 5
-            || !(100..=60_000).contains(&self.lock.startup_timeout_ms)
-        {
-            return Err("Invalid lock command, PAM service or restart settings".into());
-        }
+        self.lock.validate()?;
         if [
             self.animations.window_open_ms,
             self.animations.window_close_ms,

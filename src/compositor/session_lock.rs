@@ -107,6 +107,16 @@ impl Drop for LaunchArtifact {
     }
 }
 impl SessionLock {
+    pub(crate) fn begin_native(&mut self) {
+        self.epoch = self.epoch.wrapping_add(1);
+        self.confirmed = false;
+        self.coverage.clear();
+        self.error = None;
+    }
+    pub(crate) fn finish_native(&mut self) {
+        self.confirmed = false;
+        self.coverage.clear();
+    }
     pub(crate) fn new() -> Self {
         let mut state = Self::default();
         state.display_available = true;
@@ -137,12 +147,24 @@ impl SessionLock {
 
 impl LingxiState {
     pub(crate) fn request_lock(&mut self) -> Result<(), String> {
-        let result = if self.config.input.experimental_internal_lock {
+        let result = if self.config.input.experimental_internal_lock
+            || self.config.lock.backend == crate::config::LockBackend::Native
+        {
             if self.session_lock.active {
                 Err("External lock already active".into())
             } else {
-                self.begin_internal_lock();
-                Ok(())
+                if !std::path::Path::new("/etc/pam.d")
+                    .join(&self.config.lock.pam_service)
+                    .is_file()
+                {
+                    Err(format!(
+                        "PAM service /etc/pam.d/{} is missing",
+                        self.config.lock.pam_service
+                    ))
+                } else {
+                    self.begin_internal_lock();
+                    Ok(())
+                }
             }
         } else {
             self.request_session_lock()
@@ -154,12 +176,34 @@ impl LingxiState {
         result
     }
     pub(crate) fn lock_snapshot(&self) -> serde_json::Value {
-        serde_json::json!({"phase":if self.locked && !self.session_lock.active {"internal"} else {self.session_lock.phase()},"epoch":self.session_lock.epoch,
+        let ready = if self.native_lock_active() {
+            let view = self.scene_cache.native_lock.borrow();
+            self.outputs
+                .active_ids()
+                .into_iter()
+                .filter(|id| view.ready(*id))
+                .map(|id| id.0)
+                .collect::<Vec<_>>()
+        } else {
+            self.session_lock
+                .surfaces
+                .iter()
+                .filter_map(|(id, s)| {
+                    (self.outputs.output(*id) == Some(&s.output)
+                        && s.surface.alive()
+                        && smithay::backend::renderer::utils::with_renderer_surface_state(
+                            s.surface.wl_surface(),
+                            |state| state.buffer().is_some(),
+                        )
+                        .unwrap_or(false))
+                    .then_some(id.0)
+                })
+                .collect()
+        };
+        serde_json::json!({"backend":if !self.session_lock.active && (self.native_lock_active() || self.config.lock.backend==crate::config::LockBackend::Native || self.config.input.experimental_internal_lock) {"native"} else {"external"},"phase":if self.native_lock_active() {if self.native_lock.busy() {"authenticating"} else if self.session_lock.confirmed {"locked"} else {"locking"}} else {self.session_lock.phase()},"epoch":self.session_lock.epoch,
             "protected":self.locked,"confirmed":self.session_lock.confirmed,
-            "client_pid":self.session_lock.pid,"last_error":self.session_lock.error,
-            "ready_outputs":self.session_lock.surfaces.iter().filter_map(|(id,s)| {
-                (self.outputs.output(*id) == Some(&s.output) && s.surface.alive() && smithay::backend::renderer::utils::with_renderer_surface_state(s.surface.wl_surface(),|state|state.buffer().is_some()).unwrap_or(false)).then_some(id.0)
-            }).collect::<Vec<_>>(),
+            "client_pid":self.session_lock.pid,"auth_pid":self.native_lock.auth.as_ref().map(|a|a.pid()),"last_error":self.native_lock.error.as_ref().or(self.session_lock.error.as_ref()),
+            "ready_outputs":ready,
             "covered_outputs":self.session_lock.coverage.iter().filter_map(|(id,c)|c.presented.then_some(id.0)).collect::<Vec<_>>()})
     }
     pub(crate) fn request_session_lock(&mut self) -> Result<(), String> {
@@ -389,7 +433,7 @@ impl LingxiState {
         .map(|(surface, origin)| (surface, origin.to_f64()))
     }
     pub(crate) fn sync_lock_outputs(&mut self) {
-        if !self.session_lock.active {
+        if !self.locked && !self.session_lock.active {
             return;
         }
         let active = self.outputs.active_ids().to_vec();
@@ -446,7 +490,7 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn lock_frame(&self, output: &Output) -> Option<LockFrame> {
-        if !self.session_lock.active {
+        if !self.locked {
             return None;
         }
         let id = self.outputs.output_id(output)?;
@@ -458,7 +502,7 @@ impl LingxiState {
         })
     }
     pub(crate) fn lock_needs_present(&self, output: &Output) -> bool {
-        self.session_lock.active
+        self.locked
             && self
                 .outputs
                 .output_id(output)
@@ -466,7 +510,7 @@ impl LingxiState {
                 .is_some_and(|c| !c.presented)
     }
     pub(crate) fn confirm_lock_frame(&mut self, frame: LockFrame) {
-        if !self.session_lock.active || frame.epoch != self.session_lock.epoch {
+        if !self.locked || frame.epoch != self.session_lock.epoch {
             return;
         }
         if let Some(coverage) = self.session_lock.coverage.get_mut(&frame.output) {
@@ -486,6 +530,9 @@ impl LingxiState {
             if let Some(confirmation) = self.session_lock.confirmation.take() {
                 confirmation.lock();
                 self.session_lock.confirmed = true;
+            } else if self.native_lock_active() && !self.session_lock.confirmed {
+                self.session_lock.confirmed = true;
+                self.mark_dirty();
             }
         }
     }

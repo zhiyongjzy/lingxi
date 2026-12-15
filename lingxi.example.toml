@@ -50,11 +50,12 @@ repeat_rate = 25
 experimental_internal_lock = false
 
 [lock]
-command = ["hyprlock", "--config", "{default-config}", "--grace", "0", "--immediate-render", "--no-fade-in"]
-# 使用已存在的 PAM 服务；不会隐式退回到另一种认证策略。
-pam_service = "hyprlock"
-restart_limit = 2
-startup_timeout_ms = 10000
+# 内置锁屏界面，提交密码时按需启动本程序的认证子进程。
+backend = "native"
+pam_service = "login"
+auth_timeout_ms = 30000
+background = "wallpaper" # wallpaper / solid
+background_dim = 0.55
 
 [clipboard]
 # 后台读写权限，默认无授权；普通窗口复制粘贴和截图不需要配置。

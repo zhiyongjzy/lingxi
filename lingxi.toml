@@ -70,18 +70,12 @@ editor = []
 trusted_executables = []
 
 [lock]
-# 使用 N100 已准备并验证的独立 Hyprlock 客户端，运行文件位于 Git 忽略目录。
-# 系统正式安装 Hyprlock 后，可将第一个参数改为 /usr/bin/hyprlock。
-command = [
-    "/home/jzy/code/lingxi/.runtime-deps/hyprlock/bin/lingxi-hyprlock",
-    "--config", "{default-config}",
-    "--grace", "0",
-    "--immediate-render", "--no-fade-in",
-]
-# 明确使用 N100 已有的 PAM 策略；不创建或修改 /etc/pam.d 文件。
+# 内置锁屏界面，提交密码时按需启动本程序的认证子进程。
+backend = "native"
 pam_service = "login"
-restart_limit = 2
-startup_timeout_ms = 10000
+auth_timeout_ms = 30000
+background = "wallpaper" # wallpaper / solid
+background_dim = 0.55
 
 # 不固定显示器名称、分辨率或连接口，使用已连接显示器的首选模式。
 # 需要指定缩放/位置时，先通过 lingxi msg outputs 查询名称，再添加：

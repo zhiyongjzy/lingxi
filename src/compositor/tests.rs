@@ -16,6 +16,8 @@ mod firefox;
 mod foreign_dialog;
 #[path = "multi_output_tests.rs"]
 mod multi_output;
+#[path = "native_lock_tests.rs"]
+mod native_lock;
 #[path = "output_tests.rs"]
 mod output_lifecycle;
 #[path = "runtime_config_tests.rs"]
@@ -140,7 +142,7 @@ fn locked_key_releases_update_modifiers_and_pointer_cannot_focus() {
     key(&mut h, 42, false); // Left Shift
     key(&mut h, 30, true);
     key(&mut h, 30, false); // A
-    assert_eq!(h.state.password_input, "a");
+    assert_eq!(h.state.native_lock.password.test_value(), "a");
     assert!(!h.state.seat.get_keyboard().unwrap().modifier_state().shift);
     use smithay::backend::input::{ButtonState, InputEvent};
     h.state
@@ -858,14 +860,24 @@ impl Harness {
                 let id = match request {
                     Request::CopyClipboard(payload) => {
                         let source = data_manager.create_data_source(&qh, payload.clone());
-                        for mime in payload.formats.keys() { source.offer(mime.clone()); }
-                        _data_device.set_selection(Some(&source), client.events.lock().unwrap().input_serial);
+                        for mime in payload.formats.keys() {
+                            source.offer(mime.clone());
+                        }
+                        _data_device.set_selection(
+                            Some(&source),
+                            client.events.lock().unwrap().input_serial,
+                        );
                         clipboard_sources.push(source);
                         0
                     }
-                    Request::ClearClipboard => { _data_device.set_selection(None, 0); 0 }
+                    Request::ClearClipboard => {
+                        _data_device.set_selection(None, 0);
+                        0
+                    }
                     Request::DropClipboardSources => {
-                        for source in clipboard_sources.drain(..) { source.destroy(); }
+                        for source in clipboard_sources.drain(..) {
+                            source.destroy();
+                        }
                         0
                     }
                     Request::BindDataControl(ext) => {
@@ -882,9 +894,22 @@ impl Harness {
                         use std::{io::Read, os::fd::AsFd};
                         queue.roundtrip(&mut client).unwrap();
                         let (mut input, output) = UnixStream::pair().unwrap();
-                        input.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
-                        if ext { client.ext_clipboard_offer.as_ref().unwrap().receive(mime, output.as_fd()); }
-                        else { client.wlr_clipboard_offer.as_ref().unwrap().receive(mime, output.as_fd()); }
+                        input
+                            .set_read_timeout(Some(Duration::from_secs(5)))
+                            .unwrap();
+                        if ext {
+                            client
+                                .ext_clipboard_offer
+                                .as_ref()
+                                .unwrap()
+                                .receive(mime, output.as_fd());
+                        } else {
+                            client
+                                .wlr_clipboard_offer
+                                .as_ref()
+                                .unwrap()
+                                .receive(mime, output.as_fd());
+                        }
                         drop(output);
                         queue.roundtrip(&mut client).unwrap();
                         let mut bytes = Vec::new();
@@ -896,21 +921,34 @@ impl Harness {
                         if ext {
                             let manager: clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1 = globals.bind(&qh, 1..=1, ()).unwrap();
                             let source = manager.create_data_source(&qh, payload.clone());
-                            for mime in payload.formats.keys() { source.offer(mime.clone()); }
-                            ext_data_control.as_ref().unwrap().set_selection(Some(&source));
+                            for mime in payload.formats.keys() {
+                                source.offer(mime.clone());
+                            }
+                            ext_data_control
+                                .as_ref()
+                                .unwrap()
+                                .set_selection(Some(&source));
                             ext_sources.push(source);
                         } else {
                             let manager: clipboard::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1 = globals.bind(&qh, 1..=2, ()).unwrap();
                             let source = manager.create_data_source(&qh, payload.clone());
-                            for mime in payload.formats.keys() { source.offer(mime.clone()); }
-                            wlr_data_control.as_ref().unwrap().set_selection(Some(&source));
+                            for mime in payload.formats.keys() {
+                                source.offer(mime.clone());
+                            }
+                            wlr_data_control
+                                .as_ref()
+                                .unwrap()
+                                .set_selection(Some(&source));
                             wlr_sources.push(source);
                         }
                         0
                     }
                     Request::ClearDataControl(ext) => {
-                        if ext { ext_data_control.as_ref().unwrap().set_selection(None); }
-                        else { wlr_data_control.as_ref().unwrap().set_selection(None); }
+                        if ext {
+                            ext_data_control.as_ref().unwrap().set_selection(None);
+                        } else {
+                            wlr_data_control.as_ref().unwrap().set_selection(None);
+                        }
                         0
                     }
                     request @ (Request::ReadClipboard | Request::ReadClipboardAs(_)) => {
@@ -1666,18 +1704,13 @@ fn failed_authentication_keeps_lock_and_success_restores_focus() {
     let mut h = Harness::new();
     let id = h.request(Request::Create(true));
     h.state.begin_internal_lock();
-    let (sender, receiver) = mpsc::channel();
-    h.state.auth_pending = Some(receiver);
     h.state.poll_authentication();
     assert!(h.state.locked);
-    sender.send(Err("test failure".into())).unwrap();
-    h.state.poll_authentication();
+    h.state
+        .test_native_authentication(Err("test failure".into()));
     assert!(h.state.locked);
-    assert!(h.state.password_error.is_some());
-    let (sender, receiver) = mpsc::channel();
-    h.state.auth_pending = Some(receiver);
-    sender.send(Ok(())).unwrap();
-    h.state.poll_authentication();
+    assert!(h.state.native_lock.error.is_some());
+    h.state.test_native_authentication(Ok(()));
     assert!(!h.state.locked);
     assert_eq!(h.focus_id(), Some(id));
 }
@@ -2079,7 +2112,7 @@ fn unbound_pointer_and_move_keys_do_not_have_hardcoded_fallbacks() {
 }
 
 #[test]
-fn help_and_quit_cancel_active_drag_and_default_lock_does_not_claim_protection() {
+fn help_and_quit_cancel_active_drag_and_default_native_lock_protects() {
     use crate::input::{Action, controls::Mode};
     let mut h = Harness::new();
     let id = h.request(Request::Create(true));
@@ -2097,11 +2130,12 @@ fn help_and_quit_cancel_active_drag_and_default_lock_does_not_claim_protection()
     button(&mut h, 0x110, false);
     tap(&mut h, 1);
     key(&mut h, 56, true);
-    tap(&mut h, 38); // Super+Alt+L is now the explicit lock reservation.
+    tap(&mut h, 38); // Super+Alt+L starts the native protection scope.
     key(&mut h, 56, false);
     key(&mut h, 125, false);
-    assert!(!h.state.locked);
-    assert!(h.state.controls.notice.is_some());
+    assert!(h.state.native_lock_active());
+    assert!(!h.state.session_lock.confirmed);
+    assert!(h.state.native_lock.auth.is_none());
     h.state.execute_action(Action::Quit);
     button(&mut h, 0x110, true);
     button(&mut h, 0x110, false);
@@ -2415,7 +2449,7 @@ fn trusted_virtual_keys_work_normally_but_are_blocked_by_modal_ui_and_lock() {
             .iter()
             .any(|(key, _)| *key == 46)
     );
-    assert!(h.state.password_input.is_empty());
+    assert!(h.state.native_lock.password.is_empty());
 }
 
 struct InputMethodTrial {
@@ -2792,7 +2826,14 @@ fn unauthorized_clients_cannot_bind_privileged_globals_even_with_known_names() {
                         (),
                     );
             } else if interface == "ext_data_control_manager_v1" {
-                globals.registry().bind::<clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1, _, _>(name, 1, &qh, ());
+                globals
+                    .registry()
+                    .bind::<clipboard::ext_data_control_manager_v1::ExtDataControlManagerV1, _, _>(
+                        name,
+                        1,
+                        &qh,
+                        (),
+                    );
             } else {
                 globals.registry().bind::<clipboard::zwlr_data_control_manager_v1::ZwlrDataControlManagerV1, _, _>(name, 2, &qh, ());
             }

@@ -311,10 +311,7 @@ fn activation_rejects_missing_or_wrong_provenance_and_lock_replays() {
     h.request(Request::ActivationToken(Some(source), Some(serial)));
     h.state.begin_internal_lock();
     h.request(Request::Activate(target));
-    let (sender, receiver) = mpsc::channel();
-    h.state.auth_pending = Some(receiver);
-    sender.send(Ok(())).unwrap();
-    h.state.poll_authentication();
+    h.state.test_native_authentication(Ok(()));
     h.request(Request::Activate(target));
     assert_eq!(h.state.active_workspace, 1);
     h.state.validate_model().unwrap();

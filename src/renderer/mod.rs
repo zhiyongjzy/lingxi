@@ -49,3 +49,5 @@ impl Default for RenderEffects {
 // - 高斯阴影
 
 pub mod hud;
+pub(crate) mod lock;
+pub(crate) mod text;

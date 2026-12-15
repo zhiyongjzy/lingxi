@@ -29,8 +29,9 @@ pub struct SceneCache {
     pub(crate) cursor: std::cell::RefCell<super::cursor::CursorThemeCache>,
     pub(crate) wallpaper: super::wallpaper::WallpaperCache,
     hud: std::cell::RefCell<std::collections::HashMap<OutputId, crate::renderer::hud::HudCache>>,
-    font: Option<crate::renderer::hud::Font>,
-    lock_ids: [Id; 32],
+    pub(crate) font: Option<crate::renderer::hud::Font>,
+    pub(crate) lock_ids: [Id; 32],
+    pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
     focus_ids: [Id; 12],
     shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
 }
@@ -59,6 +60,7 @@ impl SceneCache {
             hud: std::cell::RefCell::new(std::collections::HashMap::new()),
             font: crate::renderer::hud::Font::load(),
             lock_ids: std::array::from_fn(|_| Id::new()),
+            native_lock: Default::default(),
             focus_ids: std::array::from_fn(|_| Id::new()),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
@@ -70,6 +72,7 @@ impl SceneCache {
         super::hud::render(lines, size, self.font.as_ref())
     }
     pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
+        self.native_lock.borrow_mut().retain_outputs(active);
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
         self.shadows
             .borrow_mut()
@@ -147,100 +150,15 @@ fn build_scene_for(
         return elements;
     }
 
-    // --- 锁屏 UI (lingxi 自绘: 深色背景 + 密码圆点框) ---
-    if state.locked {
-        let mut ids = state.scene_cache.lock_ids.iter();
-        let output_geo = (coordinates.rect.size.w, coordinates.rect.size.h);
-        let (ow, oh) = output_geo;
-
-        // 渲染顺序: elements[0] = 最顶层, elements[last] = 最底层
-        // 所以先 push UI (顶层), 最后 push 背景 (底层)
-
-        // 1. 密码输入框背景 (居中, 500x80, 亮灰 #585b70 — 明显可见)
-        let box_w = 500;
-        let box_h = 80;
-        let box_x = (ow - box_w) / 2;
-        let box_y = (oh - box_h) / 2;
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded lock decoration count").clone(),
-            coordinates.local_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((box_x, box_y)),
-                Size::from((box_w, box_h)),
-            )),
-            0usize,
-            [0.345, 0.357, 0.439, 1.0], // #585b70 Catppuccin overlay0
-            Kind::Unspecified,
-        )));
-
-        // 3. 固定提示条 (密码框上方 — 让用户知道是锁屏)
-        // 蓝色横条 200x6, 居中, 在密码框上方 20px
-        let hint_w = 200;
-        let hint_h = 6;
-        let hint_x = (ow - hint_w) / 2;
-        let hint_y = box_y - 30;
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded lock decoration count").clone(),
-            coordinates.local_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((hint_x, hint_y)),
-                Size::from((hint_w, hint_h)),
-            )),
-            0usize,
-            [0.537, 0.706, 0.980, 1.0], // #89b4fa Catppuccin blue
-            Kind::Unspecified,
-        )));
-
-        // 4. 密码圆点 (每输入 1 个字符画 1 个白色圆点)
-        let dot_size = 14;
-        let dot_gap = 10;
-        let pw_len = state.password_input.chars().count().min(20);
-        let dots_total_w = pw_len as i32 * (dot_size + dot_gap);
-        let dots_start_x = (ow - dots_total_w) / 2;
-        let dots_y = box_y + (box_h - dot_size) / 2;
-        for i in 0..pw_len {
-            let dx = dots_start_x + i as i32 * (dot_size + dot_gap);
-            elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-                ids.next().expect("bounded lock decoration count").clone(),
-                coordinates.local_rectangle_to_physical(Rectangle::new(
-                    SmithayPoint::from((dx, dots_y)),
-                    Size::from((dot_size, dot_size)),
-                )),
-                0usize,
-                [1.0, 1.0, 1.0, 1.0], // 纯白
-                Kind::Unspecified,
-            )));
-        }
-
-        // 5. 密码错误提示 (红色粗条)
-        if state.password_error.is_some() {
-            let err_w = 400;
-            let err_h = 6;
-            let err_x = (ow - err_w) / 2;
-            let err_y = box_y + box_h + 15;
-            elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-                ids.next().expect("bounded lock decoration count").clone(),
-                coordinates.local_rectangle_to_physical(Rectangle::new(
-                    SmithayPoint::from((err_x, err_y)),
-                    Size::from((err_w, err_h)),
-                )),
-                0usize,
-                [0.953, 0.545, 0.659, 1.0], // #f38ba8 red
-                Kind::Unspecified,
-            )));
-        }
-
-        // 6. 全屏背景 (最底层 — 最后 push)
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded lock decoration count").clone(),
-            coordinates.local_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((0, 0)),
-                Size::from((ow, oh)),
-            )),
-            0usize,
-            [0.118, 0.118, 0.180, 1.0], // #1e1e2e Catppuccin base
-            Kind::Unspecified,
-        )));
-
-        // 锁屏时不画其他 (光标/窗口/layer)
+    if state.native_lock_active() {
+        super::lock::push(
+            renderer,
+            state,
+            output,
+            output_id,
+            &coordinates,
+            &mut elements,
+        );
         return elements;
     }
 

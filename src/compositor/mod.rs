@@ -16,6 +16,7 @@ pub mod handlers;
 pub mod input_method;
 mod locking;
 mod multi_output;
+pub(crate) mod native_lock;
 pub(crate) mod outputs;
 mod popups;
 pub(crate) mod session_lock;
@@ -73,8 +74,10 @@ pub use workspace::{ManagedWindow, WindowId, Workspace};
 pub struct LingxiState {
     pub(crate) capture: capture::CaptureState,
     pub(crate) clipboard: clipboard::Clipboard,
-    pub(crate) ext_data_control_state: smithay::wayland::selection::ext_data_control::DataControlState,
-    pub(crate) wlr_data_control_state: smithay::wayland::selection::wlr_data_control::DataControlState,
+    pub(crate) ext_data_control_state:
+        smithay::wayland::selection::ext_data_control::DataControlState,
+    pub(crate) wlr_data_control_state:
+        smithay::wayland::selection::wlr_data_control::DataControlState,
     // === Smithay 协议状态 ===
     pub compositor_state: CompositorState,
     pub xdg_shell_state: XdgShellState,
@@ -113,10 +116,7 @@ pub struct LingxiState {
     /// 当前是否锁屏
     pub locked: bool,
     pub(crate) session_lock: session_lock::SessionLock,
-    /// 锁屏时用户输入的密码 (按回车调 PAM 验证)
-    pub password_input: String,
-    /// 锁屏时密码错误信息 (Some = 验证失败, 显示几秒后清空)
-    pub password_error: Option<String>,
+    pub(crate) native_lock: native_lock::NativeLock,
 
     // === 核心状态 ===
     pub space: Space<Window>,
@@ -174,7 +174,6 @@ pub struct LingxiState {
     pub wayland_socket: Option<std::ffi::OsString>,
     pub children: Vec<std::process::Child>,
     pub input_method_policy: input_method::InputMethodPolicy,
-    pub auth_pending: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
 }
 
 /// 客户端私有数据
@@ -216,12 +215,18 @@ impl LingxiState {
         let data_device_state = DataDeviceState::new::<Self>(&dh);
         let primary_selection_state = PrimarySelectionState::new::<Self>(&dh);
         let clipboard = clipboard::Clipboard::new(&config.clipboard);
-        let ext_data_control_state = smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
-            &dh, Some(&primary_selection_state), clipboard::trusted,
-        );
-        let wlr_data_control_state = smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
-            &dh, Some(&primary_selection_state), clipboard::trusted,
-        );
+        let ext_data_control_state =
+            smithay::wayland::selection::ext_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                clipboard::trusted,
+            );
+        let wlr_data_control_state =
+            smithay::wayland::selection::wlr_data_control::DataControlState::new::<Self, _>(
+                &dh,
+                Some(&primary_selection_state),
+                clipboard::trusted,
+            );
         let layer_shell_state = WlrLayerShellState::new::<Self>(&dh);
         let viewporter_state = ViewporterState::new::<Self>(&dh);
         let fractional_scale_state = FractionalScaleManagerState::new::<Self>(&dh);
@@ -311,8 +316,7 @@ impl LingxiState {
             popups: popups::PopupPolicy::default(),
             locked: false,
             session_lock: session_lock::SessionLock::new(),
-            password_input: String::new(),
-            password_error: None,
+            native_lock: native_lock::NativeLock::default(),
             space: Space::default(),
             outputs: outputs::OutputRegistry::default(),
             focused_output: None,
@@ -347,7 +351,6 @@ impl LingxiState {
             wayland_socket: None,
             children: Vec::new(),
             input_method_policy,
-            auth_pending: None,
         }
     }
 
@@ -1093,6 +1096,7 @@ impl LingxiState {
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
             .chain(self.outputs.deadline())
             .chain(self.session_lock.deadline())
+            .chain(self.native_lock.deadline())
             .chain(self.capture_cursor_deadline())
             .min()
     }

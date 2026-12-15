@@ -402,36 +402,41 @@ impl LingxiState {
             self.controls.repeat = None;
             if press_state == KeyState::Pressed {
                 self.controls.pressed.insert(keycode);
+                self.controls.consumed.insert(keycode);
             } else {
                 self.controls.pressed.remove(&keycode);
                 self.controls.consumed.remove(&keycode);
             }
             if let Some(keyboard) = self.seat.get_keyboard() {
                 // Both press and release update XKB; neither reaches an app.
-                let (sym, _) = keyboard.input_intercept::<_, _>(
+                let ((sym, mods), _) = keyboard.input_intercept::<_, _>(
                     self,
                     keycode,
                     press_state,
-                    |_state, _mods, keysym| keysym.modified_sym(),
+                    |_state, mods, keysym| (keysym.modified_sym(), *mods),
                 );
-                if press_state == KeyState::Pressed && self.auth_pending.is_none() {
+                self.refresh_native_lock_keyboard();
+                if press_state == KeyState::Pressed && !mods.logo && !mods.alt {
                     match sym.raw() {
+                        0xff1b => self.cancel_native_authentication(),
+                        0x75 if mods.ctrl => self.cancel_native_authentication(),
+                        _ if self.native_lock.busy() => (),
                         0xff0d => self.submit_password(),
                         0xff08 => {
-                            self.password_input.pop();
+                            if mods.ctrl {
+                                self.native_lock.password.clear();
+                            } else {
+                                self.native_lock.password.pop();
+                            }
+                            self.native_lock.error = None;
                         }
-                        0xff1b => {
-                            crate::auth::erase_password(&mut self.password_input);
-                            self.password_error = None;
-                        }
-                        _ => {
+                        _ if !mods.ctrl => {
                             if let Some(ch) = sym.key_char().filter(|ch| !ch.is_control()) {
-                                if self.password_input.len() < 4096 {
-                                    self.password_input.push(ch);
-                                }
-                                self.password_error = None;
+                                self.native_lock.password.push(ch);
+                                self.native_lock.error = None;
                             }
                         }
+                        _ => (),
                     }
                 }
             }

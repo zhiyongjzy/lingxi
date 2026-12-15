@@ -24,6 +24,9 @@ impl LingxiState {
         if config.input.experimental_internal_lock != self.config.input.experimental_internal_lock {
             return Err("experimental_internal_lock changes require restarting Lingxi".into());
         }
+        if config.lock.backend != self.config.lock.backend {
+            return Err("Lock backend changes require restarting Lingxi".into());
+        }
         if self.locked && config.lock != self.config.lock {
             return Err("Lock configuration cannot change while locked".into());
         }

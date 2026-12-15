@@ -35,6 +35,8 @@ pub(crate) struct RuntimeState {
     pub stats: RuntimeStats,
     pub(crate) control_server: Option<crate::control::ipc::Server>,
     pub(crate) virtual_outputs: Vec<VirtualOutput>,
+    auth_watch: Option<crate::auth::process::Attempt>,
+    auth_tokens: Vec<smithay::reexports::calloop::RegistrationToken>,
 }
 pub(crate) struct VirtualOutput {
     pub key: String,
@@ -49,6 +51,7 @@ impl RuntimeState {
         state
             .children
             .iter()
+            .chain(state.native_lock.retiring.iter())
             .any(|child| self.unwatchable_children.contains(&child.id()))
             .then_some(now + Duration::from_secs(1))
     }
@@ -214,14 +217,17 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
         .map_err(|e| io::Error::other(e.to_string()))?;
     let (state, _, _) = data.runtime_parts();
     state.capture.sender = Some(capture_sender);
-    let (clipboard_sender, clipboard_channel) =
-        smithay::reexports::calloop::channel::channel::<crate::compositor::clipboard::ClipboardEvent>();
-    handle.insert_source(clipboard_channel, |event, _, data| {
-        if let Event::Msg(message) = event {
-            let (state, _, _) = data.runtime_parts();
-            state.handle_clipboard_event(message);
-        }
-    }).map_err(|e| io::Error::other(e.to_string()))?;
+    let (clipboard_sender, clipboard_channel) = smithay::reexports::calloop::channel::channel::<
+        crate::compositor::clipboard::ClipboardEvent,
+    >();
+    handle
+        .insert_source(clipboard_channel, |event, _, data| {
+            if let Event::Msg(message) = event {
+                let (state, _, _) = data.runtime_parts();
+                state.handle_clipboard_event(message);
+            }
+        })
+        .map_err(|e| io::Error::other(e.to_string()))?;
     let (state, _, runtime) = data.runtime_parts();
     state.clipboard.sender = Some(clipboard_sender);
     let directory = std::env::var_os("XDG_RUNTIME_DIR")
@@ -298,8 +304,14 @@ pub(crate) fn watch_children<D: RuntimeData + 'static>(
     handle: &LoopHandle<'static, D>,
     data: &mut D,
 ) {
+    watch_authentication(handle, data);
     let (state, _, runtime) = data.runtime_parts();
-    let alive: HashSet<_> = state.children.iter().map(|child| child.id()).collect();
+    let alive: HashSet<_> = state
+        .children
+        .iter()
+        .chain(state.native_lock.retiring.iter())
+        .map(|child| child.id())
+        .collect();
     runtime
         .unwatchable_children
         .retain(|pid| alive.contains(pid));
@@ -332,6 +344,61 @@ pub(crate) fn watch_children<D: RuntimeData + 'static>(
     }
 }
 
+fn watch_authentication<D: RuntimeData + 'static>(handle: &LoopHandle<'static, D>, data: &mut D) {
+    let (state, _, runtime) = data.runtime_parts();
+    let attempt = state.native_lock.auth.as_ref().map(|auth| auth.attempt);
+    if runtime.auth_watch == attempt {
+        return;
+    }
+    for token in runtime.auth_tokens.drain(..) {
+        handle.remove(token);
+    }
+    runtime.auth_watch = attempt;
+    let Some(auth) = &mut state.native_lock.auth else {
+        return;
+    };
+    let attempt = auth.attempt;
+    if let Ok(socket) = auth.socket().try_clone() {
+        match handle.insert_source(
+            Generic::new(socket, Interest::READ, Mode::Level),
+            move |_, _, data| {
+                let (state, _, _) = data.runtime_parts();
+                state.poll_authentication();
+                let remove = state
+                    .native_lock
+                    .auth
+                    .as_ref()
+                    .is_none_or(|auth| auth.attempt != attempt || auth.eof());
+                Ok(if remove {
+                    PostAction::Remove
+                } else {
+                    PostAction::Continue
+                })
+            },
+        ) {
+            Ok(token) => runtime.auth_tokens.push(token),
+            Err(_) => auth.fallback_poll = true,
+        }
+    } else {
+        auth.fallback_poll = true;
+    }
+    match child_pidfd(auth.pid()).and_then(|fd| {
+        handle
+            .insert_source(
+                Generic::new(fd, Interest::READ, Mode::Level),
+                move |_, _, data| {
+                    let (state, _, _) = data.runtime_parts();
+                    state.poll_authentication();
+                    Ok(PostAction::Remove)
+                },
+            )
+            .map_err(|e| io::Error::other(e.to_string()))
+    }) {
+        Ok(token) => runtime.auth_tokens.push(token),
+        Err(_) => auth.fallback_poll = true,
+    }
+}
+
 pub fn accept_client(
     state: &LingxiState,
     display: &Display<LingxiState>,
@@ -359,7 +426,11 @@ pub fn accept_client(
     ) {
         Ok(client) if trusted_clipboard => {
             let mut clients = state.clipboard.clients.borrow_mut();
-            clients.retain(|c| c.get_data::<ClientState>().is_some_and(|data| !data.disconnected.load(std::sync::atomic::Ordering::Acquire)));
+            clients.retain(|c| {
+                c.get_data::<ClientState>().is_some_and(|data| {
+                    !data.disconnected.load(std::sync::atomic::Ordering::Acquire)
+                })
+            });
             clients.push(client);
         }
         Err(error) => tracing::warn!("client connection rejected: {error}"),

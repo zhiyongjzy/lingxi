@@ -110,22 +110,26 @@ fn completed_worker_wakes_authentication_without_a_poll_timer() {
     let mut event_loop = EventLoop::<CompositorData>::try_new().unwrap();
     let mut data = data(&event_loop);
     data.state.begin_internal_lock();
-    let (tx, rx) = mpsc::channel();
-    data.state.auth_pending = Some(rx);
-    let wake = event_loop.get_signal();
-    let worker = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        tx.send(Ok(())).unwrap();
-        wake.wakeup();
-    });
+    let attempt = crate::auth::process::Attempt {
+        epoch: data.state.session_lock.epoch,
+        serial: 1,
+    };
+    data.state.native_lock.expected = Some(attempt);
+    data.state.native_lock.auth = Some(crate::auth::process::fixture_process(
+        attempt,
+        "success",
+        Duration::from_secs(2),
+    ));
+    watch_children(&event_loop.handle(), &mut data);
     let started = Instant::now();
-    event_loop
-        .dispatch(Some(Duration::from_secs(2)), &mut data)
-        .unwrap();
-    data.state.pre_render_tick();
-    worker.join().unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1));
-    assert!(!data.state.locked);
+    while data.state.locked {
+        event_loop
+            .dispatch(Some(Duration::from_secs(2)), &mut data)
+            .unwrap();
+        data.state.pre_render_tick();
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+    assert!(data.state.native_lock.auth.is_none());
 }
 
 #[test]

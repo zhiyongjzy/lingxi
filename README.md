@@ -144,11 +144,13 @@ N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修�
 浮动窗口使用 **Super + 鼠标左键** 拖动，**Super + 右键** 调整大小；普通点击交给应用。
 `--list-keybinds --config PATH` 在启动图形环境之前打印有效键位。
 
-Super+Alt+L 通过统一控制器启动可配置的标准锁屏客户端，默认 hyprlock。协议仅对
+Super+Alt+L 默认打开 [灵犀内置锁屏](NATIVE-LOCK.md)，复用壁纸，提交密码时才启动
+同一个程序的认证子进程。系统 PAM 服务和超时可配置，认证失败、崩溃或过期结果保持锁定。
+可显式选择外部标准锁屏客户端。协议仅对
 控制器拥有的连接开放，灵犀负责全部输出覆盖、输入隔离和客户端崩溃后的保护与恢复。
 原版 Smithay 0.7 下已完成 192 项回归与真实 hyprlock/swaylock 发布版离屏试验，另有三项已知上游限制保留为 ignored；用户密码、多屏热插拔、TTY/挂起及
-笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。内部 PAM 锁仍是显式
-`input.experimental_internal_lock = true` 才选择的旧实验路径，不作为自动后备。
+笔记本仍需实机验收，详见 [标准锁屏](SESSION-LOCK.md)。
+旧 `input.experimental_internal_lock = true` 作为兼容配置识别，新的配置使用 `lock.backend`。
 `input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
 默认白名单为空；输入法保持独立进程，可通过用户自启动脚本随灵犀启动，见
 [飞白自动启动](INPUT-METHOD.md#随灵犀自动启动)。飞白代码及 GNOME/IBus 逻辑保持原样。
@@ -162,7 +164,7 @@ DMA-BUF 只在渲染器成功导入后接受。
 `~/.config/lingxi/lingxi.toml`:
 
 N100 日常启动使用仓库中的 [正式配置 lingxi.toml](lingxi.toml)，包含飞白授权、
-后台剪贴板工具授权、当前壁纸和已准备的锁屏客户端路径：
+后台剪贴板工具授权、当前壁纸和内置锁屏：
 
 ```sh
 cd /home/jzy/code/lingxi
@@ -172,8 +174,7 @@ cd /home/jzy/code/lingxi
 
 该配置按 N100 的 `jzy` 用户路径填写；换机器时修改相应绝对路径。飞白沿用
 `~/.config/lingxi/autostart.sh` 自启动，启动命令不加 `--no-autostart`。
-锁屏运行文件位于 Git 忽略的 `.runtime-deps/hyprlock/`，不随源码提交；新机器
-需要准备客户端或将配置改为已安装的 Hyprlock 路径，参见 [锁屏说明](SESSION-LOCK.md)。
+默认内置锁屏无需准备 Hyprlock 运行文件，参见 [内置锁屏说明](NATIVE-LOCK.md)。
 图片保留在 Pictures 中，仓库只记录路径。直接指定 `--config` 不覆盖现有用户配置；
 也可以自行复制为 `~/.config/lingxi/lingxi.toml`，之后省略 `--config`。
 

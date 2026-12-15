@@ -24,6 +24,7 @@ pub struct Options {
 pub enum Command {
     Help,
     Version,
+    Authenticate,
     Run(Options),
     Message(crate::control::ipc::MessageOptions),
 }
@@ -38,6 +39,9 @@ Headless uses a GPU render node and does not take over a monitor or TTY.";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let collected: Vec<_> = args.into_iter().collect();
+    if collected == ["--auth-worker"] {
+        return Ok(Command::Authenticate);
+    }
     if collected.first().is_some_and(|arg| arg == "msg") {
         return parse_message(collected.into_iter().skip(1));
     }

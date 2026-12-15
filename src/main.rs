@@ -33,6 +33,12 @@ fn main() {
             println!("lingxi {}", env!("CARGO_PKG_VERSION"));
             return;
         }
+        Ok(cli::Command::Authenticate) => {
+            if auth::process::run_worker().is_err() {
+                std::process::exit(2);
+            }
+            return;
+        }
         Ok(cli::Command::Run(options)) => options,
         Ok(cli::Command::Message(options)) => {
             if let Err(error) = control::ipc::message(&options) {
