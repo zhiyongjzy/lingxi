@@ -1,4 +1,7 @@
 Cannot open netlink socket: Operation not permitted
+
+当前版本核对：2026-12-15 main `c46c9e5`。IPC、配置热重载与完整输出规则已实现，授权白名单修改需要重启。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 # Runtime configuration and control architecture
 
 Based on `cfc85a7`, developed in `codex/runtime-config-20261204`. The compositor
@@ -46,9 +49,10 @@ the main loop has actually accepted/rejected a complete candidate.
 The selected startup configuration path is retained separately from values.
 Watching its parent directory covers writes and editor rename-over saves;
 deletion/invalid/incomplete files leave the active configuration intact.
-Explicit reload uses that same path. Input-method executable authorization and
-experimental lock enablement are startup settings; changing them at runtime is
-rejected before touching state. Backend/session/autostart command-line choices
+Explicit reload uses that same path. Input-method, clipboard and capture
+executable authorization are startup settings; changing them at runtime is
+rejected before touching state. Lock settings cannot change while locked;
+the removed experimental lock switch is no longer a valid configuration field. Backend/session/autostart command-line choices
 are preserved and cannot be changed by reloading TOML.
 
 Validation and binding compilation happen before application. The backend
@@ -153,7 +157,7 @@ lingxi msg --socket /run/user/1000/lingxi-PID-NONCE.sock --json outputs
 ```
 
 支持 `state`、`windows`、`workspaces`、`outputs`、`focused-window`、`config`、
-`version` 和 `reload`。`config` 返回已应用修订号、选定配置路径和最近错误；
+`version`、`reload`、`lock`、`show-desktop` 和 `screenshot`。`config` 返回已应用修订号、选定配置路径和最近错误；
 未映射/隐藏窗口的实际屏幕几何为 null。输出列表保留已连接但未启用/未获 CRTC
 的屏幕能力。模式的 `refresh_millihz` 是毫赫兹，不把 59.94 Hz 写成整数 60 Hz。
 
@@ -197,17 +201,18 @@ scale 支持 0.25–8 的有限值；模式必须是设备实际提供的模式�
 
 不重建应用或重置手动分割比例。改变 split_ratio 只影响后续新增分割；新的 gaps
 应用到所有工作区。启停动画会明确结束已有目标，输入绑定变化保留原有按键释放
-账本。输入法白名单和实验锁屏启用属于启动期字段，修改后需要自行重启灵犀。
+账本。输入法、剪贴板和捕获白名单属于启动期字段，修改后需要自行重启灵犀。
+旧实验锁屏开关已删除；锁屏期间拒绝修改锁屏设置。
 
 物理模式变更可能短暂黑屏；失败会尝试重建之前已应用的显示计划。如果硬件已拔除
 或 seat 失权导致恢复也失败，旧配置仍保留，输出进入待恢复状态，IPC 明确报错。
 物理双屏和 NVIDIA 模式切换仍需用户最后确认后单独实测。
 
-N100 候选试用（先保存工作并自行退出当前会话）：
+N100 当前 main 试用（先保存工作并自行退出当前会话）：
 
 ```sh
-cd /home/jzy/code/lingxi-runtime-config-20261204
-./target/release/lingxi --drm --session --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 启动后先查询 windows/outputs；编辑间距或绑定，确认即时生效；改坏 TOML，确认窗口

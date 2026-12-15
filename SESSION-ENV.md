@@ -1,8 +1,11 @@
 # 原生会话环境导出与 Super 子表面手势
 
+当前版本核对：2026-12-15 main `c46c9e5`。会话导出和窗口手势修复已合入 main，文件对话框与菜单已有用户试用反馈。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 基线：861db2b；分支 codex/pointer-session-20261204。
 
-后续候选位于同一 worktree 的 `codex/dialog-menu-20261204` 分支，包含本页全部改动。
+后续对话框与菜单修复包含本页全部改动，均已合入主仓库 main。
 用户已确认 Ctrl+O 恢复；对话框叠放和菜单焦点的新修复、回退方式见
 [DIALOG-MENU.md](DIALOG-MENU.md)。下方 ac1 验证记录是已保存的上一版候选。
 
@@ -22,10 +25,10 @@ surface_under 返回实际命中的 surface，可能是渲染子表面。窗口�
 
 ## Ctrl+O / 用户服务环境
 
-当前原生桌面由 TTY 启动，直接子进程获得 Wayland 环境，但 D-Bus/systemd 用户
-服务的激活环境仍没有 WAYLAND_DISPLAY，GTK portal 因 cannot open display 失败。
+最初的问题是：TTY 启动的直接子进程获得 Wayland 环境，但 D-Bus/systemd 用户
+服务缺少 WAYLAND_DISPLAY，GTK portal 因 cannot open display 失败。
 已对当前 N100 会话导出实际 socket、桌面名称和会话类型，并恢复失败的 GTK portal；
-不安装软件，不重启浏览器或当前合成器。文件对话框的实际操作仍需用户验证。
+不安装软件，不重启浏览器或当前合成器。用户随后确认文件对话框与菜单操作正常。
 
 长期入口使用显式 --drm --session。原生后端在 ListeningSocket 注册成功后、启动
 autostart 之前调用独立 session_environment 适配模块，把已拥有的 socket 名导出
@@ -38,21 +41,21 @@ shell，不新建包依赖。初始化最多等待两秒，超时终止并回收
 
 --session 必须配 --drm；默认未启用。winit/headless 与配置检查不会调用环境导出。
 这一步提供服务启动所需环境，不是完整的 display-manager、图形 target、会话退出
-清理或 screen-sharing portal 实现；这些后续分别设计。
+清理。公共 ScreenCast 捕获链路随后已实现，当前仍由手动脚本接入，完整会话服务管理是下一开发任务。
 
 测试使用独立辅助程序验证 argv、失败和超时回收，不修改真实用户 D-Bus 环境。
 
-## 验证与试用
+## 历史验证（2026-12-04）与当前试用
 
 141 项测试通过，包含原有 GPU/飞白回归、真实子表面 Super/原生手势和隔离导出辅助
 进程/CLI 范围验证。当前 GTK portal 已运行，公共 Settings.Read 返回成功；文件选择
-对话框是否恢复需用户再试 Ctrl+O。
+当时等待用户验证；用户随后确认 Ctrl+O 与菜单功能正常。
 
-在用户自行退出当前灵犀后，于 TTY 启动候选：
+在用户自行退出当前灵犀后，于 TTY 启动当前 main：
 
 ```sh
-cd /home/jzy/code/lingxi-pointer-session-20261204
-./target/release/lingxi --drm --session --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 Firefox 切浮动后，在内容区 Super+左键拖动、Super+右键缩放；原生标题栏和边缘操作

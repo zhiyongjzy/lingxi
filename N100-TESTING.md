@@ -1,4 +1,32 @@
-# N100 stabilization milestones — 2026-11-28 / 2026-11-30
+# N100 验证记录
+
+## 当前 main 验证摘要 — 2026-12-15
+
+代码基线 c46c9e5，已推送。当前能力、未完成功能和优先级见 [实现状态](docs/implementation-status.md)。
+主仓库是 /home/jzy/code/lingxi；日常启动使用 main 与 lingxi.toml，旧 worktree 只用于复现对应旧版本。
+
+最近工作区回归：231 passed、0 failed、16 ignored（主程序 212、算法 15、图像模型 4）。
+另外显式运行 native_wallpaper_gpu 通过；发布版编译无警告，格式与 Git 空白检查通过。
+发布版独立原生锁屏和剪贴板 smoke 均通过，产物在：
+
+```text
+/tmp/lingxi-lock-cleanup-native-20261215-01
+/tmp/lingxi-lock-cleanup-clipboard-20261215-01
+```
+
+16 个默认忽略项需要特定 GPU/应用夹具或仅供子进程测试入口使用；不能算作本次全部通过。
+旧外部锁屏实现、客户端运行文件和专用测试已删除，不再保留其上游问题排除项。
+PAM 自动测试使用私有配置和测试模块，不修改系统认证配置，也不尝试用户密码。
+
+用户已有正常反馈：终端/窗口操作、Firefox 菜单和 Ctrl+O、飞白自启动、截图、原生锁屏。
+实际双屏、拔插/VT/挂起恢复及数小时/数日运行仍需人工验收。当前 DRM 没有主动处理
+Ctrl+Alt+F1–F12 切换，恢复处理已有实现；用 OUTPUTS.md 的系统 chvt 方法分别测试。
+Portal 捕获链路已实现，常规会话服务管理仍待完善。公司笔记本没有部署，继续等待最终确认。
+
+## 历史环境与集成
+
+以下章节保留其当时的版本、配置、统计和 hash。“未实现”“默认禁用”“未合入”等描述
+只适用于标明日期的阶段；不得用于判断当前 main。历史二进制应配当时配置，新字段可能使旧程序拒绝启动。
 
 Test machine: Intel N100, Arch Linux x86_64, Rust 1.100.0, existing Mesa/GBM/EGL,
 Wayland, libinput and libseat libraries. No system packages were installed or
@@ -585,7 +613,7 @@ Only for a later physical N100 trial, from an available local TTY:
 For that previous release, exit with Super + Shift + Q. Establish TTY/SSH recovery before testing input,
 VT transitions, reconnects or locking. No display-manager session entry is installed.
 
-## Remaining acceptance work
+## Historical remaining acceptance work (2026-11-28)
 
 - Physical DRM output and input; real VT pause/resume (code added, not exercised);
   GPU failure/retry, disconnect/reconnect and suspend/resume.

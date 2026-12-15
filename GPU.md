@@ -1,5 +1,8 @@
 # GPU 设备反馈与客户端硬件加速
 
+当前版本核对：2026-12-15 main `c46c9e5`。三个后端共享实际 EGL 设备和 DMA-BUF 能力发现；具体客户端是否硬件加速仍需独立确认。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 灵犀自身使用 GPU 合成画面，并不代表它的客户端也使用 GPU。Mesa 的 Wayland EGL
 需要从合成器获知渲染设备及缓冲区格式；缺少设备发现路径时，Alacritty 等应用会
 回退到 llvmpipe，用 CPU 执行 OpenGL 渲染。
@@ -93,19 +96,18 @@ CPU 100% 表示一个逻辑核；这些是受控样本，不是通用 benchmark�
 
 ## N100 试用
 
-光标/菜单版本已提交到主仓库 main：`d9d85a8`。GPU 修复在独立 worktree
-`/home/jzy/code/lingxi-dmabuf-feedback-20261202`，分支
-`codex/dmabuf-feedback-20261202`，基于该光标提交。它也包含此前的窗口、快捷键、
-输入法和光标/菜单改动。
+GPU 修复与后续运行时/桌面功能均已合入主仓库 main。旧
+`/home/jzy/code/lingxi-dmabuf-feedback-20261202` 是开发时的历史 worktree。
 
 保存工作后退出旧灵犀：Super+Shift+E，松开修饰键，再按 Enter。然后从可用 TTY
 启动新版本：
 
 ```sh
-cd /home/jzy/code/lingxi-dmabuf-feedback-20261202
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
-在新会话打开新的 Alacritty，并按原方式启动飞白。已有 Alacritty/EGL 实例不会
+在新会话打开新的 Alacritty；已有自启动脚本会启动飞白。已有 Alacritty/EGL 实例不会
 因为另一个目录中编译了新版本而自动改变渲染设备。实际 DRM 会话下的终端输出、
-窗口缩放、Firefox 菜单和中文输入仍需人工验收。
+窗口操作、Firefox 菜单和中文输入已有用户正常反馈；实际双屏、恢复和长期运行仍需验收。
+GPU 合成/客户端渲染与视频解码是不同路径，视频硬解还取决于 VA-API 驱动、应用和编码格式。

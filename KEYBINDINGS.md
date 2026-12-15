@@ -1,5 +1,8 @@
 # 默认键位与试用
 
+当前版本核对：2026-12-15 main `c46c9e5`。以下默认键位对应当前代码；个人绑定可覆盖默认项。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 `Super` 通常是键盘上的 Windows 键。新版键位可以用
 `lingxi --list-keybinds --config lingxi.example.toml` 查询，图形会话中用 Super+F1 查看。
 
@@ -23,7 +26,7 @@
 | 退出会话 | Super+Shift+E，然后松开修饰键，重新按 Enter 确认 |
 | 取消退出 | Esc 或点击 |
 | 查看帮助 | Super+F1，方向键翻页，Enter/Esc/点击关闭 |
-| 锁屏 | Super+Alt+L；启动配置的标准客户端 |
+| 锁屏 | Super+Alt+L；打开内置锁屏，Enter 提交密码 |
 | 区域截图 | Print；拖动后松手显示小工具栏，Ctrl+C 复制退出，E 标注，Esc / 右键取消 |
 | 当前窗口 / 当前屏幕截图 | Alt+Print / Ctrl+Print |
 
@@ -40,7 +43,7 @@
 
 ## 配置覆盖
 
-配置修改在下一次启动生效。单独添加一个键位会与默认值合并：
+键位修改随 TOML 保存自动重载；错误保留旧绑定。单独添加一个键位会与默认值合并：
 
 ```toml
 [[binds]]
@@ -57,7 +60,7 @@ action = "unbind"
 重复的自定义键位、无效动作或参数会报错。
 可用动作是 `exec`、`close`、`quit`、`focus`、`move`、`mru`、`resize-mode`、
 `fullscreen`、`floating`、`show-desktop`、`workspace`、`movetoworkspace`、`lock`、`help`、
-`pointer-move`、`pointer-resize`、`screenshot`。截图参数为 `region/screen/window`；`unbind` 仅用于删除默认项。
+`pointer-move`、`pointer-resize`、`screenshot`、`reload`。截图参数为 `region/screen/window`；`unbind` 仅用于删除默认项。
 `focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
 工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
 
@@ -71,7 +74,7 @@ repeat_rate = 25
 
 Super+Alt+L 打开灵犀内置锁屏，按 Enter 提交密码时才启动认证进程；
 状态查询和异常处理见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。认证失败或超时后保持锁定，可重新输入密码。
-Super+L 用于向右切焦点。实机密码认证、TTY 和挂起恢复仍需分别确认。
+Super+L 用于向右切焦点。用户已反馈原生锁屏可用；多屏、TTY 和挂起恢复仍需分别确认。
 
 Super+Alt+L 保留 L 的 Lock 含义，同时给高频的 HJKL 导航保留短组合键。
 [niri 官方默认配置](https://github.com/niri-wm/niri/blob/main/resources/default-config.kdl) 同样用 Super+Alt+L 锁屏，Mod+L 向右切焦点。
@@ -88,12 +91,12 @@ Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
 旧 `focus next/prev` 配置仍接受，但行为采用 MRU；旧 `swap next/prev` 仍可配置，
 默认移动方案使用空间方向。
 
-新版测试程序在 N100 的 `/home/jzy/code/lingxi-hjkl-20261130/target/release/lingxi`。
-旧会话和旧目录保留。请自行结束旧会话，再从本地可用 TTY 启动新版：
+N100 日常程序位于主仓库 `/home/jzy/code/lingxi`；旧测试目录只用于复现历史版本。
+请自行结束旧会话，再从本地可用 TTY 启动当前 main：
 
 ```sh
-cd /home/jzy/code/lingxi-hjkl-20261130
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 建议先打开三个终端，检查上下/左右焦点、交换位置、宽高调整及 Alt+Tab，
@@ -111,7 +114,7 @@ cd /home/jzy/code/lingxi-hjkl-20261130
 再次按快捷键恢复原焦点；启动应用、Alt+Tab 或切换工作区会退出桌面状态。
 配置热重载、显示器变化保持桌面状态。详见 [显示桌面与壁纸操作](docs/show-desktop.md)。
 
-选定的 TOML 文件保存后自动重载；失败保留已应用配置，窗口和工作区保留。手动调用 `lingxi msg reload`，用 `lingxi msg config` 查看修订号/最近错误。也可以自行配置 `Super+Shift+C` 的 `reload` 动作；现有焦点、调整模式和退出键位继续使用原定义。输入法授权和实验锁屏开关属于启动期设置，修改需重新启动。
+选定的 TOML 文件保存后自动重载；失败保留已应用配置，窗口和工作区保留。手动调用 `lingxi msg reload`，用 `lingxi msg config` 查看修订号/最近错误。也可以自行配置 `Super+Shift+C` 的 `reload` 动作；现有焦点、调整模式和退出键位继续使用原定义。输入法、剪贴板和捕获授权属于启动期设置，修改需重新启动；旧实验锁屏开关已删除。
 
 ## 截图与标注
 

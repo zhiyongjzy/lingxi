@@ -1,51 +1,58 @@
-# Lingxi stabilization on N100
+# 灵犀稳定化计划
 
-This project remains an independent Smithay compositor. No niri implementation is copied.
+核对日期：2026-12-15。当前代码基线为 main `c46c9e5`。
+能力与验证证据统一见 [实现状态](docs/implementation-status.md)，模块关系见
+[架构](ARCHITECTURE.md)，历次日志见 [N100 历史记录](N100-TESTING.md)。
 
-Development branch: `codex/stabilize-n100-20261128`. The original N100 checkout and
-its uncommitted changes remain intact; builds use a separate checkout.
+## 当前基础
 
-## First milestone
+窗口生命周期、平铺/浮动、工作区、多屏策略与输出规则、输入法、光标/菜单、GPU 反馈、
+事件驱动运行时、IPC/热重载、截图/共享、剪贴板、壁纸和原生锁屏已进入 main。
+N100 的单屏日常操作已有用户反馈。新的工作重点是会话集成与物理恢复验收。
 
-- Bound layout geometry; correct animation sampling and honor animation settings.
-- Make map/unmap, workspace ownership, focus and visible stacking consistent.
-- Isolate lock input, remove password logging, and authenticate off the event thread.
-  Do not advertise unrestricted input injection.
-- Fix shutdown, nested child environment, resize and render retries.
-- Add regression tests using actual Wayland clients, then an isolated N100 rendering
-  test that does not replace the user's TTY or desktop session.
+当前文档更新只整理实现状态，不启动下一开发任务、不重启桌面或部署公司笔记本。
 
-## Later milestones
+## 下一开发任务：会话服务管理
 
-Actual DRM/TTY operation, pause/resume, output hotplug and multi-monitor scaling;
-native lock coverage with presentation confirmation; XWayland; input
-method authorization; screencopy/portal integration; suspend and reconnect recovery;
-long-running daily application tests. Position animations and client resize behavior
-must be evaluated separately; unit tests do not demonstrate smooth visuals.
+在已有 `--drm --session` 环境导出、独立飞白进程和自启动脚本之上设计完整会话边界：
 
-## Second milestone (2026-11-30)
+- 明确哪些服务由本次灵犀会话创建，哪些是已有用户服务，退出时只回收自己拥有的资源。
+- 把 Portal 的实际捕获授权、后端选择、显示环境和服务启动串成可复现入口，保留 GTK 文件选择。
+- 复用已有 PipeWire/WirePlumber；考虑重启、服务失败与旧 Wayland socket，避免重复启动或污染其他会话。
+- 检查正常退出、再次启动和异常退出的行为，以及环境导出与清理的实际可行边界。
 
-Implemented: immutable WindowId leaves; registry-owned lifetime/ownership state;
-workspace-owned floating geometry; model invariant checks and lifecycle stress;
-strict/cached configuration bindings; native activation; layer exclusive-zone
-layout; stable decoration damage; shared nested/headless runtime data; headless
-GPU CLI and repeatable native Firefox/Alacritty capture. See N100-TESTING.md.
+当前 `scripts/capture-services.py` 是开发辅助脚本；正常桌面部署应使用明确的
+D-Bus/用户服务生命周期。此任务不要求把音频、网络或 Portal 都重新实现到合成器中。
 
-The following milestone is physical N100 interaction and recovery acceptance,
-followed by the remaining desktop features above. No laptop deployment is performed.
+## 并行验收：恢复与长期日常使用
 
-## Deployment boundary
+先保存工作，并保留可用的 SSH/TTY 通道。分别记录配置、应用、实际动作、结果和日志：
 
-No deployment, login-session registration, package installation or desktop changes
-on the company laptop. Only consider that after N100 testing and the user's explicit,
-careful final confirmation. Ubuntu 24.04 needs a compatible build, not an Arch binary.
+1. 单屏连续使用数小时/数日：终端、Firefox、飞白、菜单/文件对话框、截图、复制粘贴和锁屏。
+2. 显示器拔插及全输出断开/重接：窗口和工作区保留，帧回调、输入与焦点恢复。
+3. 座席暂停/恢复：TTY 来回、暂停期间改变拓扑，以及锁屏中发生同样操作。
+4. 挂起/恢复：按机器已有的系统入口触发，分别验证未锁屏和已锁屏状态。
+5. 接上第二屏后测试不同缩放/旋转、跨屏移动、全屏、候选框、截图与单窗口共享。
+6. 具体会议应用的共享：开始、取消、停止、再次共享、锁屏后重新发起。
 
-The 2026-11-30 shortcut revision is documented in KEYBINDINGS.md and N100-TESTING.md.
-It adds per-node split ratios, spatial navigation/movement, MRU switching, configurable
-mouse actions, repeat/release tracking, visible resize/help/quit UI and confirmed quitting.
-Current main uses native locking by default; see NATIVE-LOCK.md for current validation.
+当前没有 Ctrl+Alt+F1–F12 的主动切换处理；用已有系统 `chvt` 入口做 VT 恢复验收，
+方法见 [OUTPUTS.md](OUTPUTS.md)。这项快捷键接入需与恢复处理一起设计。
+模拟输出、GPU 离屏和协议测试不能代替物理验收，短时 CPU 采样也不能代替长期性能测量。
 
-The native input method revision adds explicit executable authorization shared by all
-backends, text-input focus cleanup, inactive IM grab release, modal/lock virtual-key
-isolation and candidate placement/frame callbacks. It keeps Feibai independent and
-requires no Feibai source changes; see INPUT-METHOD.md.
+## 后续按需安排
+
+通知/媒体键接入、窗口规则、最小化等便利功能依照实际痛点安排。
+客户内容尺寸动画、关闭快照与模糊等视觉扩展后置。
+自动锁屏、自动熄屏、挂起协调与 XWayland 按用户决定继续后置。
+
+## 部署边界
+
+公司笔记本尚未部署灵犀桌面。N100 验证完成后，再研究与 IT 配置的桌面并存、登录选择
+和 Ubuntu 兼容构建；最终部署必须由用户仔细明确确认。Arch 的运行文件不能直接当作
+Ubuntu 的兼容发布包。不会因文档更新安装软件或改动系统登录配置。
+
+## 历史工作
+
+2026-11-28 至 2026-12-15 的开发和验收使用独立 worktree，再把通过验证的源码合入 main。
+原有备份保留，源码合并不会替用户重启当前程序。历史里“尚未实现”“默认禁用”等
+描述只适用于对应日期；当前功能以 [实现状态](docs/implementation-status.md) 为准。

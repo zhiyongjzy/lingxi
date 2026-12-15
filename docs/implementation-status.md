@@ -1,0 +1,125 @@
+# 灵犀实现状态
+
+核对日期：2026-12-15。代码基线：main `c46c9e5`，已推送到 GitHub。
+本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
+二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
+
+灵犀在 N100 上已达到个人日常试用的阶段。Firefox、Alacritty、飞白、窗口操作、
+截图和原生锁屏已有用户试用反馈。长期稳定性、物理多屏和恢复场景仍需逐项验收，
+公司笔记本部署继续等待用户最终明确确认。
+
+## 已实现的功能
+
+下表中的“已实现”表示当前代码已有完整入口与相关验证，不等于所有硬件、应用和
+恢复场景均已人工验收。
+
+| 功能 | 当前范围 | 证据与边界 |
+| --- | --- | --- |
+| 平铺与浮动 | 二叉分割布局、局部宽高比例调整、浮动几何恢复、方向交换和移动 | [窗口行为](../WINDOW-BEHAVIOR.md)、[键位](../KEYBINDINGS.md)；没有独立的 master-stack 布局模式 |
+| 窗口生命周期 | buffer 映射/隐藏/销毁、父子归属、叠放、焦点恢复 | 登记表使用不可变 WindowId，协议回归覆盖生命周期与重复操作 |
+| 最大化与全屏 | 最大化占可用区、全屏占所属输出，退出后恢复布局 | 两种状态分别处理；最小化和系统窗口菜单未实现 |
+| 工作区 | 5 个工作区，全局同步切换，每屏独立布局和全屏 | [多屏](../MULTI-OUTPUT.md)；没有每屏独立工作区切换 |
+| 多屏与输出规则 | 跨屏聚焦/移动、拔屏迁移；启停、位置、模式/刷新率、缩放、旋转配置 | [输出配置](../RUNTIME-CONFIG.md)；模拟输出与 GPU 回归已做，实际双屏仍待接线验收 |
+| 输出恢复 | libseat 暂停/恢复、udev 热插拔、重建与退避重试 | [输出生命周期](../OUTPUTS.md)；物理拔插、VT/挂起恢复仍待验收，跨 GPU 迁移未实现 |
+| 光标与菜单 | 标准/自定义/隐藏/动画光标、popup 定位、抓取、实际子表面输入 | [光标与菜单](../CURSOR-POPUPS.md)；当前使用软件光标 |
+| 文件对话框与激活 | xdg-foreign-v2 父子关系、xdg-activation 凭证与工作区/屏幕聚焦 | [对话框](../DIALOG-MENU.md)；用户已确认 Firefox Ctrl+O 和菜单操作正常 |
+| 原生输入法 | text-input-v3、input-method-v2、virtual-keyboard-v1，程序身份授权与候选框定位 | [飞白接入](../INPUT-METHOD.md)；飞白独立进程，支持随会话启动；旧 text-input 协议与 XWayland 桥接未接入 |
+| GPU 合成与客户端反馈 | GLES、DMA-BUF default/surface feedback、实际缓冲导入检查 | [GPU](../GPU.md)；按实际 EGL 设备与格式发现能力，没有厂商特判；不保证所有应用都选择硬件加速 |
+| 事件驱动运行时 | Wayland FD、进程退出、后台结果与截止时间接入 Calloop；各输出独立调度 | [运行时](../RUNTIME.md)；空闲不固定 16 ms 轮询，短时回归不等于全天性能基准 |
+| IPC 与热重载 | 查询状态/窗口/工作区/输出、配置检查、原子保存重载和错误保留旧值 | [运行时配置](../RUNTIME-CONFIG.md)；授权白名单属于启动期配置，修改需重启 |
+| 截图与标注 | 区域/窗口/屏幕截图；区域松手显示工具栏、Ctrl+C 复制；箭头、框、中文文字、撤销/重做、PNG 保存 | [截图交互](../CAPTURE-UX.md)；区域选区限定一个屏幕，标注由同仓库独立 Rust 客户端完成 |
+| 屏幕共享 | 标准 ext 捕获接口、整屏/单窗口、SHM/DMA-BUF，接 Portal/PipeWire | [捕获架构](../CAPTURE.md)；公共 ScreenCast 与消费者已隔离验证，具体会议应用和常规会话服务集成仍待验收/完善 |
+| 剪贴板 | 普通复制粘贴、primary selection、最后一项多 MIME 内容保留、授权后台 data-control | [剪贴板](../CLIPBOARD.md)；内存缓存，无历史列表，内容大小与读取时间有上限 |
+| 壁纸与显示桌面 | 原生 PNG/JPEG 壁纸、4 种显示方式、每屏覆盖、配置重载；Super+D 显示/恢复 | [壁纸](native-wallpaper.md)、[显示桌面](show-desktop.md)；没有动画壁纸或图形选图器 |
+| 原生锁屏 | 压暗壁纸、时间/用户/键盘状态、按次启动同一程序的 PAM 认证子进程、超时回收 | [锁屏](../NATIVE-LOCK.md)；用户已试用可用，当前源码和运行配置已移除外部锁屏客户端 |
+| 会话入口与自启动 | DRM 原生、Winit 嵌套、GPU headless；`--drm --session` 导出 D-Bus/systemd 激活环境 | [会话环境](../SESSION-ENV.md)；现有最小自启动脚本只启动飞白，还没有完整图形会话服务生命周期管理 |
+
+## 代码入口
+
+| 职责 | 主要实现 |
+| --- | --- |
+| 窗口/工作区/跨屏策略 | [compositor/mod.rs](../src/compositor/mod.rs)、[workspace.rs](../src/compositor/workspace.rs)、[multi_output.rs](../src/compositor/multi_output.rs)、[window_policy.rs](../src/compositor/window_policy.rs) |
+| 输入、菜单与激活 | [input/mod.rs](../src/input/mod.rs)、[controls.rs](../src/input/controls.rs)、[popups.rs](../src/compositor/popups.rs)、[activation.rs](../src/compositor/activation.rs)、[foreign.rs](../src/compositor/foreign.rs) |
+| 运行时和设备恢复 | [runtime.rs](../src/backend/runtime.rs)、[frame.rs](../src/backend/frame.rs)、[drm_outputs.rs](../src/backend/drm_outputs.rs)、[output_lifecycle.rs](../src/backend/output_lifecycle.rs) |
+| 配置/IPC | [config/mod.rs](../src/config/mod.rs)、[outputs.rs](../src/config/outputs.rs)、[configuration.rs](../src/compositor/configuration.rs)、[control/ipc.rs](../src/control/ipc.rs) |
+| GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
+| 捕获、标注与共享 | [capture.rs](../src/compositor/capture.rs)、[capture_protocol.rs](../src/compositor/capture_protocol.rs)、[截图客户端](../crates/lingxi-screenshot/src/main.rs)、[共享辅助脚本](../scripts/capture-services.py) |
+| 剪贴板与锁屏 | [clipboard.rs](../src/compositor/clipboard.rs)、[native_lock.rs](../src/compositor/native_lock.rs)、[lock_outputs.rs](../src/compositor/lock_outputs.rs)、[auth/process.rs](../src/auth/process.rs) |
+| 会话导出与飞白自启动 | [session_environment.rs](../src/backend/session_environment.rs)、[自启动例子](../scripts/autostart.example.sh) |
+
+## 确认尚未实现或尚未完成的部分
+
+| 项目 | 当前情况 | 优先级 |
+| --- | --- | --- |
+| 会话服务集成 | ScreenCast 仍通过 `scripts/capture-services.py` 手动接入；主配置的捕获授权默认为空。环境导出已有实现，规范的服务启动/退出、旧环境清理和重启验收还需补齐 | 下一开发任务 |
+| TTY 切换快捷键 | 当前 DRM libinput 入口直接把事件交给 `LingxiState`，没有处理 Ctrl+Alt+F1–F12 或 XF86Switch_VT；libseat 暂停/恢复处理已经存在 | 与恢复验收一起处理；不能把恢复实现等同于快捷键已可用 |
+| 物理恢复与长期使用 | 双屏/不同缩放、拔插、VT、挂起、锁屏中恢复，以及数小时/数日使用还没有完整验收记录 | 与会话集成并行验证 |
+| 系统桌面便利功能 | 通知、状态栏、音量/亮度控制可以由独立应用/系统服务提供；默认媒体键调用 swayosd-client，最小自启动并不启动其服务 | 按实际需求接入，不代表已内置这些服务 |
+| 窗口扩展 | 最小化、系统窗口菜单、按应用自动放置规则、每屏独立工作区、另一套布局模式 | 按实际痛点安排 |
+| 视觉效果 | 圆角/阴影和位置动画已有；客户内容尺寸插值、关闭快照动画与背景模糊没有完成。相关动画参数/模糊字段存在不代表效果已接入 | 后置 |
+| 捕获扩展 | 应用调用 Screenshot Portal 的兼容接口、独立光标元数据流、增量损伤优化 | 后置；当前自研截图和公共 ScreenCast 已有实现 |
+| 其他协议与硬件 | presentation-time、相对鼠标/指针约束等尚未接入；硬件光标、直接扫描输出、完整跨 GPU 迁移没有完成；其他厂商硬件未实际验证 | 按应用与硬件需求独立评估 |
+| 自动空闲与兼容 | 自动锁屏、自动熄屏、挂起协调与 XWayland | 按用户决定后置，当前不依赖 XWayland |
+| 公司笔记本 | 尚未部署为其桌面会话，需要 Ubuntu 兼容构建及与 IT 桌面共存方案 | 最后由用户仔细确认 |
+
+## 锁屏与会话边界
+
+当前只有原生锁屏；没有外部客户端启动、管理协议和配置模板。
+PAM 每次提交在新进程中执行，主事件循环不等待认证；密码不放入命令参数、环境、日志或 IPC 状态。
+错误、超时、过期回复、暂停与进程异常保持锁定。第一版没有复杂 MFA、指纹或密码更新界面。
+
+合成器自身退出仍受启动它的登录会话约束。从已经登录的 TTY shell 手动启动，
+退出或崩溃可能返回原 shell；单靠内置锁屏无法把已登录 shell 变成新的登录边界。
+最终图形会话部署要明确退出后回到哪里及是否需要重新认证。目前不自动注册显示管理器会话。
+
+## 验证记录如何阅读
+
+最近一次代码基线 `c46c9e5` 的 N100 自动验证：
+
+- 工作区测试 **231 passed、0 failed、16 ignored**：主程序 212 项、算法 15 项、图像模型 4 项。
+- 另显式运行 `native_wallpaper_gpu`，通过。
+- 发布版构建无编译警告，Rust 格式和 Git 空白检查通过。
+- 发布版原生锁屏离屏验证通过：覆盖确认、壁纸压暗、界面显示、锁定时拒绝截图/改锁屏配置、未提交密码时无认证进程。
+- 发布版剪贴板验证通过：来源退出后文字保留、后台监听、截图 PNG、清空。
+
+16 个默认忽略项包含需要现有 GPU/浏览器/飞白/编辑器的环境用例，以及一个仅由测试
+父进程启动的认证子进程夹具。它们不是失败项，也不能算作本次全部通过；部分已在
+更早的指定环境中显式运行。旧外部锁屏的测试和其上游问题排除项已删除。
+
+最近一次清理验证产物位于 N100：
+
+```text
+/tmp/lingxi-lock-cleanup-native-20261215-01
+/tmp/lingxi-lock-cleanup-clipboard-20261215-01
+```
+
+用户已反馈正常的场景包括终端启动、窗口操作、Firefox 菜单/文件对话框、飞白自启动、
+截图以及原生锁屏。实际双屏因没有连接第二块屏幕而后置。用户试用反馈、协议模拟、
+GPU 离屏结果分别记录，不能互相替代。
+
+自动认证测试使用私有 PAM 目录和测试模块，没有修改系统 PAM 或尝试用户真实密码。
+具体历次日志和 hash 见 [N100 历史验证记录](../N100-TESTING.md)。
+
+## 当前开发顺序
+
+1. 完善会话服务管理：在已有会话导出和自启动边界上处理 Portal 等服务的启动、退出、重启及环境归属。
+2. 完成物理恢复与日常使用验收：双屏、VT、拔插、挂起、锁屏中的恢复；根据可复现问题修改实现。
+3. 按日常痛点接入通知/媒体键等便利功能，再考虑窗口规则与视觉扩展。
+
+自动熄屏、自动锁屏与 XWayland 保持后置。N100 上确认后，才讨论公司笔记本的最终部署。
+
+## 从当前 main 开始
+
+N100 主仓库是 `/home/jzy/code/lingxi`，历史 worktree 用于复现旧版本，不是日常入口。
+在已有编译环境构建；保存工作、结束旧会话后从本地 TTY 启动：
+
+```sh
+cd /home/jzy/code/lingxi
+cargo build --workspace --release --locked
+./target/release/lingxi --check-config --config lingxi.toml
+./target/release/lingxi --drm --session --config lingxi.toml
+```
+
+当前正式 TOML 和示例已删除旧锁屏的 `backend`、`command`、`restart_limit`、
+`startup_timeout_ms` 和 `input.experimental_internal_lock`。已有个人配置要按同样方式迁移。
+图片不在 Git 内；换电脑需修改飞白与壁纸路径。`--no-autostart` 用于隔离调试，会禁用飞白自启动。

@@ -1,5 +1,8 @@
 # 事件驱动运行时与按输出帧调度
 
+当前版本核对：2026-12-15 main `c46c9e5`。事件驱动调度、输出生命周期、多屏/缩放和原生锁屏已在 main 组合实现。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 本轮基于 main `6c1fb3e`，开发分支 `codex/runtime-scheduling-20261203`。
 用户在 N100 初步试用后授权将本轮源码合入主仓库 main。
 N100 独立目录：`/home/jzy/code/lingxi-runtime-scheduling-20261203`。
@@ -91,7 +94,8 @@ pidfd 无法使用的子进程才采用一秒的兼容检查，进程退出后�
 结合固定场景比较空闲唤醒与回调推进。图形资源与真实应用仍须做隔离 GPU 验证。
 物理 DRM 首帧、VT 切换、实际输入和长时间运行需要 N100 人工验收。
 
-本轮未实现输出热插拔、多屏拓扑、分数缩放、外部锁屏或 presentation-time 协议。
+当前 main 已接入输出热插拔、多屏拓扑、分数缩放和原生锁屏；这些能力在本页
+2026-12-03 的初次运行时验证之后陆续合入。presentation-time 协议仍未接入。
 Winit 暂时保留保守的全缓冲损伤处理；细化宿主 buffer-age 与遮挡优化留待后续。
 
 ## 2026-12-03 隔离验证记录
@@ -123,20 +127,19 @@ Alacritty 的离屏和嵌套 Winit 试用均确认 Intel 硬件 EGL，静态客�
 
 ## N100 试用
 
-运行时版本也包含此前的窗口、快捷键、输入法、光标/菜单及 GPU feedback 修复。
-该目录保留已验证的 release；源码合入 main 不替换其可执行文件或运行中的桌面。
+日常使用主仓库 main，包含运行时、输出规则、输入法、光标/菜单、GPU 反馈和
+后续桌面功能。历史目录保留旧 release；合并源码不会自动重启正在使用的程序。
 
 保存工作后退出旧灵犀：Super+Shift+E，松开修饰键，再按 Enter。然后从可用 TTY：
 
 ```sh
-cd /home/jzy/code/lingxi-runtime-scheduling-20261203
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
-按原方式启动飞白。检查首帧、终端输入、窗口切换/调整、Firefox 菜单、中文输入、
+已有最小自启动脚本会启动飞白。检查首帧、终端输入、窗口切换/调整、Firefox 菜单、中文输入、
 视频播放，以及静态窗口停止操作后的表现。保存工作后再验收切到另一 TTY 并切回，
 确认画面、输入与应用帧回调都能恢复。挂起/热插拔的完整场景仍属于后续阶段。
 
-回退时退出该版本，启动已接受的
-`/home/jzy/code/lingxi-dmabuf-feedback-20261202/target/release/lingxi`，使用同一配置。
-这轮不部署公司笔记本。
+历史 worktree 可用于复现当时版本，但旧二进制应使用当时的配置；当前主配置可能
+包含旧程序不认识的字段。当前日常入口为 main，不部署公司笔记本。

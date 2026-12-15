@@ -1,5 +1,8 @@
 # Dialog relationships and menu input
 
+当前版本核对：2026-12-15 main `c46c9e5`。xdg-foreign-v2 与菜单焦点修复已合入 main；历史候选目录不再是日常启动入口。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 The compositor owns placement, visibility, stacking and input routing. Clients
 own menu actions; the desktop portal owns cross-process file chooser windows.
 
@@ -16,7 +19,7 @@ dialog there. On a newly attached parent after mapping, apply the same automatic
 placement unless the user has explicitly placed the child. Use existing window
 transfer operations to preserve layout/focus invariants; retain dialog geometry
 when detaching. Rendering and hit testing continue to use the same ordered
-`visible_windows`, with descendants above ancestors. This relationship does not
+`presented_windows`, with descendants above ancestors and show-desktop filtering. This relationship does not
 authorize focus stealing or impose modality on the client.
 
 Smithay 0.7's dispatcher deadlocks for a self-parent request: it enters child
@@ -55,7 +58,7 @@ An explicit PopupKeyboardGrab still chooses keyboard focus. The protocol
 regression fails before this change; after it, the real Firefox trial opens
 `Settings — Mozilla Firefox`.
 
-## Candidate and manual check
+## Historical validation (2026-12-04) and current manual check
 
 The user confirmed the floating Ctrl+O chooser and Firefox menu actions work on
 N100 and requested committing the complete candidate to main. This includes the
@@ -76,14 +79,15 @@ binary and Feibai binary were checked by hash and left unchanged.
 
 Based on main `861db2b`, branch `codex/dialog-menu-20261204`. Includes the earlier
 pointer-subsurface fix and explicit `--drm --session` environment export. No
-commit/main integration or desktop restart is performed during validation.
+commit/main integration or desktop restart was performed during that validation;
+the accepted implementation was later integrated and pushed to main.
 
 After saving work and ending the current session (Super+Shift+E, release all
 modifiers, Enter), start from a local N100 TTY:
 
 ```sh
-cd /home/jzy/code/lingxi-pointer-session-20261204
-./target/release/lingxi --drm --session --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 Start Firefox anew so GTK can discover the foreign globals. In both floating
@@ -94,7 +98,7 @@ Esc; confirm ordinary titlebar dragging/edge resizing and Chinese input.
 Physical dual-display acceptance remains deferred until a second monitor is
 available; protocol tests use independent virtual outputs.
 
-The previous candidate remains available for rollback after ending this session:
+The following is a historical rollback example, using its matching old configuration:
 
 ```sh
 /home/jzy/code/lingxi-pointer-session-validation-20261204/baseline-ac1/lingxi \

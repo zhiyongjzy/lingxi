@@ -1,5 +1,8 @@
 # 飞白与灵犀的原生 Wayland 接入
 
+当前版本核对：2026-12-15 main `c46c9e5`。原生输入法授权、飞白自启动及多屏坐标处理均已合入 main，实际多屏仍待验收。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 飞白保持独立进程，可以手动启动、由用户服务启动，或由其他会话启动器启动。
 灵犀负责授权连接、键盘焦点、文本输入转发和候选框位置，不要求自己启动输入法。
 本次只改灵犀；飞白代码、GNOME/IBus 选择逻辑和原有安装保持原样。
@@ -119,9 +122,10 @@ XDG_RUNTIME_DIR=/run/user/1000 WAYLAND_DISPLAY=wayland-N XDG_CURRENT_DESKTOP=Lin
 底部避让以及飞白断开后的恢复。GPU 截图显示真实飞白渲染的候选文字。
 
 ```sh
-FEIBAI_TEST_BINARY=/home/jzy/code/feibai/target/release/feibai cargo test --offline --locked -- --include-ignored
+FEIBAI_TEST_BINARY=/home/jzy/code/feibai/target/release/feibai cargo test --offline --locked feibai_native_composition_focus_forwarding_and_candidate_placement -- --ignored --nocapture
 ```
 
 应用需要支持 `text-input-v3`。旧 text-input 协议和 XWayland 输入法桥接尚未接入；
-单输出以外的候选框选择与缩放也还需要后续实现。内部锁屏仍默认关闭，相关实际
-PAM、VT 切换和挂起恢复验收状态没有改变。桌面日常使用和笔记本部署留待后续确认。
+多屏候选框归属与缩放已有协议/GPU 回归，实际双屏仍待接线验收。
+原生锁屏默认启用，用户已反馈可用；锁屏中的多屏、VT 与挂起恢复还需实机验证。
+公司笔记本部署继续等待最终确认。

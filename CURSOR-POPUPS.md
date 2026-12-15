@@ -1,5 +1,8 @@
 # 光标与菜单：架构、实现和 N100 验收
 
+当前版本核对：2026-12-15 main `c46c9e5`。光标、菜单、实际子表面投递与每屏坐标/缩放处理已合入 main。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 本轮针对原生 Wayland 的光标和 XDG popup，沿用 Smithay 的协议、surface tree
 和 grab 机制。工作区、窗口身份及输入法授权继续使用已有实现。
 
@@ -101,14 +104,14 @@ N100 开发 worktree：`/home/jzy/code/lingxi-cursor-popup-20261202`，属于原
 `codex/cursor-popup-20261202` 分支。日志保存在持久目录
 `/home/jzy/code/lingxi-cursor-popup-validation-20261202`。构建和自动验证不接管当前桌面。
 
-本轮使用单屏软件光标。完整多显示器缩放、硬件光标、XWayland 和外部锁屏属于后续
-工作；飞白源码不修改。
+当前使用软件光标。每屏坐标与缩放已有实现和协议/GPU 回归，实际双屏仍待验收。
+原生锁屏已实现；硬件光标未接入，XWayland 后置。飞白源码保持独立。
 
 保存工作并退出原会话后，在 N100 本机 TTY 运行：
 
 ```sh
-cd /home/jzy/code/lingxi-cursor-popup-20261202
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 人工验收：Firefox 的文字／链接光标；右下角右键菜单及子菜单；键盘选择、Esc 和

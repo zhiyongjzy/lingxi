@@ -1,5 +1,8 @@
 # Show desktop
 
+当前版本核对：2026-12-15 main `c46c9e5`。Super+A 是启动器，Super+D 按一次显示桌面、再按恢复。
+完整功能和验收范围见 [实现状态](implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 `Super+D` toggles the current workspace's ordinary windows on all outputs.
 `Super+A` opens the application launcher. Press D once to show the desktop and
 again to restore; Escape has no desktop action. Holding D does not repeat it.
@@ -66,8 +69,8 @@ An existing native Wayland browser can open a local picture immediately:
 firefox /home/you/Pictures/Wallpapers/car.jpg
 ```
 
-A dedicated viewer such as `imv` is more convenient for cycling a folder of
-photos. It supports native Wayland and does not use Qt. The compositor does not
+A separate native Wayland image viewer can be selected according to personal
+preferences for browsing folders. The compositor does not
 install a viewer or register file associations. Viewing pictures belongs to a
 regular client application, while wallpaper presentation belongs to the compositor.
 Personal photographs and machine-specific configuration stay outside Git.

@@ -1,5 +1,8 @@
 # Native static wallpapers
 
+当前版本核对：2026-12-15 main `c46c9e5`。静态壁纸、每屏覆盖与原生锁屏复用已实现，个人图片不进入 Git。
+完整功能和验收范围见 [实现状态](implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 Wallpapers are output background content, independent of workspaces, window
 management and input. Output rules use the existing connector/backend-key match.
 The shared scene draws native wallpapers below Background layer surfaces and
@@ -91,7 +94,7 @@ python3 scripts/wallpaper-smoke.py --binary target/release/lingxi
 The GPU test uses `LINGXI_TEST_RENDER_NODE` or `/dev/dri/renderD128`. It checks
 all modes, premultiplied transparency, fractional scale, negative desktop origins,
 rotations, zero damage on an unchanged scene, output capture, workspace stability,
-window capture exclusion, both lock scenes, and context re-upload.
+window capture exclusion, native lock wallpaper dimming and opaque coverage, and context re-upload.
 The smoke script generates its own temporary fixtures; optional `--image PATH`
 tests an existing private JPEG/PNG without adding it to the repository. Artifacts
 are outside Git. Do not use `git add .` to include personal images or runtime configs.

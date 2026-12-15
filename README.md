@@ -1,167 +1,40 @@
-# 灵犀 (lingxi)
+# 灵犀（Lingxi）
 
-> 心有灵犀一点通 ✨
+灵犀是用 Rust 开发的 Wayland 合成器，使用 Smithay 处理协议、输入和图形设备接口，
+自主实现窗口管理、布局、工作区、焦点和桌面交互。项目保持独立，没有移植 niri 的实现。
 
-A Rust Wayland compositor with silky animations and dynamic tiling.
-Inspired by Hyprland's visual experience, built on Smithay for safety and performance.
+当前 main 在 N100 上已达到个人日常试用阶段：Firefox、Alacritty、飞白、截图和
+原生锁屏已有使用反馈。物理多屏、恢复场景和长期稳定性仍需逐项验收。
+完整能力、限制、验证证据和开发顺序见 [实现状态](docs/implementation-status.md)。
 
-## 目标
+## 当前功能
 
-- 🎬 Hyprland 级丝滑动画 (贝塞尔曲线 + 弹簧物理)
-- 🪟 动态平铺 (dwindle + master-stack)
-- 🎨 视觉特效 (模糊/圆角/阴影)
-- 🦀 纯 Rust，内存安全
-- ⚡ 基于 Smithay，自主实现窗口管理和交互策略
+- 二叉分割平铺、浮动、最大化/全屏、方向聚焦/交换、MRU 切换、窗口父子关系与应用激活。
+- 5 个全局同步工作区，各屏独立布局；跨屏移动、拔屏迁移和输出模式/刷新率、位置、缩放、旋转配置。
+- 原生光标与 popup 菜单、跨进程文件对话框、飞白 Wayland 输入法授权与自启动。
+- GLES 合成、DMA-BUF 设备/格式反馈，事件驱动运行时和各输出独立帧调度。
+- 有界 IPC 查询与配置热重载；错误配置保留已应用状态。
+- 区域/窗口/屏幕截图、按需启动的 Rust 标注编辑器、剪贴板最后一项内容保留。
+- 原生 PNG/JPEG 壁纸、每屏覆盖、显示桌面/恢复；原生锁屏与按次启动的 PAM 认证进程。
+- 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；服务集成仍使用手动辅助脚本。
 
-当前仍是开发中的合成器。使用 Smithay 不等于协议和桌面功能已经完备。
-本分支先修复窗口生命周期、工作区焦点、布局边界、动画采样、锁屏输入和
-后端循环，参见 [N100 试用与验证记录](N100-TESTING.md) 与
-[当前架构](ARCHITECTURE.md)。不包含从 niri 复制的实现。
+当前不提供 XWayland、最小化、系统窗口菜单、自动空闲锁屏/熄屏。
+圆角、阴影和位置动画已有；背景模糊、客户内容尺寸插值与关闭快照动画尚未完成。
+只有二叉分割布局，没有独立的 master-stack 模式。详见 [实现状态与边界](docs/implementation-status.md)。
 
-本分支新增空间方向切换、MRU 切换、宽高调整模式、退出确认和按键帮助。
-当前交互候选有 **208 个通过的测试**，三个已知 Smithay 0.7 锁屏排除项及本轮记录见 [CAPTURE-UX.md](CAPTURE-UX.md)，并在 N100 的 GPU 离屏后端实际运行了 Firefox 和
-Alacritty。工作区持有浮动、全屏和焦点状态，布局树使用不可变的窗口 ID。
+## 构建与启动
 
-标准／自定义／隐藏光标与菜单定位、输入抓取和生命周期现在使用共享状态管理。
-实际键盘焦点与所属主窗口分开，输入法转发也记录准确事件凭证。设计与实机验收见
-[光标与菜单](CURSOR-POPUPS.md)。
+在已有编译环境中使用普通 Cargo。Smithay 直接来自 crates.io 0.7，由 Cargo.lock 固定，
+不需要维护补丁、fork 或 vendored 源码。构建产出 `lingxi` 和 `lingxi-screenshot`，
+二者应放在同一目录；截图客户端使用 eframe/egui 的 Wayland/GLES 后端。
 
-跨进程文件选择对话框通过 xdg-foreign-v2 关联父窗口，沿用相同的工作区、屏幕与
-叠放管理。普通菜单点击保持根窗口键盘焦点，避免 Firefox 提前关闭菜单。
-新候选的验证、启动和回退方式见 [对话框与菜单](DIALOG-MENU.md)。
-
-三个后端共享实际 EGL 设备与 DMA-BUF 导入能力的反馈发布，帮助客户端选择正确的
-GPU。N100 已验证 Alacritty 在离屏和嵌套后端获得硬件加速，详见 [GPU.md](GPU.md)。
-
-新运行时将客户端消息与宿主事件接入 Calloop，并按输出管理提交、回调与截止时间。
-空闲时不再固定 16 ms 唤醒，设计与验证范围见 [RUNTIME.md](RUNTIME.md)。
-
-本轮把逻辑输出身份与 DRM 资源分开，统一热插拔/VT 恢复和退避重试。显示器
-移除保留应用与工作区，输出协议对象延迟回收；坐标查询使用实际输出拓扑。
-架构、实现边界与 N100 试用步骤见 [OUTPUTS.md](OUTPUTS.md)。
-
-多屏使用全局同步工作区：Super+1–5 同时切换全部屏幕，每屏独立平铺和全屏。
-方向聚焦支持跨屏，Shift 方向移动可跨屏交换或送到空屏；Super+左键可跨屏拖动。
-拔屏会迁移全部工作区中的窗口，重接后迁移的窗口留在承接屏。统一逻辑/像素坐标
-和菜单、输入法位置，见 [多屏架构与验收](MULTI-OUTPUT.md)。完整输出排列和缩放配置仍待实现。
-候选版本位于 `/home/jzy/code/lingxi-multi-output-20261203`，尚待实际双屏试用。
-
-
-原生窗口行为现在由共享 WindowPolicy 管理：对话框/固定尺寸窗口默认浮动，父子窗口
-有明确的归属和叠放，浮动与平铺往返恢复此前几何。客户端标题栏的 move/resize 请求
-经过实际输入 serial 和 seat 校验后进入共享手势；最大化与全屏分别处理，发布平铺和
-交互调整状态，未实现的最小化/系统窗口菜单不再宣称支持。
-
-已接入 xdg-activation：合法请求可以聚焦已有窗口的工作区与屏幕，尚未映射窗口在
-映射后兑现一次激活意图；凭证限制有效期与数量，锁屏/暂停后不能重放。新候选版本
-位于 `/home/jzy/code/lingxi-window-behavior-20261204`，设计与试用见 [WINDOW-BEHAVIOR.md](WINDOW-BEHAVIOR.md)。
-
-Super 鼠标手势与原生请求现在统一解析子表面的所属窗口，支持浏览器的渲染子表面。
-TTY 原生会话可用 `--drm --session` 把实际 Wayland socket 导出到 D-Bus/systemd 用户
-服务，帮助 portal 获得显示环境；嵌套/离屏不导出。见 [会话环境与手势修复](SESSION-ENV.md)。
-
-
-
-运行时 IPC 可查询窗口、工作区、屏幕、焦点和父子关系；配置原子保存自动重载，错误保留旧值，手动调整的布局比例和窗口身份保留。输出规则支持启停、位置、缩放、旋转和显示器提供的精确刷新率模式；设备准备与输入恢复完成后才发布，失败恢复旧计划或明确进入设备恢复。设计、示例与候选验收见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
-
-## 架构
-
-区域截图松手显示小工具栏，Ctrl+C 复制后退出；只有选择标注才启动独立的 Rust Wayland
-编辑器（箭头、矩形、中文文字、撤销/重做、PNG 保存）。交互与试用见 [CAPTURE-UX.md](CAPTURE-UX.md)。屏幕共享通过标准 ext 捕获协议接独立 Portal/PipeWire 服务，
-支持整屏和单窗口；权限、源身份与 GPU 捕获由合成器统一管理。试用、边界和验证见
-[CAPTURE.md](CAPTURE.md)。普通 Cargo 构建同时产出 `lingxi` 和 `lingxi-screenshot`，部署时放在同一目录。
-
-```
-src/
-├── main.rs           # 入口，事件循环
-├── backend/          # DRM/Winit/headless，共享客户端与 GPU 能力注册
-├── compositor/       # 核心状态机，窗口管理
-├── layout/           # 平铺布局算法 (dwindle, master-stack)
-├── animation/        # 动画引擎 (贝塞尔, 弹簧)
-├── renderer/         # 渲染特效 (模糊, 圆角, 阴影)
-├── input/            # 输入处理，快捷键
-└── config/           # TOML 配置
-```
-
-## 开发路线
-
-- [x] M1: Smithay winit 后端 + 能显示窗口
-- [x] M2: 基本 dwindle 平铺、工作区和浮动窗口
-- [x] M3: 位置动画引擎接入渲染
-- [x] M4: 圆角/阴影特效
-- [ ] M4b: 模糊、客户内容尺寸动画和关闭快照
-- [ ] M5: DRM 完整实机验收（单屏基础运行已试用；VT、挂起和设备恢复仍待验收）
-- [ ] M6: 配置热重载 + IPC
-- [ ] M7: XWayland 支持
-- [ ] M8: 多显示器实机验收（同步工作区、各屏布局、跨屏移动已实现并通过自动验证）
-- [x] M9: GPU 离屏后端、真实应用截图和回归测试
-- [x] M10: 光标、菜单会话与输入法联动的协议／GPU 回归（真实交互待验收）
-
-## 开发
-
-Smithay 直接使用 crates.io 的 0.7 版本，由 Cargo.lock 固定具体版本。
-使用普通 Cargo 构建，无额外源码准备步骤。锁屏使用内置界面和按需启动的认证进程，见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
-
-```bash
-# 在已有桌面中嵌套运行，使用隔离配置，不启动个人桌面服务
-cargo run --locked -- --winit --config test-config.toml --no-autostart
-
-# 回归测试；不接管桌面
-cargo test --locked
-
-# N100 GPU 离屏测试；需要访问 /dev/dri/renderD128
-cargo test --locked n100_offscreen_gpu -- --ignored --nocapture
-
-# 构建试用版本
-cargo build --locked --release
-
-# 检查配置，不启动图形会话
+```sh
+cargo build --workspace --release --locked
 ./target/release/lingxi --check-config --config lingxi.example.toml
-
-# SSH 环境中的真正 Wayland 应用验证，不接管物理显示器
-python3 scripts/headless-smoke.py --seconds 30
-
-# 同时验证客户端硬件 EGL 和嵌套后端，目录须尚不存在
-python3 scripts/gpu-smoke.py --artifact-dir /path/to/new-artifacts --nested
-
-# 检查空闲唤醒与不改像素的真实客户端回调
-python3 scripts/runtime-smoke.py --artifact-dir /path/to/new-runtime-artifacts
+./target/release/lingxi --list-keybinds --config lingxi.example.toml
 ```
 
-N100 主仓库是 `/home/jzy/code/lingxi`，main 包含光标/菜单、GPU 修复及本轮运行时重构。
-运行时在独立 worktree `/home/jzy/code/lingxi-runtime-scheduling-20261203` 完成开发与验证，
-分支为 `codex/runtime-scheduling-20261203`。用户已启动该版本并确认暂未发现问题；
-源码合入 main 时不替换正在运行的可执行文件。详细记录见 [RUNTIME.md](RUNTIME.md)。
-
-显示器生命周期在 `/home/jzy/code/lingxi-output-lifecycle-20261203` 完成开发，分支
-`codex/output-lifecycle-20261203`。用户已启动新版本并确认初步使用正常，随后授权
-合入 main 并推送；真实拔屏/重接与 VT 恢复仍分别记录验收结果，见 [OUTPUTS.md](OUTPUTS.md)。
-
-新默认键位见 [KEYBINDINGS.md](KEYBINDINGS.md)。方向切焦点使用 **Super + H/J/K/L 或方向键**；
-**Super + R** 进入宽高调整模式；**Super + Shift + E** 弹出退出确认，松开修饰键后
-按 Enter 确认，Esc 或点击取消。**Super + F1** 查看帮助。
-
-浮动窗口使用 **Super + 鼠标左键** 拖动，**Super + 右键** 调整大小；普通点击交给应用。
-`--list-keybinds --config PATH` 在启动图形环境之前打印有效键位。
-
-Super+Alt+L 默认打开 [灵犀内置锁屏](NATIVE-LOCK.md)，复用壁纸，提交密码时才启动
-同一个程序的认证子进程。系统 PAM 服务和超时可配置，认证失败、崩溃或过期结果保持锁定。
-灵犀负责全部输出覆盖、输入隔离和认证进程异常后的保护。锁屏只有内置实现，
-配置保留 PAM 服务、认证超时和背景选项；实际多屏、TTY/挂起和笔记本仍需实机验收。
-`input-method-v2` 和虚拟键盘已增加明确程序授权，参见 [飞白接入说明](INPUT-METHOD.md)。
-默认白名单为空；输入法保持独立进程，可通过用户自启动脚本随灵犀启动，见
-[飞白自动启动](INPUT-METHOD.md#随灵犀自动启动)。飞白代码及 GNOME/IBus 逻辑保持原样。
-DMA-BUF 只在渲染器成功导入后接受。
-
-剪贴板统一保留最后一项文字/图片内容，来源退出后仍可粘贴；后台工具可通过
-配置授权使用 ext/wlr data-control。使用方式、限制和锁屏行为见 [剪贴板](CLIPBOARD.md)。
-
-## 配置
-
-`~/.config/lingxi/lingxi.toml`:
-
-N100 日常启动使用仓库中的 [正式配置 lingxi.toml](lingxi.toml)，包含飞白授权、
-后台剪贴板工具授权、当前壁纸和内置锁屏：
+N100 日常入口是 `/home/jzy/code/lingxi` 的 main。保存工作并结束旧会话后，在本地 TTY 启动：
 
 ```sh
 cd /home/jzy/code/lingxi
@@ -169,42 +42,98 @@ cd /home/jzy/code/lingxi
 ./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
-该配置按 N100 的 `jzy` 用户路径填写；换机器时修改相应绝对路径。飞白沿用
-`~/.config/lingxi/autostart.sh` 自启动，启动命令不加 `--no-autostart`。
-锁屏无需准备额外客户端运行文件，参见 [内置锁屏说明](NATIVE-LOCK.md)。
-图片保留在 Pictures 中，仓库只记录路径。直接指定 `--config` 不覆盖现有用户配置；
-也可以自行复制为 `~/.config/lingxi/lingxi.toml`，之后省略 `--config`。
+[正式配置](lingxi.toml) 使用 N100 的 `jzy` 路径，包含飞白、wl-clipboard 授权、壁纸与原生锁屏。
+换机器需修改实际程序/图片路径。图片保存在 Pictures 中，不提交 Git。
+`--session` 导出实际 Wayland 显示环境供 D-Bus/systemd 用户服务使用，不会自动完成 Portal 部署。
+现有 `~/.config/lingxi/autostart.sh` 启动飞白；不加 `--no-autostart`。
 
-未知字段、错误的快捷键和参数现在会报错。旧配置中尚未实现的
-`layout.default_layout` 和 `layout.master_ratio` 应删除；更新后的完整例子是
-[lingxi.example.toml](lingxi.example.toml)。
+在已有桌面中隔离调试：
 
-```toml
-[general]
-border_size = 2
-gaps_inner = 5
-gaps_outer = 10
-
-[animations]
-enabled = true
-window_open_ms = 200
-workspace_switch_ms = 300
-
-[layout]
-split_ratio = 0.5
-
-[decoration]
-rounding = 10
-blur_enabled = false # 模糊 shader 尚未接入场景
-blur_size = 8
-shadow_enabled = true
+```sh
+./target/release/lingxi --winit --config test-config.toml --no-autostart
 ```
 
-内置静态壁纸支持 PNG/JPEG、四种显示方式、每屏覆盖和配置热重载，无需额外壁纸进程。
-壁纸绑定屏幕，跨工作区保持不变；加载失败保留上一张正常图片。配置与验证见
-[内置壁纸](docs/native-wallpaper.md)。
-Super+D 按一次显示桌面、再按一次恢复窗口；多屏一起生效，保留窗口布局。
-换壁纸与查看图片的用法见 [显示桌面与壁纸操作](docs/show-desktop.md)。
+`--headless` 使用 GPU render node，可以限时运行并导出画面，不接管物理显示器或 TTY。
+各后端参数见 `lingxi --help`。当前没有安装显示管理器的灵犀会话入口；公司笔记本部署等待最终确认。
+
+## 常用键位
+
+`Super` 通常是键盘上的 Windows 键。完整定义见 [KEYBINDINGS.md](KEYBINDINGS.md)。
+
+| 操作 | 默认键位 |
+| --- | --- |
+| 终端 / 启动器 | Super+Enter / Super+A |
+| 显示桌面 / 恢复 | Super+D，再按恢复 |
+| 左、下、上、右聚焦 | Super+H/J/K/L 或方向键 |
+| 向对应方向移动/交换 | Super+Shift+H/J/K/L 或方向键 |
+| 宽高调整模式 | Super+R；H/L 调宽，K/J 调高，Enter/Esc 完成 |
+| 最近窗口切换 | Alt+Tab / Alt+Shift+Tab，松开 Alt 选定 |
+| 关闭 / 全屏 / 浮动 | Super+Q 或 Alt+F4 / Super+F / Super+V |
+| 工作区 / 移到工作区 | Super+1–5 / Super+Shift+1–5 |
+| 合成器拖动 / 缩放 | Super+鼠标左键 / Super+鼠标右键 |
+| 锁屏 | Super+Alt+L；输入密码后 Enter |
+| 区域 / 窗口 / 屏幕截图 | Print / Alt+Print / Ctrl+Print |
+| 帮助 | Super+F1 |
+| 退出 | Super+Shift+E，松开修饰键，再按 Enter |
+
+部分键盘需要 Fn+Print 才发送 Print。区域拖选松手显示小工具栏，Ctrl+C 复制退出，
+E 才进入标注编辑器。普通客户端标题栏的拖动/边缘缩放不要求按 Super。
+当前 DRM 输入入口没有实现 Ctrl+Alt+F1–F12 主动切换 TTY；座席暂停/恢复与切换键位是两项能力，
+测试方法见 [OUTPUTS.md](OUTPUTS.md)。
+
+## 配置与 IPC
+
+未显式指定路径时读取 XDG_CONFIG_HOME 下的 `lingxi/lingxi.toml`，通常为
+`~/.config/lingxi/lingxi.toml`。完整通用例子见 [lingxi.example.toml](lingxi.example.toml)。
+配置文件保存后自动重载，失败保留旧状态；程序授权白名单修改需重启。
+
+```sh
+lingxi msg state
+lingxi msg windows
+lingxi msg outputs
+lingxi msg config
+lingxi msg reload
+lingxi msg lock
+lingxi msg show-desktop
+```
+
+灵犀启动的终端继承本实例 `LINGXI_SOCKET`。SSH 终端要使用日志中的实际路径：
+
+```sh
+lingxi msg --socket /run/user/1000/lingxi-PID-NONCE.sock --json state
+```
+
+PID/NONCE 只是占位示例，重启后路径改变。更多命令与输出规则见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
+当前锁屏只有原生实现；旧客户端选择、启动参数和实验开关已移除，迁移见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
+
+## 验证与下一步
+
+最近代码验证的测试数量、默认忽略项和实机验收边界统一记录在
+[实现状态](docs/implementation-status.md#验证记录如何阅读)。过去的日志、hash 与 worktree 保留在
+[N100 历史验证记录](N100-TESTING.md)，不应把旧版本结果当成当前完整覆盖。
+
+```sh
+cargo test --workspace --locked
+cargo test --locked native_wallpaper_gpu -- --ignored --nocapture
+python3 scripts/native-lock-smoke.py --binary target/release/lingxi \
+  --artifact-dir /tmp/lingxi-native-lock-new
+python3 scripts/clipboard-smoke.py --binary target/release/lingxi \
+  --artifact-dir /tmp/lingxi-clipboard-new
+```
+
+GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔离脚本不验证真实用户密码、
+物理多屏或挂起恢复。下一步优先完善会话服务管理，并进行恢复与长期日常使用验收；
+自动空闲功能、XWayland 和额外视觉效果后置，详见 [稳定化计划](STABILIZATION.md)。
+
+## 文档导航
+
+| 内容 | 文档 |
+| --- | --- |
+| 实现状态 / 架构 / 验证记录 | [状态](docs/implementation-status.md)、[架构](ARCHITECTURE.md)、[N100](N100-TESTING.md) |
+| 窗口、菜单、输入法 | [窗口行为](WINDOW-BEHAVIOR.md)、[光标与菜单](CURSOR-POPUPS.md)、[对话框](DIALOG-MENU.md)、[飞白](INPUT-METHOD.md) |
+| 多屏、配置、GPU、会话 | [多屏](MULTI-OUTPUT.md)、[输出生命周期](OUTPUTS.md)、[配置](RUNTIME-CONFIG.md)、[GPU](GPU.md)、[运行时](RUNTIME.md)、[会话](SESSION-ENV.md) |
+| 截图、共享、剪贴板、锁屏 | [截图交互](CAPTURE-UX.md)、[捕获与共享](CAPTURE.md)、[剪贴板](CLIPBOARD.md)、[锁屏](NATIVE-LOCK.md) |
+| 壁纸和显示桌面 | [壁纸](docs/native-wallpaper.md)、[显示桌面](docs/show-desktop.md) |
 
 ## License
 

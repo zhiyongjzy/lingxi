@@ -3,6 +3,9 @@
 这份文档描述已实现的结构。Lingxi 使用 Smithay 处理 Wayland 协议、输入和图形设备接口；
 工作区、布局、动画、焦点和场景策略由本项目实现，没有移植 niri 的实现。
 
+核对基线：2026-12-15 main `c46c9e5`。功能范围与实机验收状态见
+[实现状态](docs/implementation-status.md)。这里描述代码结构，不把已实现入口等同于全场景验收。
+
 ```mermaid
 flowchart TD
     CLI[CLI / TOML 配置] --> State[LingxiState]
@@ -27,6 +30,14 @@ flowchart TD
     Lock --> Auth[按次启动认证子进程 / 私有 Unix socket]
     State --> Coverage[LockOutputs / 逐输出呈现代次]
     Coverage --> GLES
+    IPC[IPC / 配置文件监听] --> Commands[Calloop 类型化命令 / 配置事务]
+    Commands --> State
+    State --> Capture[捕获来源与权限 / GPU 捕获]
+    Capture --> Editor[按需标注客户端]
+    Capture --> Portal[外部 Portal / PipeWire]
+    State --> Clipboard[最后一项选择内容 / 异步读取与预算]
+    State --> Wallpaper[壁纸加载代次 / GPU 缓存]
+    Wallpaper --> Scene
 ```
 
 ## 窗口身份与生命周期
@@ -127,6 +138,10 @@ DRM 的 `DeviceLifecycle` 分别记录 seat 授权、GPU 存在、资源代际�
 和清理旧事件为边界。热插拔与 VT 恢复使用同一条路径，暂停期间的变化在恢复
 时重新探测；失败按 250 ms 至 2 s 退避，已知无输出状态不轮询。详见 [OUTPUTS.md](OUTPUTS.md)。
 
+输出的启停、模式/刷新率、位置、缩放和旋转由共同的配置解析器生成完整计划；资源准备
+成功后才发布。模式失败尝试恢复旧计划，设备不可恢复时保留旧配置并进入明确恢复状态。
+座席恢复处理已经存在，但 DRM 键盘入口没有 Ctrl+Alt+F1–F12 的主动切换逻辑。
+
 `SceneCache` 保持边框、锁屏元素和阴影的稳定身份。HUD 按输出缓存，阴影按窗口 ID
 与输出 ID 缓存；尺寸或样式变化才更新参数，输出断开时回收其缓存。
 GPU 回归测试确认不变场景产生零损伤。圆角通过根 surface 的身份识别，不假设根
@@ -142,14 +157,37 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 可运行原生客户端、限时退出并导出画面。它不打开 DRM master、seat 或物理输入设备，
 不会接管显示器。它能验证协议和图像，不能证明物理输出或拖动手感已经通过验收。
 
-## 仍需后续实现和验收
+## 配置、捕获与桌面内容
 
-每屏独立切换工作区、输出排列/缩放配置、热插拔与 VT 恢复实机验收、完整 GPU 迁移、XWayland、更多输入法/文本输入协议、屏幕
-共享/portal、IPC 和配置热重载。尺寸动画目前只计算状态，尚未将客户内容插值绘制；
-关闭动画需要先实现窗口快照。物理 DRM、真实输入、挂起恢复和长时间日常使用仍需
-人工验证。使用 Smithay 不会自动补齐这些桌面策略。
+`control::ipc` 的有界 I/O 工作线程处理私有 socket、配置目录监听、文件读取与解析；
+通过 Calloop 命令通道进入唯一修改状态的主循环。完整候选先校验，再准备输出资源、
+应用配置并递增修订号；错误保留旧状态。授权白名单修改需重启，锁屏时不能修改锁屏设置。
+详见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
 
-## 快捷键与局部调整（2026-11-30）
+`capture` 管理稳定窗口/输出来源、冻结选区和复制状态；实际像素工作由共享 GPU 捕获
+渲染器完成。区域松手进入 Review，Ctrl+C 发布 PNG，按需启动独立 `lingxi-screenshot`
+客户端完成标注。PNG 编码和标注栅格化在 CPU 执行；捕获/显示使用 GPU。
+公共 ext 捕获接口连接外部 Portal/PipeWire，当前仍由开发脚本手动管理服务。
+Screenshot Portal 兼容入口尚未接入，不能与已实现的 ScreenCast 混为一谈。
+
+`clipboard` 与 `clipboard_io` 共用普通选择和授权 data-control 的内容服务，异步读取
+最后一项多 MIME 内容并按预算保留，不记录磁盘历史。锁屏隔离后台访问并保留已缓存内容。
+壁纸由独立加载代次、后台解码和 GPU 缓存管理；`DesktopView` 在不改变窗口所有权和布局的
+前提下暂时隐藏普通窗口。见 [剪贴板](CLIPBOARD.md)、[壁纸](docs/native-wallpaper.md)
+和 [显示桌面](docs/show-desktop.md)。
+
+## 会话与剩余边界
+
+`--drm --session` 使用现有系统工具导出 Wayland socket、桌面名称与会话类型供用户服务激活。
+它不建立完整图形会话 target，也未实现正常/异常退出时的完整服务与环境清理。
+飞白由用户自启动脚本启动，授权与启动相互独立；Portal 服务生命周期是下一开发任务。
+
+IPC、配置热重载、输出排列/缩放和公共 ScreenCast 已有实现；剩余功能与验收统一见
+[实现状态](docs/implementation-status.md)。客户内容尺寸插值、关闭快照动画、模糊、
+最小化、每屏独立工作区与完整跨 GPU 迁移尚未完成。实际多屏、VT/挂起恢复和长期使用
+仍需人工验证。XWayland 与自动空闲功能按用户要求后置。
+
+## 快捷键与局部调整
 
 `input::controls::Controls` 保存模式、按键消费、重复计时器、MRU 快照和鼠标手势。
 键位先转换成有类型的动作；配置与默认值合并，允许覆盖、解绑或清空默认值。
@@ -167,7 +205,7 @@ surface 永远是渲染列表最后一项。Layer-shell 的 exclusive zone 决�
 调整、退出确认、帮助和 MRU 使用缓存的文本内存缓冲区。文字变化时更新缓冲区，
 静态提示保持稳定渲染身份。系统字体不可用时有 ASCII 位图后备；锁屏时不绘制提示。
 
-## 输入法授权（2026-11-30）
+## 输入法授权
 
 `InputMethodPolicy` 从配置的绝对路径读取实际可执行文件身份。三个后端共享
 `accept_client`，用内核连接凭据和 `/proc/PID/exe` 判断连接的输入法权限，再把结果
@@ -183,7 +221,7 @@ Super+Alt+L。键盘路由先用 input_intercept 更新 XKB 与检查绑定，�
 最后 input_forward 转发未消费事件。Super 组合键期间暂时清空文本焦点、解除 IM grab，
 保证 Shift 不进入输入法的单键切换逻辑；全部修饰键松开后通过 text-input enter 重新激活。
 
-## 光标、弹窗会话与实际输入投递（2026-12-02）
+## 光标、弹窗会话与实际输入投递
 
 光标逻辑状态与绘制资源分开：`CursorState` 保存应用请求，操作光标由当前手势和
 模态状态推导，`CursorThemeCache` 缓存主题和动画帧。三个后端复用同一场景入口。

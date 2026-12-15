@@ -1,7 +1,10 @@
 # 截图、标注与屏幕共享
 
+当前版本核对：2026-12-15 main `c46c9e5`。截图/标注与公共 ScreenCast 已实现，服务部署仍由手动脚本完成；区域交互以 CAPTURE-UX 为准。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 区域截图的后续交互已优化为“松手显示小工具栏，Ctrl+C 复制退出，标注按需进入”，
-当前候选和验证见 [CAPTURE-UX.md](CAPTURE-UX.md)。本页保留首版实现、共享架构与验收记录。
+当前交互和验证见 [CAPTURE-UX.md](CAPTURE-UX.md)。本页保留共享架构与首版历史验收记录。
 
 本轮基线为 main cc31175；开发 worktree 为 codex/capture-20261210。用户已授权本轮一起实现截图、基础标注和屏幕共享。自动锁屏、灭屏与挂起协调保持后置；公司笔记本部署仍需用户最后明确确认。
 
@@ -32,14 +35,15 @@ CaptureTarget 使用稳定 OutputId / WindowId；每次捕获记录实际来源�
 
 验收覆盖：实际像素与尺寸、负屏幕原点、分数缩放/旋转、窗口遮挡/菜单、中文 preedit/commit、复制后退出、IO 失败、取消/锁屏/拔屏、缓冲尺寸与格式、重复共享与较长共享结束后的释放。自动测试不替代真实双屏或物理交互；新版本不自动替换当前 DRM 会话。
 
-进度及具体依赖版本、命令、测试结果在实现后追加到本页。
+具体依赖版本、命令和历史测试结果记录在下方；当前实现与验收范围见实现状态。
 
 ## 已实现的交互
 
 Print 框选区域；Alt+Print 截当前窗口；Ctrl+Print 截鼠标所在屏幕。区域截图先冻结
-当前屏幕，左键拖动后按 Enter 确认；Esc 或右键取消。确认后自动把原图复制到
-Wayland 剪贴板，同时打开标注编辑器。内部图片管道用于合成器与编辑器交接，
-用户不需要手动传图片，也没有网络传输。
+当前屏幕，左键拖选松手后显示 Copy / Annotate / Cancel 小工具栏，可重新拖选。
+Ctrl+C 或 Copy 将原图放入 Wayland 剪贴板并退出；E 或 Annotate 才打开标注编辑器。
+Esc 或右键取消且不修改旧剪贴板。内部图片管道用于合成器与编辑器交接，无需手动传图。
+窗口/屏幕快捷键默认直接打开编辑器；IPC 的 --no-edit 可选择直接复制。
 
 编辑器提供箭头、矩形、文字、颜色、线宽、字号、选择/移动/删除、撤销/重做和缩放。
 文字通过普通 text-input-v3/输入法路径输入，已用飞白实际输入“你好”。点“复制图片”
@@ -50,8 +54,10 @@ Wayland 剪贴板，同时打开标注编辑器。内部图片管道用于合成
 flowchart LR
   K[快捷键 / IPC] --> C[合成器捕获控制器]
   C --> G[共享 GPU 捕获渲染]
-  G --> P[原图自动进入剪贴板]
-  G --> E[独立 Rust 标注编辑器]
+  G --> R[区域松手进入 Review]
+  R -->|Ctrl+C / Copy| P[原图进入剪贴板并退出]
+  R -->|E / Annotate| E[独立 Rust 标注编辑器]
+  G -->|窗口或整屏默认编辑| E
   E --> P2[标注图更新剪贴板]
   A[浏览器等应用] --> D[公共 Portal / D-Bus]
   D --> B[独立共享后端与来源选择]
@@ -65,10 +71,10 @@ flowchart LR
 虚拟键盘、锁屏权限分别管理。窗口捕获独立渲染根表面及其 popup，其他窗口遮挡不会
 进入截图；仅在光标实际属于目标窗口时包含该光标。
 
-## 构建与 N100 试用
+## 构建与当前 N100 试用
 
 本轮候选目录：`/home/jzy/code/lingxi-capture-20261210`，分支 `codex/capture-20261210`。
-2026-12-11 已提交并合入 N100 主仓库 `/home/jzy/code/lingxi` 的 main，尚未 push。
+2026-12-11 合入 N100 主仓库 main，2026-12-15 已随最新 main 推送。旧目录是历史验证产物。
 上述开发目录保留已验证的二进制与私有配置；当前物理桌面没有被自动重启，主仓库的
 运行中二进制没有被替换。公司笔记本部署仍需最终确认。
 
@@ -80,17 +86,18 @@ cargo build --workspace --locked --release -j 2
 部署时将 `lingxi` 与 `lingxi-screenshot` 放在同一目录；也可用 `[capture].editor`
 指定编辑器命令。首版默认字体从已有系统字体中读取，不附带 Qt。
 
-N100 已准备发布文件、私有运行依赖和试用配置。用户保存工作并自行退出旧会话后，
-从本地 TTY 启动：
+普通截图可直接使用 main 的正式 lingxi.toml；共享试用还需要准备捕获依赖和授权配置。
+历史候选目录有旧运行文件，main 不会自动继承它们。需要共享时，在 main 中按本页准备
+脚本生成 .runtime-deps/capture-config，再保存工作、结束旧会话，从本地 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi-capture-20261210
+cd /home/jzy/code/lingxi
 ./target/release/lingxi --drm --session \
   --config .runtime-deps/capture-config/lingxi.toml --no-autostart
 ```
 
 飞白继续按原来的方式启动。本配置由 main 的 `lingxi.feibai-n100.toml` 复制生成，
-原文件未改动。先测 Print、Alt+Print、Ctrl+Print，确认原图可粘贴到支持图片的应用；
+基础文件不会被准备脚本覆盖；用此调试命令时飞白需手动启动。先测 Print、Alt+Print、Ctrl+Print，确认原图可粘贴到支持图片的应用；
 添加中文/箭头/矩形，复制后关闭编辑器，再次粘贴。先取消一次区域选择，确认普通
 点击、输入、应用菜单和窗口焦点继续正常。
 
@@ -126,20 +133,21 @@ IPC 回复表示请求已接收；`state.capture.clipboard_image` 表示合成�
 ```sh
 python3 scripts/prepare-capture-runtime.py
 python3 scripts/prepare-capture-config.py \
-  --base-config /home/jzy/code/lingxi/lingxi.feibai-n100.toml
+  --base-config /home/jzy/code/lingxi/lingxi.toml
 ```
 
 所有文件写入候选 `.runtime-deps/`，不使用 sudo。外部共享后端为未修改的发布版
 xdg-desktop-portal-wlr 0.9.0（源码提交 3b81ace）；Portal 1.22.1、WirePlumber 0.5.19。
 主程序继续使用 crates.io Smithay 0.7.0，无 patch、fork 或 vendoring。
 
-## 验证记录（2026-12-10）
+## 历史验证记录（2026-12-10）
 
 在 N100 运行完整普通、GPU、真实 Firefox/飞白回归，共 **200 passed，0 failed**。
 此前明确保留的三个 Smithay 0.7 锁屏问题仍被排除，没有计入通过项：
 `rejected_lock_object_cannot_unlock_a_locked_session`、
 `destroyed_surface_releases_the_canonical_output_for_replacement`、
 `duplicate_output_alias_is_rejected_without_exposing_the_session`。
+这些是旧外部锁屏路径的历史排除项；当前源码已删除该路径及对应测试，不能把它们当作当前忽略项。
 
 新增验证覆盖来源身份失效、Print/Alt+Print/Ctrl+Print、按下/释放配对、取消与焦点恢复、
 上下像素顺序、窗口遮挡与 popup、旋转/1.5 缩放的冻结选区、格式与缓冲大小校验、
@@ -172,7 +180,7 @@ release 构建、配置检查及格式检查通过；Clippy correctness/suspicio
 - lingxi：`a9bc97741ec1c59f90425704df72f917c9a8e598797057dc173b1f998c781b02`
 - lingxi-screenshot：`671cdfcede3fc4f6119243990d89a17cd75d0ffaf3d05184373953f20a599f52`
 
-## 本轮边界
+## 当前边界
 
 区域选择限定单个屏幕；真实双屏、物理拔插/VT 与具体会议应用仍需用户实测。
 窗口/输出约束用稳定身份校验，拔除或锁屏不会静默切到另一来源。

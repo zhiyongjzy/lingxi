@@ -1,5 +1,8 @@
 # 原生窗口行为与应用激活：实施设计
 
+当前版本核对：2026-12-15 main `c46c9e5`。窗口行为与 xdg-activation 已合入 main，普通标题栏拖动/缩放、菜单与对话框已有用户反馈。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 基线 main：3972970；分支 codex/window-behavior-20261204。
 先设计窗口状态与输入来源，再修改 Rust 实现。多屏仍同步切换，真实双屏验收按用户要求后置。
 
@@ -29,7 +32,7 @@
   调整。交互期间发布 Resizing，结束或取消发送最终非 Resizing 配置；平铺发布 tiled 边。
 - 最大化/全屏窗不接受几何手势。客户端请求不能绕过锁屏、seat pause、菜单和模态控制。
 
-## 应用激活（窗口行为验证后接入）
+## 应用激活
 
 - xdg-activation 独立于 XDG Activated 外观状态。凭证保存来源、时间与用户输入来源；
   只接受有效来源的 token，并限制数量、过期和重复使用。
@@ -88,8 +91,8 @@
 在用户自行退出当前灵犀后的 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi-window-behavior-20261204
-./target/release/lingxi --drm
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
 1. 浮动恢复：开终端，Super+V 切浮动，移动/调整大小；再两次 Super+V，应该恢复
@@ -106,4 +109,4 @@ cd /home/jzy/code/lingxi-window-behavior-20261204
 6. 回归检查中文候选框、菜单、复制粘贴、普通拖动和退出；多屏实际测试继续后置。
 
 退出仍为 Super+Shift+E，松开修饰键后 Enter。保留已验收的多屏候选版本路径可用于
-重新启动。用户已授权先提交并合入 main，实际试用结果在会后单独记录。
+重新启动。实现已合入并推送 main。单屏窗口行为、菜单和文件对话框已有用户反馈，实际双屏单独验收。

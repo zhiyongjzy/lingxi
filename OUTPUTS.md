@@ -1,5 +1,8 @@
 # 输出生命周期：架构设计与第一阶段
 
+当前版本核对：2026-12-15 main `c46c9e5`。热插拔/座席恢复与输出规则已组合实现；切换 TTY 的快捷键尚未接入。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+
 本轮基于 `2dacc13`，在 `codex/output-lifecycle-20261203` 开发。
 先设计输出身份、逻辑坐标和资源恢复，再实现同一渲染 GPU 上的显示器热插拔。
 开发与自动验证不切换正在运行的 N100 桌面。
@@ -109,19 +112,20 @@ headless/Winit 验证不能代替真实 KMS。N100 人工验收包括拔屏/重�
 
 ## N100 试用
 
-本轮候选二进制在独立目录；保存工作并退出当前灵犀后，从可用 TTY 启动：
+当前功能已合入 main；保存工作并退出当前灵犀后，从可用 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi-output-lifecycle-20261203
-./target/release/lingxi --drm --config lingxi.feibai-n100.toml --no-autostart
+cd /home/jzy/code/lingxi
+./target/release/lingxi --drm --session --config lingxi.toml
 ```
 
-飞白按原方式独立启动。先检查终端输入、窗口操作、Firefox 菜单与中文输入。
+已有自启动脚本会启动独立飞白进程。先检查终端输入、窗口操作、Firefox 菜单与中文输入。
 再测试拔掉显示器后重新接上、切到另一个 TTY 后返回启动灵犀的 TTY，以及
 暂停期间拔屏/重接。应用、工作区和焦点应能恢复，终端无需重新启动。
 
 热插拔测试拔掉 HDMI/DP 视频线，等待 5–10 秒再接回原接口。
-当前代码尚未处理 Ctrl+Alt+Fn 的 session 切换，可用系统已有的 chvt 测试。
+当前 DRM 输入入口尚未处理 Ctrl+Alt+F1–F12 的主动 VT 切换；这里指 F1 等功能键，
+不是键盘 Fn 修饰键。座席暂停/恢复处理已实现，可用系统已有的 chvt 测试。
 确认当前运行在 tty1 后，在终端执行以下命令会切到 tty3，再自动返回：
 
 ```sh
@@ -135,10 +139,8 @@ sudo sh -c 'chvt 3; sleep 8; chvt 1'
 日志中的 `output configuration applied` 表示资源准备和逻辑发布完成，
 不单独证明首帧已被物理显示器呈现。
 
-退出本版本后，可使用已验收的
-`/home/jzy/code/lingxi-runtime-scheduling-20261203/target/release/lingxi`
-和相同配置回退。测试日志可由启动时的 stderr 重定向保存；本轮不添加后台
-系统服务或更改显示管理器。
+测试日志可由启动时的 stderr 重定向保存。历史 worktree 和对应旧配置可以复现
+当时版本，不应让旧二进制直接读取新增字段的当前主配置。此项验收不安装系统服务或更改显示管理器。
 
 ## 依据
 
