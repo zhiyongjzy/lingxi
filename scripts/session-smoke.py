@@ -153,7 +153,11 @@ def main():
         assert len({trial["invocation"] for trial in trials}) == len(trials)
         assert control("show-environment").stdout == before_environment
         cli = check_start_cli(root, args.binary.resolve()) if args.binary else None
-        summary = {"trials": trials, "readiness_ordering": True, "user_environment_unchanged": True, "start_cli": cli}
+        cleanup_cli = check_cleanup_cli(root, args.binary.resolve()) if args.binary else None
+        queued_portals = check_queued_portal_shutdown(root, args.binary.resolve()) if args.binary else None
+        assert control("show-environment").stdout == before_environment
+        summary = {"trials": trials, "readiness_ordering": True, "user_environment_unchanged": True,
+            "start_cli": cli, "cleanup_cli": cleanup_cli, "queued_portal_shutdown": queued_portals}
         (root / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
         print(json.dumps(summary), flush=True)
     finally:
@@ -235,6 +239,202 @@ else:
                 ["--user", "--wait", "start", "lingxi.service"]], calls
         results.append({"scenario": scenario, "passed": True})
     return results
+
+
+def check_cleanup_cli(root, binary):
+    """Exercise the real cleanup entry with a private manager and environment."""
+    root = root / "cleanup-cli"
+    root.mkdir()
+    commands = root / "bin"
+    commands.mkdir()
+    stub = r'''
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ["LINGXI_CLEANUP_ROOT"])
+scenario = os.environ["LINGXI_CLEANUP_CASE"]
+program, args = Path(sys.argv[0]).name, sys.argv[1:]
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps([program, args]) + "\n")
+if program == "dbus-update-activation-environment":
+    if scenario == "cleanup-error":
+        raise SystemExit(1)
+    (root / "cleared").touch()
+elif args == ["--user", "show", "lingxi.service", "--property=InvocationID,ActiveState"]:
+    print("InvocationID=" + ("new" if scenario == "old-invocation" else "current"))
+    print("ActiveState=" + ("active" if scenario == "running" else "deactivating"))
+elif args == ["--user", "show-environment"]:
+    count = int((root / "reads").read_text()) if (root / "reads").exists() else 0
+    (root / "reads").write_text(str(count + 1))
+    if scenario == "other-desktop" or (scenario == "handoff" and count >= 1):
+        print("LINGXI_SESSION_ID=gnome\nXDG_CURRENT_DESKTOP=GNOME")
+    elif scenario == "other-session":
+        print("LINGXI_SESSION_ID=new\nXDG_CURRENT_DESKTOP=Lingxi")
+    elif scenario != "cleared" and not (root / "cleared").exists():
+        print("LINGXI_SESSION_ID=current\nXDG_CURRENT_DESKTOP=Lingxi")
+elif args[:2] == ["--user", "unset-environment"]:
+    (root / "cleared").touch()
+elif args == ["--user", "--no-block", "--job-mode=replace", "stop", "graphical-session.target"]:
+    pass
+else:
+    raise RuntimeError("Unexpected cleanup command: " + repr(args))
+'''
+    for name in ["systemctl", "dbus-update-activation-environment"]:
+        path = commands / name
+        path.write_text("#!" + sys.executable + "\n" + stub)
+        path.chmod(0o700)
+    trials = []
+    for scenario in ["owned", "cleared", "other-session", "other-desktop", "old-invocation",
+            "running", "handoff", "cleanup-error"]:
+        for name in ["cleared", "calls.jsonl", "reads"]:
+            (root / name).unlink(missing_ok=True)
+        env = os.environ.copy()
+        env.update(INVOCATION_ID="current", LINGXI_CLEANUP_ROOT=str(root), LINGXI_CLEANUP_CASE=scenario,
+            PATH=str(commands) + os.pathsep + env.get("PATH", "/usr/bin"))
+        result = subprocess.run([str(binary), "session", "cleanup"], env=env,
+            text=True, capture_output=True, timeout=15)
+        calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+        stops = [args for program, args in calls if "stop" in args]
+        assert (result.returncode == 0) == (scenario != "cleanup-error"), (scenario, result.stderr)
+        assert len(stops) == int(scenario in ["owned", "cleared", "cleanup-error"]), (scenario, calls)
+        if stops:
+            assert stops == [["--user", "--no-block", "--job-mode=replace", "stop", "graphical-session.target"]]
+        if scenario in ["other-session", "other-desktop", "old-invocation", "running", "handoff"]:
+            assert not any(program == "dbus-update-activation-environment" or "unset-environment" in args
+                for program, args in calls), (scenario, calls)
+        trials.append({"scenario": scenario, "passed": True})
+    return trials
+
+
+def check_queued_portal_shutdown(root, binary):
+    """Reproduce the actual target/queued Portal conflict with private systemd units.
+
+    The real cleanup CLI sees only a private environment and maps its unit names
+    to our fixtures. No actual desktop target or activation environment is changed.
+    """
+    root = root / "queued-portal"
+    root.mkdir()
+    prefix = "lingxi-queued-" + os.urandom(6).hex()
+    names = {key: prefix + suffix for key, suffix in {
+        "host": "-host.service", "graph": "-graphical.target", "gtk": "-gtk.service"}.items()}
+    commands, units = root / "bin", root / "units"
+    commands.mkdir()
+    units.mkdir()
+    actor = root / "actor.py"
+    actor.write_text(r'''
+import signal, sys, time
+from pathlib import Path
+role, root = sys.argv[1], Path(sys.argv[2])
+(root / (role + ".pid")).write_text(str(__import__("os").getpid()))
+stopping = False
+def stop(*_):
+    global stopping
+    stopping = True
+signal.signal(signal.SIGTERM, stop)
+while not stopping:
+    time.sleep(.02)
+''')
+    stub = r'''
+import json, os, subprocess, sys
+from pathlib import Path
+root = Path(os.environ["LINGXI_QUEUE_ROOT"])
+program, args = Path(sys.argv[0]).name, sys.argv[1:]
+with (root / "calls.jsonl").open("a") as f:
+    f.write(json.dumps([program, args]) + "\n")
+if program == "dbus-update-activation-environment":
+    (root / "cleared").touch()
+elif args == ["--user", "show-environment"]:
+    if (root / "mode").read_text() == "owned" and not (root / "cleared").exists():
+        print("LINGXI_SESSION_ID=" + os.environ["INVOCATION_ID"] + "\nXDG_CURRENT_DESKTOP=Lingxi")
+elif args[:2] == ["--user", "unset-environment"]:
+    (root / "cleared").touch()
+else:
+    mapping = {"lingxi.service": os.environ["LINGXI_QUEUE_HOST"],
+        "graphical-session.target": os.environ["LINGXI_QUEUE_GRAPH"]}
+    assert args == ["--user", "show", "lingxi.service", "--property=InvocationID,ActiveState"] or args == [
+        "--user", "--no-block", "--job-mode=replace", "stop", "graphical-session.target"], args
+    raise SystemExit(subprocess.run(["/usr/bin/systemctl", *[mapping.get(arg, arg) for arg in args]]).returncode)
+'''
+    for name in ["systemctl", "dbus-update-activation-environment"]:
+        path = commands / name
+        path.write_text("#!" + sys.executable + "\n" + stub)
+        path.chmod(0o700)
+    graph = Path("/usr/lib/systemd/user/graphical-session.target").read_text()
+    graph = graph.replace("graphical-session.target", names["graph"])
+    host = f'''[Unit]
+BindsTo={names['graph']}
+Before={names['graph']}
+[Service]
+Type=simple
+Environment={unit_arg('PATH=' + str(commands) + ':/usr/bin')}
+Environment={unit_arg('LINGXI_QUEUE_ROOT=' + str(root))}
+Environment=LINGXI_QUEUE_HOST={names['host']}
+Environment=LINGXI_QUEUE_GRAPH={names['graph']}
+ExecStart={unit_arg(sys.executable)} {unit_arg(actor)} host {unit_arg(root)}
+ExecStopPost={unit_arg(binary)} session cleanup
+TimeoutStopSec=10
+'''
+    gtk = f'''[Unit]
+PartOf={names['graph']}
+After={names['graph']}
+[Service]
+Type=notify
+ExecStart={unit_arg(sys.executable)} {unit_arg(actor)} gtk {unit_arg(root)}
+TimeoutStartSec=30
+TimeoutStopSec=5
+'''
+    for name, body in [(names["host"], host), (names["graph"], graph), (names["gtk"], gtk)]:
+        (units / name).write_text(body)
+
+    def control(*args, check=True):
+        result = subprocess.run(["/usr/bin/systemctl", "--user", *args],
+            text=True, capture_output=True, timeout=15)
+        if check and result.returncode:
+            raise RuntimeError(result.stderr + result.stdout)
+        return result
+
+    def state(name):
+        return control("show", name, "--property=ActiveState", "--value").stdout.strip()
+
+    def wait_for(predicate, description):
+        until = time.monotonic() + 5
+        while not predicate():
+            if time.monotonic() >= until:
+                raise RuntimeError("Timeout: " + description)
+            time.sleep(.04)
+
+    runtime = Path(os.environ.get("XDG_RUNTIME_DIR", "/run/user/" + str(os.getuid()))) / "systemd/user"
+    trials = []
+    try:
+        control("--runtime", "link", *map(str, sorted(units.iterdir())))
+        for mode in ["owned", "cleared"]:
+            for name in ["cleared", "calls.jsonl", "host.pid", "gtk.pid"]:
+                (root / name).unlink(missing_ok=True)
+            (root / "mode").write_text(mode)
+            control("start", names["host"])
+            wait_for(lambda: state(names["graph"]) == "active", "private graphical target")
+            control("--no-block", "start", names["gtk"])
+            wait_for(lambda: state(names["gtk"]) == "activating" and (root / "gtk.pid").exists(), "queued GTK start")
+            jobs = control("list-jobs", "--no-pager").stdout
+            assert names["gtk"] in jobs and "start" in jobs
+            (root / (mode + "-jobs.txt")).write_text(jobs)
+            control("stop", names["host"])
+            wait_for(lambda: state(names["graph"]) == "inactive" and state(names["gtk"]) == "inactive",
+                "target shutdown while GTK has a queued start")
+            calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
+            assert any("--no-block" in args and "--job-mode=replace" in args and "stop" in args
+                for program, args in calls)
+            trials.append({"environment": mode, "queued_start_replaced": True, "target_inactive": True})
+    finally:
+        control("--job-mode=replace", "stop", *names.values(), check=False)
+        journal = subprocess.run(["journalctl", "--user", "--no-pager", *[
+            arg for name in names.values() for arg in ["-u", name]]], text=True, capture_output=True, timeout=15)
+        (root / "journal.log").write_text(journal.stdout)
+        for name in names.values():
+            link = runtime / name
+            if link.is_symlink() and link.resolve() == (units / name).resolve():
+                link.unlink()
+        control("daemon-reload")
+    return trials
 
 
 if __name__ == "__main__":

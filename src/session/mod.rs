@@ -123,7 +123,7 @@ pub(crate) fn run(command: Command) -> Result<(), String> {
         Command::Check { config, json } => report::run(config, json),
         Command::Cleanup => {
             if let Ok(id) = std::env::var("INVOCATION_ID") {
-                cleanup_environment(&id)?;
+                finish_managed_session(&id)?;
             }
             Ok(())
         }
@@ -229,6 +229,59 @@ pub(crate) fn cleanup_environment(id: &str) -> Result<(), String> {
         ],
     )?;
     Ok(())
+}
+
+fn owns_shutdown(
+    values: &BTreeMap<String, String>,
+    service: &BTreeMap<String, String>,
+    id: &str,
+) -> bool {
+    let cleared = [OWNER, "XDG_CURRENT_DESKTOP"]
+        .iter()
+        .all(|name| values.get(*name).is_none_or(String::is_empty));
+    !id.is_empty()
+        && service
+            .get("InvocationID")
+            .is_some_and(|current| current == id)
+        && service
+            .get("ActiveState")
+            .is_some_and(|state| state == "deactivating")
+        && (owns_environment(values, id) || cleared)
+}
+
+/// ExecStopPost owns the service lifetime. The compositor's environment lease
+/// may already be cleared, but that does not prove its graphical target stopped.
+fn finish_managed_session(id: &str) -> Result<(), String> {
+    let service = environment(&require(
+        "systemctl",
+        &[
+            "--user",
+            "show",
+            "lingxi.service",
+            "--property=InvocationID,ActiveState",
+        ],
+    )?);
+    let values = environment(&require("systemctl", &["--user", "show-environment"])?);
+    if !owns_shutdown(&values, &service, id) {
+        return Ok(());
+    }
+    let cleanup = cleanup_environment(id);
+    let values = environment(&require("systemctl", &["--user", "show-environment"])?);
+    if owns_shutdown(&values, &service, id) {
+        // A queued Portal start can defeat StopWhenUnneeded. Replace that job
+        // explicitly, and never wait on a target bound to this stopping service.
+        require(
+            "systemctl",
+            &[
+                "--user",
+                "--no-block",
+                "--job-mode=replace",
+                "stop",
+                "graphical-session.target",
+            ],
+        )?;
+    }
+    cleanup
 }
 fn start() -> Result<(), String> {
     if ["SSH_CONNECTION", "SSH_TTY"]
@@ -389,5 +442,33 @@ mod tests {
         assert!(!owns_environment(&values, "old"));
         values.insert("XDG_CURRENT_DESKTOP".into(), "GNOME".into());
         assert!(!owns_environment(&values, "current"));
+    }
+    #[test]
+    fn target_shutdown_requires_the_ending_invocation_and_no_other_desktop() {
+        let ending = environment("InvocationID=current\nActiveState=deactivating\n");
+        let owned = environment("LINGXI_SESSION_ID=current\nXDG_CURRENT_DESKTOP=Lingxi\n");
+        assert!(owns_shutdown(&owned, &ending, "current"));
+        assert!(owns_shutdown(&BTreeMap::new(), &ending, "current"));
+        assert!(owns_shutdown(
+            &environment("LINGXI_SESSION_ID=\nXDG_CURRENT_DESKTOP=\n"),
+            &ending,
+            "current"
+        ));
+        for other in [
+            "LINGXI_SESSION_ID=new\nXDG_CURRENT_DESKTOP=Lingxi\n",
+            "XDG_CURRENT_DESKTOP=GNOME\n",
+            "LINGXI_SESSION_ID=current\n",
+            "XDG_CURRENT_DESKTOP=Lingxi\n",
+        ] {
+            assert!(!owns_shutdown(&environment(other), &ending, "current"));
+        }
+        for service in [
+            "InvocationID=new\nActiveState=deactivating\n",
+            "InvocationID=current\nActiveState=active\n",
+            "InvocationID=current\nActiveState=inactive\n",
+        ] {
+            assert!(!owns_shutdown(&owned, &environment(service), "current"));
+        }
+        assert!(!owns_shutdown(&owned, &ending, ""));
     }
 }

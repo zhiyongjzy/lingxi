@@ -3,7 +3,7 @@
 这份文档描述已实现的结构。Lingxi 使用 Smithay 处理 Wayland 协议、输入和图形设备接口；
 工作区、布局、动画、焦点和场景策略由本项目实现，没有移植 niri 的实现。
 
-核对日期：2026-12-16；本轮核心修复基于 main `520f3d5`。功能范围与实机验收状态见
+核对日期：2026-12-16；本轮会话退出修复基于 main `df693f0`。功能范围与实机验收状态见
 [实现状态](docs/implementation-status.md)。这里描述代码结构，不把已实现入口等同于全场景验收。
 
 ```mermaid
@@ -181,7 +181,7 @@ Layer-shell 的 exclusive zone 决定平铺区域，普通
 `capture` 管理稳定窗口/输出来源、冻结选区和复制状态；实际像素工作由共享 GPU 捕获
 渲染器完成。区域松手进入 Review，Ctrl+C 发布 PNG，按需启动独立 `lingxi-screenshot`
 客户端完成标注。PNG 编码和标注栅格化在 CPU 执行；捕获/显示使用 GPU。
-公共 ext 捕获接口连接外部 Portal/PipeWire，当前仍由开发脚本手动管理服务。
+公共 ext 捕获接口连接外部 Portal/PipeWire，标准会话入口通过 systemd 用户服务管理其生命周期。
 Screenshot Portal 兼容入口尚未接入，不能与已实现的 ScreenCast 混为一谈。
 
 `clipboard` 与 `clipboard_io` 共用普通选择和授权 data-control 的内容服务，异步读取
@@ -193,8 +193,12 @@ Screenshot Portal 兼容入口尚未接入，不能与已实现的 ScreenCast �
 ## 会话与剩余边界
 
 `--drm --session` 使用现有系统工具导出 Wayland socket、桌面名称与会话类型供用户服务激活。
-它不建立完整图形会话 target，也未实现正常/异常退出时的完整服务与环境清理。
-飞白由用户自启动脚本启动，授权与启动相互独立；Portal 服务生命周期是下一开发任务。
+标准 `session start` 通过 `lingxi.service` 管理图形 target、Portal 和正常/异常退出。
+`SessionEnvironment` lease 仅清理本实例的导出变量；`ExecStopPost` 核对结束中的服务
+编号与环境归属，显式请求停止本会话的图形 target。环境已由主进程清空时仍能结束服务；
+其他桌面或新实例接管时不会被旧实例清理。请求使用非阻塞的替换事务，取消冲突中的
+Portal 启动任务，避免自动回收的竞争以及等待自身停止造成死锁。
+飞白由用户自启动脚本启动，授权与启动相互独立。详见 [会话服务](docs/session-services.md)。
 
 IPC、配置热重载、输出排列/缩放和公共 ScreenCast 已有实现；剩余功能与验收统一见
 [实现状态](docs/implementation-status.md)。客户内容尺寸插值、关闭快照动画、模糊、

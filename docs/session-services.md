@@ -46,9 +46,14 @@ libseat/logind 连接正确的原登录会话和座席。这些字段属于外�
 原生入口拒绝 SSH 启动；实际启动应来自本地 TTY 或登录管理器。
 
 `lingxi.service` 使用 `BindsTo=graphical-session.target` 和 `Before=`，复用系统图形会话边界。
-图形 target 的 `StopWhenUnneeded=yes` 在灵犀退出后回收图形会话；标准 Portal 前端、GTK
-后端和 wlr 后端通过 `PartOf=` 随它停止。wlr 使用标准服务名及 `Type=dbus`，同一公共
-D-Bus 名只保留一个服务实例。`ExecStopPost` 在正常退出和进程异常退出后执行环境清理。
+标准 Portal 前端、GTK 后端和 wlr 后端通过 `PartOf=` 随图形 target 停止。wlr 使用标准
+服务名及 `Type=dbus`，同一公共 D-Bus 名只保留一个服务实例。
+
+合成器的环境 lease 只清理自己导出的变量；`ExecStopPost` 单独负责结束本次用户服务。
+它核对服务仍在退出且 `InvocationID` 匹配，允许正常退出时环境已清空的情况；其他
+实例或桌面接管后不清理其状态。随后以 `--no-block --job-mode=replace` 显式停止
+图形 target，替换与退出冲突的 Portal 启动任务。非阻塞请求避免等待绑定到自身的停止
+事务；环境清理失败时也会尝试结束 target。`StopWhenUnneeded=yes` 保留为自动回收机制。
 
 清理先比较实例标识和桌面名称，旧实例不能清掉新实例或 GNOME 的环境。
 D-Bus 没有删除激活环境的 API，因此先把本实例的变量置空，再从 systemd 环境中删除。
@@ -151,7 +156,9 @@ python3 scripts/capture-smoke.py --binary target/release/lingxi \
 
 第一项使用私有名称的 systemd unit 和模拟主进程，验证就绪顺序、正常退出、异常退出、
 重复启动、图形服务及子进程回收和音频服务保留；真实 CLI 使用私有服务管理器夹具验证
-首次启动、失败恢复及拒绝重叠会话。第二项需要准备好的私有捕获运行前缀，使用
+首次启动、失败恢复及拒绝重叠会话。还使用实际的私有图形 target 与保持启动中的 GTK
+服务复现退出竞争，分别验证环境已清空和仍由本实例持有；清理 CLI 覆盖新旧实例、
+其他桌面、运行中服务、交接和环境清理失败。第二项需要准备好的私有捕获运行前缀，使用
 真正的安装入口生成临时 XDG 文件、私有 D-Bus 自动激活及 GPU headless，验证公共
 ScreenCast/PipeWire 帧、SHM/DMA-BUF、取消/重试、锁屏停止和 GTK FileChooser 能力。
 测试不代替真实 DRM 会话、物理多屏或会议对端验收。
