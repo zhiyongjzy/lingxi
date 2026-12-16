@@ -8,6 +8,8 @@ mod capture_ux;
 mod clipboard;
 #[path = "cursor_popup_tests.rs"]
 mod cursor_popup;
+#[path = "decoration_scene_tests.rs"]
+mod decoration_scene;
 #[path = "desktop_view_tests.rs"]
 mod desktop_view;
 #[path = "firefox_tests.rs"]
@@ -748,6 +750,15 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         Self::with_config(LingxiConfig::default())
+    }
+    /// Simulate the backend presenting every current lock protection generation.
+    fn confirm_lock_outputs(&mut self) {
+        for id in self.state.outputs.active_ids() {
+            let output = self.state.outputs.output(id).unwrap().clone();
+            self.state
+                .confirm_lock_frame(self.state.lock_frame(&output).unwrap());
+        }
+        assert!(self.state.lock_outputs.confirmed());
     }
     fn with_config(mut config: LingxiConfig) -> Self {
         let display = Display::new().unwrap();
@@ -1702,6 +1713,7 @@ fn failed_authentication_keeps_lock_and_success_restores_focus() {
     let mut h = Harness::new();
     let id = h.request(Request::Create(true));
     h.state.begin_internal_lock();
+    h.confirm_lock_outputs();
     h.state.poll_authentication();
     assert!(h.state.locked);
     h.state
@@ -2132,7 +2144,7 @@ fn help_and_quit_cancel_active_drag_and_default_native_lock_protects() {
     key(&mut h, 56, false);
     key(&mut h, 125, false);
     assert!(h.state.native_lock_active());
-    assert!(!h.state.lock_outputs.confirmed);
+    assert!(!h.state.lock_outputs.confirmed());
     assert!(h.state.native_lock.auth.is_none());
     h.state.execute_action(Action::Quit);
     button(&mut h, 0x110, true);

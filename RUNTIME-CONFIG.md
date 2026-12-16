@@ -1,8 +1,7 @@
-Cannot open netlink socket: Operation not permitted
-
-当前版本核对：2026-12-15 main `c46c9e5`。IPC、配置热重载与完整输出规则已实现，授权白名单修改需要重启。
-完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 # Runtime configuration and control architecture
+
+当前版本核对：2026-12-16。IPC、配置热重载与完整输出规则已实现，静止窗口的装饰配置变化参与损伤跟踪；授权白名单修改需要重启。
+完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 
 Based on `cfc85a7`, developed in `codex/runtime-config-20261204`. The compositor
 main loop remains the sole owner of window, workspace, input and display state.
@@ -68,6 +67,31 @@ Changed input settings cancel repeats/active gestures safely while preserving
 the consumed press/release bookkeeping. Cursor style cache is invalidated only
 when relevant settings change. Decoration caches already compare current style.
 Disabling animations snaps to the existing target without destroying windows.
+
+### Decoration damage
+
+`general.border_size` sets the solid outside border width in logical pixels;
+zero disables borders and focus glow. Active/inactive windows use their
+respective configured border colors. Fullscreen windows have no border, and
+these settings do not resize client content or change layout ownership.
+
+Borders keep per-window/output identities and advance their commit only when
+the effective width, color or focus style changes. Root surfaces keep one commit
+namespace across rounding changes, including transitions through zero. A bounded
+history translates decoration commits to client commits, retaining partial
+client damage when the clip style is unchanged. Changed or expired clip state
+damages the root surface. Window capture uses a separate history through the
+same implementation. Accepted decoration-only reloads therefore redraw static
+windows without resetting every output's damage tracker; identical styles have
+no damage.
+
+```sh
+cargo test --locked decoration_gpu -- --ignored --test-threads=1
+```
+
+These regression tests use an existing GPU render node without acquiring a
+physical output or input seat. They check actual pixels, hot reload, focus
+stacking, window capture and zero damage on repeated scenes.
 
 ## Outputs: desired rules, resolved topology and resources
 

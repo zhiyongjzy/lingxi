@@ -115,14 +115,14 @@ impl LingxiState {
             "unlocked"
         } else if self.native_lock.busy() {
             "authenticating"
-        } else if self.lock_outputs.confirmed {
+        } else if self.lock_outputs.confirmed() {
             "locked"
         } else {
             "locking"
         };
         serde_json::json!({
             "backend": "native", "phase": phase, "epoch": self.lock_outputs.epoch,
-            "protected": self.locked, "confirmed": self.lock_outputs.confirmed,
+            "protected": self.locked, "confirmed": self.lock_outputs.confirmed(),
             "client_pid": null, "auth_pid": self.native_lock.auth.as_ref().map(|a| a.pid()),
             "last_error": self.native_lock.error,
             "ready_outputs": ready, "covered_outputs": self.lock_outputs.covered_outputs(),
@@ -158,9 +158,9 @@ impl LingxiState {
         }
     }
     pub fn submit_password(&mut self) {
+        self.sync_lock_outputs();
         if !self.native_lock_active()
-            || self.outputs.active_ids().is_empty()
-            || !self.lock_outputs.confirmed
+            || !self.lock_outputs.confirmed()
             || self.input_paused
             || self.native_lock.busy()
         {
@@ -233,15 +233,22 @@ impl LingxiState {
         attempt: Attempt,
         result: Result<Outcome, String>,
     ) {
+        self.sync_lock_outputs();
+        if self.native_lock.expected != Some(attempt) {
+            return;
+        }
+        // A matched completion always ends its attempt, including when display
+        // protection disappeared. A discarded result must not leave input busy.
+        self.native_lock.expected = None;
+        self.native_lock.password.clear();
         if !self.native_lock_active()
             || self.input_paused
             || attempt.epoch != self.lock_outputs.epoch
-            || self.native_lock.expected != Some(attempt)
+            || !self.lock_outputs.confirmed()
         {
+            self.mark_dirty();
             return;
         }
-        self.native_lock.expected = None;
-        self.native_lock.password.clear();
         match result {
             Ok(Outcome::Authenticated) => {
                 // A held native key must not be included in the restored client's enter event.
@@ -279,7 +286,7 @@ impl LingxiState {
         self.mark_dirty();
     }
     pub(crate) fn native_lock_lines(&self) -> Vec<String> {
-        let state = if !self.lock_outputs.confirmed {
+        let state = if !self.lock_outputs.confirmed() {
             "Securing displays..."
         } else if self.native_lock.busy() {
             "Checking password..."

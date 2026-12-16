@@ -1,6 +1,6 @@
 //! 共享渲染场景构建 — DRM、winit 与离屏后端共用
 //!
-//! 统一负责: 光标、layer shell、焦点发光边框、窗口圆角、投影。
+//! 统一负责: 光标、layer shell、窗口边框、圆角和投影。
 //! 后端都调用 build_scene() 得到 Vec<LingxiRenderElement>，再交给
 //! OutputDamageTracker::render_output。
 
@@ -9,7 +9,6 @@ use smithay::{
         element::{
             AsRenderElements, Id, Kind,
             memory::MemoryRenderBufferRenderElement,
-            solid::SolidColorRenderElement,
             surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
         },
         gles::{GlesRenderer, Uniform, element::PixelShaderElement},
@@ -21,8 +20,8 @@ use smithay::{
 };
 
 use crate::compositor::{LingxiState, WindowId, geometry::OutputGeometry, outputs::OutputId};
-use crate::renderer::elements::{LingxiRenderElement, RoundedWindowElement};
 use crate::renderer::shaders::LingxiShaders;
+use crate::renderer::{decoration::SurfaceView, elements::LingxiRenderElement};
 
 /// Stable identities let the damage tracker recognize unchanged decorations.
 pub struct SceneCache {
@@ -32,7 +31,7 @@ pub struct SceneCache {
     pub(crate) font: Option<crate::renderer::hud::Font>,
     pub(crate) lock_id: Id,
     pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
-    focus_ids: [Id; 12],
+    pub(crate) decorations: std::cell::RefCell<super::decoration::Cache>,
     shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
 }
 impl Default for SceneCache {
@@ -61,17 +60,19 @@ impl SceneCache {
             font: crate::renderer::hud::Font::load(),
             lock_id: Id::new(),
             native_lock: Default::default(),
-            focus_ids: std::array::from_fn(|_| Id::new()),
+            decorations: Default::default(),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
     pub fn remove_window(&self, window: WindowId) {
+        self.decorations.borrow_mut().remove_window(window);
         self.shadows.borrow_mut().retain(|(id, _), _| *id != window);
     }
     pub(crate) fn render_hint(&self, lines: Vec<String>, size: (i32, i32)) -> super::hud::HudCache {
         super::hud::render(lines, size, self.font.as_ref())
     }
     pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
+        self.decorations.borrow_mut().retain_outputs(active);
         self.native_lock.borrow_mut().retain_outputs(active);
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
         self.shadows
@@ -82,7 +83,7 @@ impl SceneCache {
 
 /// 构建完整渲染场景 (绘制顺序: 越靠前越在上层)
 ///
-/// 顺序: 锁屏 surface (最顶) → 光标 → 上层 layer → 焦点边框 → 窗口(圆角) → 投影 → 下层 layer
+/// 顺序: 锁屏 (最顶) → 光标 → 上层 layer → 窗口组(内容/弹窗、边框、投影) → 下层 layer
 pub fn build_scene(
     renderer: &mut GlesRenderer,
     shaders: &Option<LingxiShaders>,
@@ -195,9 +196,6 @@ fn build_scene_for(
     // --- 上层 layer (Overlay/Top) ---
     push_layer_surfaces(renderer, output, &mut elements, true);
 
-    // --- 焦点发光边框 ---
-    push_focus_border(state, &coordinates, &mut elements);
-
     // --- 窗口 (圆角) + 投影 ---
     let rounding = state.config.decoration.rounding as f32;
     let shadow_enabled = state.config.decoration.shadow_enabled;
@@ -209,8 +207,10 @@ fn build_scene_for(
     );
 
     let ordered = state.presented_windows();
+    let focused = state.focused_window();
 
     for (draw_idx, window) in ordered.iter().enumerate() {
+        let window_id = state.window_id(window).unwrap();
         let loc = state.space.element_location(window).unwrap_or_default();
         let geo = window.geometry();
         // loc 是可见内容位置; buffer 需画在 render_loc = loc - geo.loc
@@ -255,17 +255,30 @@ fn build_scene_for(
             .toplevel()
             .map(|t| Id::from_wayland_resource(t.wl_surface()));
         for element in window_elements {
-            if root_id.as_ref() == Some(element.id()) && rounding > 0.0 {
-                if let Some(sh) = shaders.as_ref() {
-                    elements.push(LingxiRenderElement::Rounded(RoundedWindowElement::new(
-                        element,
-                        sh.rounded.clone(),
-                        rounding * coordinates.scale.x as f32,
-                    )));
-                    continue;
-                }
+            if root_id.as_ref() == Some(element.id()) {
+                elements.push(state.scene_cache.decorations.borrow_mut().surface(
+                    window_id,
+                    SurfaceView::Output(output_id),
+                    element,
+                    shaders.as_ref().map(|sh| sh.rounded.clone()),
+                    rounding * coordinates.scale.x as f32,
+                ));
+                continue;
             }
             elements.push(LingxiRenderElement::Surface(element));
+        }
+
+        // Decorations belong to this window's stacking group. Its own popups
+        // and foreground dialogs therefore stay above its border.
+        if !is_fs {
+            state.scene_cache.decorations.borrow_mut().push_border(
+                (window_id, output_id),
+                Rectangle::new(loc, (win_w, win_h).into()),
+                &coordinates,
+                &state.config.general,
+                focused.as_ref() == Some(window),
+                &mut elements,
+            );
         }
 
         // 投影紧跟在该窗口之后 → 正好位于这个窗口下方
@@ -307,7 +320,7 @@ fn build_scene_for(
                 };
                 let mut cache = state.scene_cache.shadows.borrow_mut();
                 let cached = cache
-                    .entry((state.window_id(window).unwrap(), output_id))
+                    .entry((window_id, output_id))
                     .or_insert_with(|| ShadowCache {
                         element: PixelShaderElement::new(
                             sh.shadow.clone(),
@@ -334,87 +347,6 @@ fn build_scene_for(
     super::wallpaper::push(state, output, output_id, &mut elements);
 
     elements
-}
-
-/// 焦点窗口的青色发光边框 (3 层不同 alpha)
-fn push_focus_border(
-    state: &LingxiState,
-    coordinates: &OutputGeometry,
-    elements: &mut Vec<LingxiRenderElement>,
-) {
-    let focused = match state.focused_window() {
-        Some(w) => w,
-        None => return,
-    };
-    let loc = match state.space.element_location(&focused) {
-        Some(l) => l,
-        None => return,
-    };
-    let geo = focused.geometry();
-    let win_x = loc.x;
-    let win_y = loc.y;
-    let win_w = geo.size.w;
-    let win_h = geo.size.h;
-
-    let mut ids = state.scene_cache.focus_ids.iter();
-    let active_color = state.config.general.active_border_color;
-    let glow_layers: [(i32, f32); 3] = [(2, 0.2), (1, 0.5), (0, 1.0)];
-
-    for (offset, alpha) in &glow_layers {
-        let outer_offset = *offset + 1;
-        let color = [
-            active_color[0],
-            active_color[1],
-            active_color[2],
-            active_color[3] * alpha,
-        ];
-        let x = win_x - outer_offset;
-        let y = win_y - outer_offset;
-        let w = win_w + 2 * outer_offset;
-        let h = win_h + 2 * outer_offset;
-        let thickness = 1;
-
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded focus decoration count").clone(),
-            coordinates.global_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((x, y)),
-                Size::from((w, thickness)),
-            )),
-            0usize,
-            color,
-            Kind::Unspecified,
-        )));
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded focus decoration count").clone(),
-            coordinates.global_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((x, y + h - thickness)),
-                Size::from((w, thickness)),
-            )),
-            0usize,
-            color,
-            Kind::Unspecified,
-        )));
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded focus decoration count").clone(),
-            coordinates.global_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((x, y + thickness)),
-                Size::from((thickness, h - 2 * thickness)),
-            )),
-            0usize,
-            color,
-            Kind::Unspecified,
-        )));
-        elements.push(LingxiRenderElement::Solid(SolidColorRenderElement::new(
-            ids.next().expect("bounded focus decoration count").clone(),
-            coordinates.global_rectangle_to_physical(Rectangle::new(
-                SmithayPoint::from((x + w - thickness, y + thickness)),
-                Size::from((thickness, h - 2 * thickness)),
-            )),
-            0usize,
-            color,
-            Kind::Unspecified,
-        )));
-    }
 }
 
 /// 收集 layer shell surface (top_layers=true → Overlay/Top；否则 Bottom/Background)

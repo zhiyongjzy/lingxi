@@ -74,17 +74,15 @@ pub(crate) fn source_elements(
                 1.,
             ) {
                 use smithay::backend::renderer::element::Element;
-                if root.as_ref() == Some(element.id()) && state.config.decoration.rounding > 0 {
-                    if let Some(shaders) = shaders {
-                        elements.push(LingxiRenderElement::Rounded(
-                            super::elements::RoundedWindowElement::new(
-                                element,
-                                shaders.rounded.clone(),
-                                state.config.decoration.rounding as f32 * geometry.scale.x as f32,
-                            ),
-                        ));
-                        continue;
-                    }
+                if root.as_ref() == Some(element.id()) {
+                    elements.push(state.scene_cache.decorations.borrow_mut().surface(
+                        *id,
+                        super::decoration::SurfaceView::WindowCapture,
+                        element,
+                        shaders.as_ref().map(|shaders| shaders.rounded.clone()),
+                        state.config.decoration.rounding as f32 * geometry.scale.x as f32,
+                    ));
+                    continue;
                 }
                 elements.push(LingxiRenderElement::Surface(element));
             }

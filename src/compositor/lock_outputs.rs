@@ -28,10 +28,9 @@ struct OutputState {
 #[derive(Default)]
 pub(crate) struct LockOutputs {
     pub epoch: u64,
-    pub confirmed: bool,
     coverage: HashMap<OutputId, Coverage>,
     next_generation: u64,
-    pub display_available: bool,
+    display_available: bool,
 }
 impl LockOutputs {
     pub(crate) fn new() -> Self {
@@ -45,8 +44,13 @@ impl LockOutputs {
         self.finish();
     }
     pub(crate) fn finish(&mut self) {
-        self.confirmed = false;
         self.coverage.clear();
+    }
+    /// Confirmation belongs to the current resources, not just to the lock epoch.
+    pub(crate) fn confirmed(&self) -> bool {
+        self.display_available
+            && !self.coverage.is_empty()
+            && self.coverage.values().all(|coverage| coverage.presented)
     }
     pub(crate) fn covered_outputs(&self) -> Vec<u64> {
         self.coverage
@@ -56,7 +60,7 @@ impl LockOutputs {
     }
     fn invalidate(&mut self) {
         for coverage in self.coverage.values_mut() {
-            self.next_generation += 1;
+            self.next_generation = self.next_generation.wrapping_add(1);
             coverage.generation = self.next_generation;
             coverage.presented = false;
         }
@@ -68,9 +72,11 @@ impl LingxiState {
             return;
         }
         let active = self.outputs.active_ids();
+        let previous_count = self.lock_outputs.coverage.len();
         self.lock_outputs
             .coverage
             .retain(|id, _| active.contains(id));
+        let mut changed = self.lock_outputs.coverage.len() != previous_count;
         for id in active {
             let output = self.outputs.output(id).unwrap();
             let geometry = OutputState {
@@ -86,7 +92,8 @@ impl LingxiState {
                 .get(&id)
                 .is_none_or(|c| c.geometry != geometry)
             {
-                self.lock_outputs.next_generation += 1;
+                self.lock_outputs.next_generation =
+                    self.lock_outputs.next_generation.wrapping_add(1);
                 self.lock_outputs.coverage.insert(
                     id,
                     Coverage {
@@ -95,17 +102,27 @@ impl LingxiState {
                         presented: false,
                     },
                 );
-                self.needs_render = true;
+                changed = true;
             }
         }
-        self.maybe_confirm_lock();
+        if changed {
+            // A reply for the old display protection must never unlock the new
+            // topology. Also wipe text entered before the new lock frame exists.
+            self.cancel_native_authentication();
+        }
     }
-    pub(crate) fn invalidate_lock_outputs(&mut self) {
+    /// Backend resource changes and availability form one protection boundary,
+    /// even when the published logical Output objects stay the same.
+    pub(crate) fn invalidate_lock_outputs(&mut self, display_available: bool) {
+        self.lock_outputs.display_available = display_available;
         self.lock_outputs.invalidate();
+        if self.locked {
+            self.cancel_native_authentication();
+        }
         self.mark_dirty();
     }
     pub(crate) fn lock_frame(&self, output: &Output) -> Option<LockFrame> {
-        if !self.locked {
+        if !self.locked || !self.lock_outputs.display_available {
             return None;
         }
         let id = self.outputs.output_id(output)?;
@@ -118,6 +135,7 @@ impl LingxiState {
     }
     pub(crate) fn lock_needs_present(&self, output: &Output) -> bool {
         self.locked
+            && self.lock_outputs.display_available
             && self
                 .outputs
                 .output_id(output)
@@ -125,25 +143,19 @@ impl LingxiState {
                 .is_some_and(|c| !c.presented)
     }
     pub(crate) fn confirm_lock_frame(&mut self, frame: LockFrame) {
-        if !self.locked || frame.epoch != self.lock_outputs.epoch {
+        if !self.locked
+            || !self.lock_outputs.display_available
+            || frame.epoch != self.lock_outputs.epoch
+        {
             return;
         }
+        let was_confirmed = self.lock_outputs.confirmed();
         if let Some(coverage) = self.lock_outputs.coverage.get_mut(&frame.output) {
             if coverage.generation == frame.generation {
                 coverage.presented = true;
             }
         }
-        self.maybe_confirm_lock();
-    }
-    fn maybe_confirm_lock(&mut self) {
-        // An absent logical output does not prove that its last frame stopped
-        // displaying. Confirm only generations actually presented by the backend.
-        if self.lock_outputs.display_available
-            && !self.lock_outputs.coverage.is_empty()
-            && self.lock_outputs.coverage.values().all(|c| c.presented)
-            && !self.lock_outputs.confirmed
-        {
-            self.lock_outputs.confirmed = true;
+        if was_confirmed != self.lock_outputs.confirmed() {
             self.mark_dirty();
         }
     }

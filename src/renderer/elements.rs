@@ -4,6 +4,7 @@
 //! 纹理着色器，绘制完成后立即清除，从而只对该窗口生效，且不破坏 render_output
 //! 的 damage 跟踪管线。
 
+use super::decoration::SurfaceRevision;
 use smithay::{
     backend::renderer::{
         element::{
@@ -19,20 +20,23 @@ use smithay::{
 /// 圆角窗口元素：包裹一个表面元素 + 圆角半径 (逻辑像素)
 pub struct RoundedWindowElement {
     inner: WaylandSurfaceRenderElement<GlesRenderer>,
-    program: GlesTexProgram,
+    program: Option<GlesTexProgram>,
     radius: f32,
+    revision: SurfaceRevision,
 }
 
 impl RoundedWindowElement {
-    pub fn new(
+    pub(super) fn new(
         inner: WaylandSurfaceRenderElement<GlesRenderer>,
-        program: GlesTexProgram,
+        program: Option<GlesTexProgram>,
         radius: f32,
+        revision: SurfaceRevision,
     ) -> Self {
         Self {
             inner,
             program,
             radius,
+            revision,
         }
     }
 }
@@ -43,7 +47,7 @@ impl Element for RoundedWindowElement {
     }
 
     fn current_commit(&self) -> CommitCounter {
-        self.inner.current_commit()
+        self.revision.current_commit()
     }
 
     fn src(&self) -> Rectangle<f64, BufferCoords> {
@@ -67,12 +71,19 @@ impl Element for RoundedWindowElement {
         scale: Scale<f64>,
         commit: Option<CommitCounter>,
     ) -> DamageSet<i32, Physical> {
-        self.inner.damage_since(scale, commit)
+        match self.revision.client_commit_since(commit) {
+            Some(client_commit) => self.inner.damage_since(scale, Some(client_commit)),
+            None => DamageSet::from_slice(&[Rectangle::from_size(self.geometry(scale).size)]),
+        }
     }
 
-    fn opaque_regions(&self, _scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
+    fn opaque_regions(&self, scale: Scale<f64>) -> OpaqueRegions<i32, Physical> {
         // 圆角后四角变透明，不能声明为不透明，否则角落会被当作不透明导致黑边
-        OpaqueRegions::default()
+        if self.radius > 0. {
+            OpaqueRegions::default()
+        } else {
+            self.inner.opaque_regions(scale)
+        }
     }
 
     fn alpha(&self) -> f32 {
@@ -93,10 +104,13 @@ impl RenderElement<GlesRenderer> for RoundedWindowElement {
         damage: &[Rectangle<i32, Physical>],
         opaque_regions: &[Rectangle<i32, Physical>],
     ) -> Result<(), <GlesRenderer as smithay::backend::renderer::RendererSuper>::Error> {
+        let Some(program) = self.program.as_ref().filter(|_| self.radius > 0.) else {
+            return self.inner.draw(frame, src, dst, damage, opaque_regions);
+        };
         // 以元素的物理尺寸作为 shader 的窗口尺寸 (v_coords 在纹理上归一化 0..1)
         let win_size = (dst.size.w as f32, dst.size.h as f32);
         frame.override_default_tex_program(
-            self.program.clone(),
+            program.clone(),
             vec![
                 Uniform::new("win_size", win_size),
                 Uniform::new("radius", self.radius),
@@ -107,9 +121,13 @@ impl RenderElement<GlesRenderer> for RoundedWindowElement {
         res
     }
 
-    fn underlying_storage(&self, _renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
+    fn underlying_storage(&self, renderer: &mut GlesRenderer) -> Option<UnderlyingStorage<'_>> {
         // 圆角需要 shader，不能走直接 scanout plane
-        None
+        if self.radius > 0. {
+            None
+        } else {
+            self.inner.underlying_storage(renderer)
+        }
     }
 }
 

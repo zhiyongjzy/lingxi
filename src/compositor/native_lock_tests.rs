@@ -5,12 +5,7 @@ use crate::auth::process::{
 };
 
 fn confirm(h: &mut Harness) {
-    for id in h.state.outputs.active_ids() {
-        let output = h.state.outputs.output(id).unwrap().clone();
-        let frame = h.state.lock_frame(&output).unwrap();
-        h.state.confirm_lock_frame(frame);
-    }
-    assert!(h.state.lock_outputs.confirmed);
+    h.confirm_lock_outputs();
 }
 fn attach(h: &mut Harness, behavior: &str, timeout: Duration) -> Attempt {
     let attempt = Attempt {
@@ -39,7 +34,7 @@ fn native_lock_shortcut_covers_outputs_and_does_not_start_authentication() {
     key(&mut h, 56, false);
     key(&mut h, 125, false);
     assert!(h.state.native_lock_active());
-    assert!(!h.state.lock_outputs.confirmed);
+    assert!(!h.state.lock_outputs.confirmed());
     assert!(h.state.native_lock.auth.is_none());
     assert!(h.focus_id().is_none());
     assert_eq!(h.state.lock_snapshot()["backend"], "native");
@@ -187,13 +182,156 @@ fn native_lock_no_outputs_never_confirms_or_authenticates_and_reconnects() {
     let mut h = Harness::new();
     let output = h.state.primary_output().unwrap().clone();
     h.state.begin_internal_lock();
+    confirm(&mut h);
     h.state.reconcile_outputs(vec![]);
     h.state.submit_password();
     assert!(h.state.native_lock.auth.is_none());
-    assert!(!h.state.lock_outputs.confirmed);
+    assert!(!h.state.lock_outputs.confirmed());
     h.state.reconcile_outputs(vec![("test".into(), output)]);
     confirm(&mut h);
     assert!(h.state.locked);
+}
+
+#[test]
+fn native_lock_resource_recovery_requires_new_frames_and_discards_inflight_auth() {
+    let mut h = Harness::new();
+    h.state.begin_internal_lock();
+    confirm(&mut h);
+    let output = h.state.primary_output().unwrap().clone();
+    let old_frame = h.state.lock_frame(&output).unwrap();
+    let old_attempt = attach(&mut h, "stall", Duration::from_secs(2));
+    h.state.native_lock.password.push('a');
+    h.state.invalidate_lock_outputs(false);
+    assert!(!h.state.lock_outputs.confirmed());
+    assert_eq!(h.state.lock_snapshot()["phase"], "locking");
+    assert!(!h.state.native_lock.busy());
+    assert!(h.state.native_lock.password.is_empty());
+    assert!(h.state.lock_frame(&output).is_none());
+    h.state.confirm_lock_frame(old_frame);
+    h.state.submit_password();
+    assert!(h.state.native_lock.auth.is_none());
+
+    h.state.invalidate_lock_outputs(true);
+    h.state.confirm_lock_frame(old_frame);
+    assert!(!h.state.lock_outputs.confirmed());
+    assert!(h.state.lock_needs_present(&output));
+    completed(&mut h);
+    confirm(&mut h);
+    h.state
+        .finish_native_authentication(old_attempt, Ok(Outcome::Authenticated));
+    assert!(
+        h.state.locked,
+        "a success for old resources must remain discarded"
+    );
+    h.state.test_native_authentication(Ok(()));
+    assert!(!h.state.locked);
+}
+
+#[test]
+fn native_lock_hotplug_requires_new_output_and_cancels_inflight_auth() {
+    let mut h = Harness::new();
+    h.state.begin_internal_lock();
+    confirm(&mut h);
+    let first = h.state.primary_output().unwrap().clone();
+    let old_attempt = attach(&mut h, "stall", Duration::from_secs(2));
+    let second = output_lifecycle::output("second", (1280, 0), (640, 480));
+    h.state.reconcile_outputs(vec![
+        ("test".into(), first.clone()),
+        ("second".into(), second.clone()),
+    ]);
+    assert!(!h.state.lock_outputs.confirmed());
+    assert_eq!(h.state.lock_snapshot()["confirmed"], false);
+    assert!(!h.state.native_lock.busy());
+    h.state
+        .confirm_lock_frame(h.state.lock_frame(&first).unwrap());
+    assert!(!h.state.lock_outputs.confirmed());
+    h.state
+        .confirm_lock_frame(h.state.lock_frame(&second).unwrap());
+    assert!(h.state.lock_outputs.confirmed());
+    completed(&mut h);
+    h.state
+        .finish_native_authentication(old_attempt, Ok(Outcome::Authenticated));
+    assert!(h.state.locked);
+}
+
+#[test]
+fn native_lock_rechecks_confirmed_output_mode_scale_transform_position_and_identity() {
+    for change in 0..5 {
+        let mut h = Harness::new();
+        h.state.begin_internal_lock();
+        confirm(&mut h);
+        let output = h.state.primary_output().unwrap().clone();
+        let old = h.state.lock_frame(&output).unwrap();
+        let stable_id = h.state.outputs.id("test");
+        h.state.native_lock.password.push('a');
+        let current = match change {
+            0 => {
+                output.change_current_state(
+                    Some(smithay::output::Mode {
+                        size: (1024, 768).into(),
+                        refresh: 60000,
+                    }),
+                    None,
+                    None,
+                    None,
+                );
+                output
+            }
+            1 => {
+                output.change_current_state(
+                    None,
+                    None,
+                    Some(smithay::output::Scale::Fractional(1.25)),
+                    None,
+                );
+                output
+            }
+            2 => {
+                output.change_current_state(None, Some(smithay::utils::Transform::_90), None, None);
+                output
+            }
+            3 => {
+                output.change_current_state(None, None, None, Some((-1280, 20).into()));
+                output
+            }
+            _ => {
+                let replacement = output_lifecycle::output("test", (0, 0), (1280, 720));
+                h.state
+                    .reconcile_outputs(vec![("test".into(), replacement.clone())]);
+                assert_eq!(h.state.outputs.id("test"), stable_id);
+                replacement
+            }
+        };
+        h.state.sync_lock_outputs();
+        assert!(!h.state.lock_outputs.confirmed(), "change {change}");
+        assert!(h.state.native_lock.password.is_empty());
+        h.state.confirm_lock_frame(old);
+        assert!(!h.state.lock_outputs.confirmed());
+        let next = h.state.lock_frame(&current).unwrap();
+        assert_ne!(next.generation, old.generation);
+        h.state.confirm_lock_frame(next);
+        assert!(h.state.lock_outputs.confirmed());
+    }
+}
+
+#[test]
+fn native_authentication_completion_cannot_unlock_unconfirmed_displays_or_stay_busy() {
+    let mut h = Harness::new();
+    h.state.begin_internal_lock();
+    h.state.native_lock.password.push('a');
+    let attempt = Attempt {
+        epoch: h.state.lock_outputs.epoch,
+        serial: 1,
+    };
+    h.state.native_lock.expected = Some(attempt);
+    h.state
+        .finish_native_authentication(attempt, Ok(Outcome::Authenticated));
+    assert!(h.state.locked);
+    assert!(!h.state.native_lock.busy());
+    assert!(h.state.native_lock.password.is_empty());
+    confirm(&mut h);
+    h.state.test_native_authentication(Ok(()));
+    assert!(!h.state.locked);
 }
 
 #[test]
@@ -225,7 +363,7 @@ fn native_lock_all_outputs_and_resource_generations_must_be_presented() {
     h.state.begin_internal_lock();
     let frame = h.state.lock_frame(&first).unwrap();
     h.state.confirm_lock_frame(frame);
-    assert!(!h.state.lock_outputs.confirmed);
+    assert!(!h.state.lock_outputs.confirmed());
     let old = h.state.lock_frame(&second).unwrap();
     second.change_current_state(
         None,
@@ -235,8 +373,8 @@ fn native_lock_all_outputs_and_resource_generations_must_be_presented() {
     );
     h.state.sync_lock_outputs();
     h.state.confirm_lock_frame(old);
-    assert!(!h.state.lock_outputs.confirmed);
+    assert!(!h.state.lock_outputs.confirmed());
     let current = h.state.lock_frame(&second).unwrap();
     h.state.confirm_lock_frame(current);
-    assert!(h.state.lock_outputs.confirmed);
+    assert!(h.state.lock_outputs.confirmed());
 }

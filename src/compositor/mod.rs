@@ -928,8 +928,8 @@ impl LingxiState {
         self.outputs
             .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();
-        self.poll_authentication();
         self.sync_lock_outputs();
+        self.poll_authentication();
         self.children.retain_mut(|child| match child.try_wait() {
             Ok(None) => true,
             Ok(Some(_)) => false,

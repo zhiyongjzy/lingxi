@@ -311,6 +311,7 @@ fn activation_rejects_missing_or_wrong_provenance_and_lock_replays() {
     h.request(Request::ActivationToken(Some(source), Some(serial)));
     h.state.begin_internal_lock();
     h.request(Request::Activate(target));
+    h.confirm_lock_outputs();
     h.state.test_native_authentication(Ok(()));
     h.request(Request::Activate(target));
     assert_eq!(h.state.active_workspace, 1);

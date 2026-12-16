@@ -109,7 +109,29 @@ fn child_exit_wakes_and_reaps_without_a_housekeeping_tick() {
 fn completed_worker_wakes_authentication_without_a_poll_timer() {
     let mut event_loop = EventLoop::<CompositorData>::try_new().unwrap();
     let mut data = data(&event_loop);
+    let output = smithay::output::Output::new(
+        "test".into(),
+        smithay::output::PhysicalProperties {
+            size: (0, 0).into(),
+            subpixel: smithay::output::Subpixel::Unknown,
+            make: "test".into(),
+            model: "test".into(),
+        },
+    );
+    output.change_current_state(
+        Some(smithay::output::Mode {
+            size: (640, 480).into(),
+            refresh: 60000,
+        }),
+        None,
+        None,
+        Some((0, 0).into()),
+    );
+    data.state
+        .reconcile_outputs(vec![("test".into(), output.clone())]);
     data.state.begin_internal_lock();
+    data.state
+        .confirm_lock_frame(data.state.lock_frame(&output).unwrap());
     let attempt = crate::auth::process::Attempt {
         epoch: data.state.lock_outputs.epoch,
         serial: 1,

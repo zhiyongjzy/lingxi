@@ -1,6 +1,6 @@
 # 灵犀实现状态
 
-核对日期：2026-12-15。本轮在 main `3ffc777` 基础上增加标准会话服务。
+核对日期：2026-12-16。本轮在 main `520f3d5` 基础上修复输出保护确认、装饰热重载与边框配置。
 本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
 二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
 
@@ -27,11 +27,12 @@
 | GPU 合成与客户端反馈 | GLES、DMA-BUF default/surface feedback、实际缓冲导入检查 | [GPU](../GPU.md)；按实际 EGL 设备与格式发现能力，没有厂商特判；不保证所有应用都选择硬件加速 |
 | 事件驱动运行时 | Wayland FD、进程退出、后台结果与截止时间接入 Calloop；各输出独立调度 | [运行时](../RUNTIME.md)；空闲不固定 16 ms 轮询，短时回归不等于全天性能基准 |
 | IPC 与热重载 | 查询状态/窗口/工作区/输出、配置检查、原子保存重载和错误保留旧值 | [运行时配置](../RUNTIME-CONFIG.md)；授权白名单属于启动期配置，修改需重启 |
+| 窗口装饰 | 配置边框宽度、活动/非活动颜色、圆角和阴影；静止窗口响应装饰热重载 | [架构](../ARCHITECTURE.md)；装饰保留客户端局部损伤，GPU 回归覆盖零宽度/零圆角、捕获和对话框叠放 |
 | 截图与标注 | 区域/窗口/屏幕截图；区域松手显示工具栏、Ctrl+C 复制；箭头、框、中文文字、撤销/重做、PNG 保存 | [截图交互](../CAPTURE-UX.md)；区域选区限定一个屏幕，标注由同仓库独立 Rust 客户端完成 |
 | 屏幕共享 | 标准 ext 捕获接口、整屏/单窗口、SHM/DMA-BUF，接 Portal/PipeWire | [捕获架构](../CAPTURE.md)；公共 ScreenCast 已隔离验证，具体会议应用仍待实机验收 |
 | 剪贴板 | 普通复制粘贴、primary selection、最后一项多 MIME 内容保留、授权后台 data-control | [剪贴板](../CLIPBOARD.md)；内存缓存，无历史列表，内容大小与读取时间有上限 |
 | 壁纸与显示桌面 | 原生 PNG/JPEG 壁纸、4 种显示方式、每屏覆盖、配置重载；Super+D 显示/恢复 | [壁纸](native-wallpaper.md)、[显示桌面](show-desktop.md)；没有动画壁纸或图形选图器 |
-| 原生锁屏 | 压暗壁纸、时间/用户/键盘状态、按次启动同一程序的 PAM 认证子进程、超时回收 | [锁屏](../NATIVE-LOCK.md)；用户已试用可用，当前源码和运行配置已移除外部锁屏客户端 |
+| 原生锁屏 | 压暗壁纸、时间/用户/键盘状态、按次启动的 PAM 认证、当前输出覆盖确认；资源/拓扑变化取消认证 | [锁屏](../NATIVE-LOCK.md)；用户已试用可用，物理多屏和恢复仍需验收 |
 | 会话入口与自启动 | DRM 原生、Winit 嵌套、GPU headless；标准用户服务安装/启动/诊断、就绪通知及有归属的环境清理 | [会话服务](session-services.md)；飞白最小自启动保留；真实 DRM 会话重启仍待用户验收 |
 
 ## 代码入口
@@ -42,7 +43,7 @@
 | 输入、菜单与激活 | [input/mod.rs](../src/input/mod.rs)、[controls.rs](../src/input/controls.rs)、[popups.rs](../src/compositor/popups.rs)、[activation.rs](../src/compositor/activation.rs)、[foreign.rs](../src/compositor/foreign.rs) |
 | 运行时和设备恢复 | [runtime.rs](../src/backend/runtime.rs)、[frame.rs](../src/backend/frame.rs)、[drm_outputs.rs](../src/backend/drm_outputs.rs)、[output_lifecycle.rs](../src/backend/output_lifecycle.rs) |
 | 配置/IPC | [config/mod.rs](../src/config/mod.rs)、[outputs.rs](../src/config/outputs.rs)、[configuration.rs](../src/compositor/configuration.rs)、[control/ipc.rs](../src/control/ipc.rs) |
-| GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
+| GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[decoration.rs](../src/renderer/decoration.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
 | 捕获、标注与共享 | [capture.rs](../src/compositor/capture.rs)、[capture_protocol.rs](../src/compositor/capture_protocol.rs)、[截图客户端](../crates/lingxi-screenshot/src/main.rs)、[会话适配](../src/session/mod.rs) |
 | 剪贴板与锁屏 | [clipboard.rs](../src/compositor/clipboard.rs)、[native_lock.rs](../src/compositor/native_lock.rs)、[lock_outputs.rs](../src/compositor/lock_outputs.rs)、[auth/process.rs](../src/auth/process.rs) |
 | 会话导出与飞白自启动 | [session_environment.rs](../src/backend/session_environment.rs)、[服务资源](../resources/session)、[自启动例子](../scripts/autostart.example.sh) |
@@ -74,7 +75,15 @@ PAM 每次提交在新进程中执行，主事件循环不等待认证；密码�
 
 ## 验证记录如何阅读
 
-本轮会话服务的 N100 验证：
+2026-12-16 核心修复的 N100 验证：
+
+- 工作区测试 **249 passed、0 failed、19 ignored**：主程序 230 项、算法 15 项、图像模型 4 项。
+- 另显式运行 **11 项 GPU 回归**，全部通过：装饰热重载/窗口捕获/前景对话框 3 项，已有的多屏/光标/锁屏/截图/显示桌面 8 项。
+- 离线发布构建通过，无编译警告；修改的 Rust 文件通过格式检查。
+- 覆盖先确认后热插拔、几何/对象替换、资源失效/恢复、认证取消和迟到结果。GPU 测试比较实际像素并检查重复场景零损伤。
+- 验证源码与日志位于 N100 `/home/jzy/code/lingxi-core-fixes-20261216/`。输出变化由模拟输出和资源代次测试；没有替换当前桌面，物理拔插与 VT/挂起仍待人工验收。
+
+2026-12-15 会话服务的 N100 验证：
 
 - 工作区测试 **241 passed、0 failed、16 ignored**：主程序 222 项、算法 15 项、图像模型 4 项。
 - 最终发布版构建无编译警告；格式与 Git 空白检查通过。真实启动 CLI 的五个私有夹具场景通过，覆盖登录身份传入、首次启动、失败恢复、重叠图形会话、未授权后端和 SSH 拒绝。
