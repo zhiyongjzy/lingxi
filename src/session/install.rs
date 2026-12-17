@@ -1,4 +1,4 @@
-//! One-time, reviewable installation of standard user-session assets.
+//! Shared file transaction for executable deployment and managed-session assets.
 use super::{InstallOptions, Profile, directory, require, valid_path};
 use std::{
     fs::{self, OpenOptions},
@@ -12,11 +12,16 @@ struct File {
     path: PathBuf,
     contents: Vec<u8>,
     before: Option<Vec<u8>>,
+    before_mode: u32,
     mode: u32,
 }
-struct Plan {
+pub(crate) struct Plan {
     files: Vec<File>,
     state_home: PathBuf,
+}
+pub(crate) struct Binaries {
+    pub compositor: Vec<u8>,
+    pub editor: Vec<u8>,
 }
 pub(super) fn run(options: InstallOptions) -> Result<(), String> {
     if unsafe { libc::geteuid() } == 0 {
@@ -29,11 +34,7 @@ pub(super) fn run(options: InstallOptions) -> Result<(), String> {
         .join("lingxi-screenshot");
     executable(&compositor)?;
     executable(&editor)?;
-    let backend = options.backend.or_else(|| ["/usr/lib/xdg-desktop-portal-wlr", "/usr/libexec/xdg-desktop-portal-wlr", "/usr/bin/xdg-desktop-portal-wlr"]
-        .into_iter().map(PathBuf::from).find(|p| p.is_file()))
-        .ok_or("Install a compatible xdg-desktop-portal-wlr backend first, or provide --portal-backend PATH")?;
-    let backend = fs::canonicalize(backend).map_err(|e| e.to_string())?;
-    executable(&backend)?;
+    let backend = resolve_backend(options.backend)?;
     let config = fs::canonicalize(options.config).map_err(|e| e.to_string())?;
     let profile = Profile {
         version: 1,
@@ -47,12 +48,7 @@ pub(super) fn run(options: InstallOptions) -> Result<(), String> {
             .transpose()
             .map_err(|e| e.to_string())?,
     };
-    let plan = Plan::build(
-        &profile,
-        &directory("XDG_CONFIG_HOME", ".config")?,
-        &directory("XDG_DATA_HOME", ".local/share")?,
-        &directory("XDG_STATE_HOME", ".local/state")?,
-    )?;
+    let plan = Plan::prepare(&profile, None)?;
     println!(
         "{} user-session installation",
         if options.apply {
@@ -61,20 +57,7 @@ pub(super) fn run(options: InstallOptions) -> Result<(), String> {
             "Previewing"
         }
     );
-    for file in &plan.files {
-        println!(
-            "{} {}",
-            if file.before.as_ref() == Some(&file.contents) {
-                "Unchanged"
-            } else {
-                "Write"
-            },
-            file.path.display()
-        );
-        if file.path.extension().is_some_and(|ext| ext == "service") {
-            println!("{}", String::from_utf8_lossy(&file.contents));
-        }
-    }
+    plan.describe(true);
     println!(
         "Capture authorization will include {}",
         profile.backend.display()
@@ -83,18 +66,19 @@ pub(super) fn run(options: InstallOptions) -> Result<(), String> {
         println!("Preview only. Add --apply to write files with backups and reload user units.");
         return Ok(());
     }
-    let backup = plan.apply()?;
-    if let Err(error) = require("systemctl", &["--user", "daemon-reload"]) {
-        let restored = plan.restore();
-        let _ = require("systemctl", &["--user", "daemon-reload"]);
-        return Err(format!(
-            "User unit reload failed: {error}; rollback: {restored:?}"
-        ));
-    }
+    let backup = plan.apply_and_reload()?;
     println!("Installed. Backups: {}", backup.display());
     println!("Save work and end the old compositor. From a local TTY: lingxi session start");
     println!("In the new session: lingxi session check");
     Ok(())
+}
+pub(crate) fn resolve_backend(backend: Option<PathBuf>) -> Result<PathBuf, String> {
+    let backend = backend.or_else(|| ["/usr/lib/xdg-desktop-portal-wlr", "/usr/libexec/xdg-desktop-portal-wlr", "/usr/bin/xdg-desktop-portal-wlr"]
+        .into_iter().map(PathBuf::from).find(|p| p.is_file()))
+        .ok_or("Install a compatible xdg-desktop-portal-wlr backend first, or provide --portal-backend PATH")?;
+    let backend = fs::canonicalize(backend).map_err(|e| e.to_string())?;
+    executable(&backend)?;
+    Ok(backend)
 }
 fn executable(path: &Path) -> Result<(), String> {
     valid_path(path)?;
@@ -191,17 +175,41 @@ fn authorized_config(text: &str, backend: &Path) -> Result<String, String> {
     Ok(candidate)
 }
 impl Plan {
+    pub(crate) fn prepare(profile: &Profile, binaries: Option<Binaries>) -> Result<Self, String> {
+        let config = directory("XDG_CONFIG_HOME", ".config")?;
+        let data = directory("XDG_DATA_HOME", ".local/share")?;
+        let state = directory("XDG_STATE_HOME", ".local/state")?;
+        if binaries.is_some() {
+            Self::build_with_binaries(profile, &config, &data, &state, binaries)
+        } else {
+            Self::build(profile, &config, &data, &state)
+        }
+    }
     fn build(
         profile: &Profile,
         config_home: &Path,
         data_home: &Path,
         state_home: &Path,
     ) -> Result<Self, String> {
+        Self::build_with_binaries(profile, config_home, data_home, state_home, None)
+    }
+    fn build_with_binaries(
+        profile: &Profile,
+        config_home: &Path,
+        data_home: &Path,
+        state_home: &Path,
+        binaries: Option<Binaries>,
+    ) -> Result<Self, String> {
         for p in [config_home, data_home, state_home] {
             valid_path(p)?;
         }
-        executable(&profile.compositor)?;
-        executable(&profile.editor)?;
+        if binaries.is_some() {
+            valid_path(&profile.compositor)?;
+            valid_path(&profile.editor)?;
+        } else {
+            executable(&profile.compositor)?;
+            executable(&profile.editor)?;
+        }
         executable(&profile.backend)?;
         if fs::metadata(&profile.config)
             .map_err(|e| e.to_string())?
@@ -248,6 +256,10 @@ impl Plan {
             files: vec![],
             state_home: state_home.into(),
         };
+        if let Some(binaries) = binaries {
+            plan.add_program(profile.compositor.clone(), binaries.compositor)?;
+            plan.add_program(profile.editor.clone(), binaries.editor)?;
+        }
         plan.add(profile.config.clone(), config.into_bytes(), 0o600)?;
         plan.add(
             config_home.join("systemd/user/lingxi.service"),
@@ -309,9 +321,43 @@ impl Plan {
             path,
             contents,
             before,
+            before_mode: mode,
             mode,
         });
         Ok(())
+    }
+    fn add_program(&mut self, path: PathBuf, contents: Vec<u8>) -> Result<(), String> {
+        self.add(path, contents, 0o755)?;
+        self.files.last_mut().unwrap().mode = 0o755;
+        Ok(())
+    }
+    pub(crate) fn describe(&self, service_contents: bool) {
+        for file in &self.files {
+            println!(
+                "{} {}",
+                if file.unchanged() {
+                    "Unchanged"
+                } else {
+                    "Write"
+                },
+                file.path.display()
+            );
+            if service_contents && file.path.extension().is_some_and(|ext| ext == "service") {
+                println!("{}", String::from_utf8_lossy(&file.contents));
+            }
+        }
+    }
+    pub(crate) fn apply_and_reload(&self) -> Result<PathBuf, String> {
+        let backup = self.apply()?;
+        if let Err(error) = require("systemctl", &["--user", "daemon-reload"]) {
+            let restored = self.restore();
+            let _ = require("systemctl", &["--user", "daemon-reload"]);
+            return Err(format!(
+                "User unit reload failed: {error}; rollback: {restored:?}; backups: {}",
+                backup.display()
+            ));
+        }
+        Ok(backup)
     }
     fn apply(&self) -> Result<PathBuf, String> {
         let unique = SystemTime::now()
@@ -325,14 +371,14 @@ impl Plan {
         fs::set_permissions(&backup, fs::Permissions::from_mode(0o700))
             .map_err(|e| e.to_string())?;
         for (index, file) in self.files.iter().enumerate() {
-            if fs::read(&file.path).ok() != file.before {
+            if !file.matches(file.before.as_deref(), file.before_mode)? {
                 return Err(format!("{} changed after preview", file.path.display()));
             }
             if let Some(before) = &file.before {
                 atomic(&backup.join(index.to_string()), before, 0o600)?;
             }
         }
-        let records=self.files.iter().enumerate().map(|(index,f)|serde_json::json!({"path":f.path,"backup":f.before.as_ref().map(|_|index.to_string()),"mode":f.mode})).collect::<Vec<_>>();
+        let records=self.files.iter().enumerate().map(|(index,f)|serde_json::json!({"path":f.path,"backup":f.before.as_ref().map(|_|index.to_string()),"mode":f.before_mode,"installed_mode":f.mode})).collect::<Vec<_>>();
         atomic(
             &backup.join("manifest.json"),
             &serde_json::to_vec_pretty(&records).map_err(|e| e.to_string())?,
@@ -340,19 +386,26 @@ impl Plan {
         )?;
         let mut written = Vec::new();
         for (index, file) in self.files.iter().enumerate() {
-            if file.before.as_ref() == Some(&file.contents) {
+            if file.unchanged() {
                 continue;
             }
-            if fs::read(&file.path).ok() != file.before {
+            if !file
+                .matches(file.before.as_deref(), file.before_mode)
+                .unwrap_or(false)
+            {
                 let restored = self.restore_indices(&written);
                 return Err(format!(
-                    "{} changed during installation; rollback: {restored:?}",
-                    file.path.display()
+                    "{} changed during installation; rollback: {restored:?}; backups: {}",
+                    file.path.display(),
+                    backup.display()
                 ));
             }
             if let Err(error) = atomic(&file.path, &file.contents, file.mode) {
                 let restored = self.restore_indices(&written);
-                return Err(format!("{error}; rollback: {restored:?}"));
+                return Err(format!(
+                    "{error}; rollback: {restored:?}; backups: {}",
+                    backup.display()
+                ));
             }
             written.push(index);
         }
@@ -364,18 +417,17 @@ impl Plan {
     fn restore_indices(&self, indices: &[usize]) -> Result<(), String> {
         for &index in indices.iter().rev() {
             let file = &self.files[index];
-            let current = fs::read(&file.path).ok();
-            if current == file.before {
+            if file.matches(file.before.as_deref(), file.before_mode)? {
                 continue;
             }
-            if current.as_ref() != Some(&file.contents) {
+            if !file.matches(Some(&file.contents), file.mode)? {
                 return Err(format!(
                     "{} changed after installation; refusing to overwrite it during rollback",
                     file.path.display()
                 ));
             }
             if let Some(before) = &file.before {
-                atomic(&file.path, before, file.mode)?;
+                atomic(&file.path, before, file.before_mode)?;
             } else if let Err(e) = fs::remove_file(&file.path) {
                 if e.kind() != std::io::ErrorKind::NotFound {
                     return Err(e.to_string());
@@ -383,6 +435,30 @@ impl Plan {
             }
         }
         Ok(())
+    }
+}
+impl File {
+    fn unchanged(&self) -> bool {
+        self.before.as_ref() == Some(&self.contents) && self.before_mode == self.mode
+    }
+
+    fn matches(&self, contents: Option<&[u8]>, mode: u32) -> Result<bool, String> {
+        match fs::symlink_metadata(&self.path) {
+            Ok(metadata) => {
+                if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+                    return Err(format!(
+                        "{} is no longer an owned regular file",
+                        self.path.display()
+                    ));
+                }
+                Ok(contents.is_some_and(|expected| {
+                    metadata.mode() & 0o777 == mode
+                        && fs::read(&self.path).is_ok_and(|actual| actual.as_slice() == expected)
+                }))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(contents.is_none()),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 fn atomic(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
@@ -399,6 +475,8 @@ fn atomic(path: &Path, data: &[u8], mode: u32) -> Result<(), String> {
             .create_new(true)
             .mode(mode)
             .open(&temp)
+            .map_err(|e| e.to_string())?;
+        file.set_permissions(fs::Permissions::from_mode(mode))
             .map_err(|e| e.to_string())?;
         file.write_all(data).map_err(|e| e.to_string())?;
         file.sync_all().map_err(|e| e.to_string())?;

@@ -77,12 +77,13 @@ wlr 后端从 0.8 起支持灵犀使用的 ext 捕获协议，建议使用 0.8.4
 ```sh
 cd /home/jzy/code/lingxi
 cargo build --workspace --release --locked
-./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml
-./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
+./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml --dry-run
+./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
 ```
 
-第一次命令预览文件和服务内容；`--apply` 写入并重新加载用户服务，不启动或结束桌面。
-不要使用 sudo 执行安装入口。安装会：
+`--dry-run` 预览全部安装目标；应用前先结束灵犀。新入口一次安装两个程序到
+`~/.local/bin` 并登记以下会话资源，后续可省略 `--config` 沿用原选择。
+它不启动或结束桌面；安装与失败恢复见 [INSTALL.md](../INSTALL.md)。安装会：
 
 - 把所选后端的绝对路径加入指定 TOML 的 `capture.trusted_executables`，保留其他配置。
 - 安装 `lingxi.service`、标准名称的 `xdg-desktop-portal-wlr.service` 及其 D-Bus 激活定义。
@@ -97,13 +98,15 @@ cargo build --workspace --release --locked
 如果后端在独立安装前缀，安装时增加：
 
 ```sh
-./target/release/lingxi session install --config /absolute/lingxi.toml \
+./target/release/lingxi install --config /absolute/lingxi.toml \
   --portal-backend /absolute/prefix/libexec/xdg-desktop-portal-wlr \
-  --backend-library-dir /absolute/prefix/usr/lib --apply
+  --backend-library-dir /absolute/prefix/usr/lib
 ```
 
 库目录仅写入后端服务；不设置全局 `LD_LIBRARY_PATH`。
-安装记录当前二进制的绝对路径，移动程序或换构建目录后应重新执行安装。
+新入口记录安装后的程序路径，后续更换源码构建目录不影响已安装会话。
+高级接口 `session install --config PATH` 继续预览会话资源，加 `--apply` 应用；
+该接口记录调用它的程序路径，不部署二进制；移动该程序后需要重新登记。
 后端二进制被替换后，需要重启灵犀刷新程序身份授权。
 
 ## 正常启动与诊断
@@ -112,7 +115,7 @@ cargo build --workspace --release --locked
 
 ```sh
 cd /home/jzy/code/lingxi
-./target/release/lingxi session start
+~/.local/bin/lingxi session start
 ```
 
 入口拒绝已经运行的图形 target 或灵犀实例，仅处理旧会话留下的指定 Portal 用户服务。
@@ -122,8 +125,8 @@ cd /home/jzy/code/lingxi
 在新会话终端或 SSH 中检查：
 
 ```sh
-./target/release/lingxi session check
-./target/release/lingxi session check --json
+~/.local/bin/lingxi session check
+~/.local/bin/lingxi session check --json
 journalctl --user -u lingxi.service -u xdg-desktop-portal.service \
   -u xdg-desktop-portal-wlr.service -u wireplumber.service -b
 ```

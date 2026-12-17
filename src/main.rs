@@ -17,6 +17,7 @@ pub mod compositor;
 pub mod config;
 pub(crate) mod control;
 pub mod input;
+pub(crate) mod install;
 pub mod layout;
 pub mod renderer;
 pub(crate) mod security;
@@ -50,6 +51,13 @@ fn main() {
         }
         Ok(cli::Command::Session(command)) => {
             if let Err(error) = session::run(command) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            return;
+        }
+        Ok(cli::Command::Install(command)) => {
+            if let Err(error) = install::run(command) {
                 eprintln!("{error}");
                 std::process::exit(2);
             }

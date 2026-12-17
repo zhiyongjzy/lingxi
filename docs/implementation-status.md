@@ -1,6 +1,6 @@
 # 灵犀实现状态
 
-核对日期：2026-12-17。本轮在 main `94d9d68` 基础上接入原生 TTY 切换；此前核心与会话退出修复保留。
+核对日期：2026-12-17。本轮在 main `c47a623` 基础上接入用户安装入口；此前核心、会话退出和 TTY 修复保留。
 本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
 二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
 
@@ -34,6 +34,7 @@
 | 壁纸与显示桌面 | 原生 PNG/JPEG 壁纸、4 种显示方式、每屏覆盖、配置重载；Super+D 显示/恢复 | [壁纸](native-wallpaper.md)、[显示桌面](show-desktop.md)；没有动画壁纸或图形选图器 |
 | 原生锁屏 | 压暗壁纸、时间/用户/键盘状态、按次启动的 PAM 认证、当前输出覆盖确认；资源/拓扑变化取消认证 | [锁屏](../NATIVE-LOCK.md)；用户已试用可用，物理多屏和恢复仍需验收 |
 | 会话入口与自启动 | DRM 原生、Winit 嵌套、GPU headless；标准用户服务、就绪通知；环境与会话结束分别核对归属，退出时显式停止图形 target | [会话服务](session-services.md)；飞白最小自启动保留；退出竞争有私有 systemd 回归 |
+| 用户安装 | `lingxi install` 部署已编译的两程序、登记用户会话，沿用配置和后端选择；预览、目标校验和写入/服务重载失败恢复 | [安装](../INSTALL.md)；私有 CLI 回归已做，真实安装/再次启动待用户验收；应用前退出灵犀 |
 
 ## 代码入口
 
@@ -74,6 +75,16 @@ PAM 每次提交在新进程中执行，主事件循环不等待认证；密码�
 最终图形会话部署要明确退出后回到哪里及是否需要重新认证。目前不自动注册显示管理器会话。
 
 ## 验证记录如何阅读
+
+2026-12-17 用户安装入口的 N100 验证：
+
+- **8 项真实 CLI 安装回归通过**：只读预览、重复安装、配置/后端/库目录继承、托管与直接运行进程拒绝、缺少截图程序、符号链接目标保护，以及写入/服务重载失败恢复程序、权限、配置和会话文件。
+- 完整 workspace 回归 **269 passed / 0 failed / 19 ignored**：主程序 242、算法 15、安装 CLI 8、图像模型 4。新增的两项安装参数单测计入主程序。
+- 发布版 workspace 构建通过，无编译警告；全仓库格式检查和 Git 空白检查通过。
+- 原有私有会话验证 **18 个场景通过**：正常/崩溃/重启 3、启动 CLI 5、清理 CLI 8、排队 Portal 退出冲突 2；真实用户激活环境保留。
+- 安装用例只写入临时目录并使用私有服务替身；会话验证使用私有名称。日志位于 N100 `/tmp/lingxi-install-20261217-focused.log` 和 `/tmp/lingxi-install-20261217-validation.log`，私有会话产物位于 `/tmp/lingxi-install-session-20261217/`。
+- N100 实际配置的 `install --dry-run` 通过：仅主程序计划更新，截图程序、配置和会话文件均匹配现状；配置、已安装程序、profile 和用户单元校验和保持不变。日志位于 `/tmp/lingxi-install-20261217-preview.log`。
+- 实际主目录安装需用户先退出灵犀，再运行新入口；当前桌面未被自动替换或重启。
 
 2026-12-17 原生 TTY 切换的 N100 验证：
 
@@ -155,8 +166,8 @@ N100 主仓库是 `/home/jzy/code/lingxi`，历史 worktree 用于复现旧版�
 cd /home/jzy/code/lingxi
 cargo build --workspace --release --locked
 ./target/release/lingxi --check-config --config lingxi.toml
-./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
-./target/release/lingxi session start
+./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
+~/.local/bin/lingxi session start
 ```
 
 当前正式 TOML 和示例已删除旧锁屏的 `backend`、`command`、`restart_limit`、

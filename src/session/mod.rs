@@ -1,5 +1,5 @@
 //! Desktop session integration. Window and capture state remain in the compositor.
-mod install;
+pub(crate) mod install;
 mod process;
 mod report;
 pub(crate) use process::{output, require};

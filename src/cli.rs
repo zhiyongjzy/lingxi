@@ -25,11 +25,13 @@ pub enum Command {
     Help,
     Version,
     Authenticate,
+    Install(crate::install::Command),
     Session(crate::session::Command),
     Run(Options),
     Message(crate::control::ipc::MessageOptions),
 }
 pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [--no-autostart]
+       lingxi install [--config PATH] [--prefix PATH] [--dry-run]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
        lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|show-desktop|screenshot
@@ -45,6 +47,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     let collected: Vec<_> = args.into_iter().collect();
     if collected == ["--auth-worker"] {
         return Ok(Command::Authenticate);
+    }
+    if collected.first().is_some_and(|arg| arg == "install") {
+        return crate::install::parse(collected.into_iter().skip(1)).map(Command::Install);
     }
     if collected.first().is_some_and(|arg| arg == "session") {
         return crate::session::parse(collected.into_iter().skip(1)).map(Command::Session);

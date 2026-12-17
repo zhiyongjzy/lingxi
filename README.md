@@ -39,14 +39,17 @@ N100 日常入口是 `/home/jzy/code/lingxi` 的 main。保存工作并结束旧
 ```sh
 cd /home/jzy/code/lingxi
 ./target/release/lingxi --check-config --config lingxi.toml
-./target/release/lingxi session install --config /home/jzy/code/lingxi/lingxi.toml --apply
-./target/release/lingxi session start
+./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
+~/.local/bin/lingxi session start
 ```
 
 [正式配置](lingxi.toml) 使用 N100 的 `jzy` 路径，包含飞白、wl-clipboard 授权、壁纸与原生锁屏。
 换机器需修改实际程序/图片路径。图片保存在 Pictures 中，不提交 Git。
 会话入口使用 systemd 用户服务管理 Portal，依赖安装、预览和诊断见
 [标准会话与屏幕共享服务](docs/session-services.md)。`lingxi session check` 核对正在运行的授权和共享前置条件。
+`lingxi install` 一次部署两个已编译程序并登记用户会话，默认安装到 `~/.local/bin`；
+后续执行可省略 `--config`，沿用已安装会话的配置和 Portal 后端。预览使用 `--dry-run`，
+应用安装前需退出正在运行的灵犀。完整用法及失败恢复见 [安装与升级](INSTALL.md)。
 现有 `~/.config/lingxi/autostart.sh` 启动飞白；不加 `--no-autostart`。
 
 在已有桌面中隔离调试：
