@@ -178,6 +178,7 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     // 3. 创建 Wayland Display
     let display = Display::<LingxiState>::new().expect("Failed to create display");
     let mut state = LingxiState::new(&display, loop_signal.clone(), config);
+    state.native_session.enable();
     runtime::register_display(&loop_handle, &display).expect("Failed to register Wayland display");
     eprintln!("[DRM] Wayland Display + State 已创建");
 
@@ -291,8 +292,27 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     let libinput_backend = LibinputInputBackend::new(libinput_context.clone());
     loop_handle
         .insert_source(libinput_backend, |event, _, data| {
-            if data.lifecycle.seat_active && data.lifecycle.present && data.input_enabled {
+            if data.lifecycle.seat_active
+                && data.lifecycle.present
+                && data.input_enabled
+                && data.session.is_active()
+            {
                 data.state.handle_input(event);
+                if let Some(vt) = data.state.native_session.take_request() {
+                    match data.session.change_vt(i32::from(vt)) {
+                        Ok(()) => info!(vt, "TTY switch requested"),
+                        Err(error) => {
+                            tracing::warn!(vt, ?error, "TTY switch failed");
+                            if !data.state.locked {
+                                data.state.show_notice(&format!(
+                                    "Cannot switch to TTY {vt}; see the compositor log"
+                                ));
+                            }
+                        }
+                    }
+                    // Pause/activate notifications own device transitions, even
+                    // when the switch fails or the target is already active.
+                }
             }
         })
         .expect("Failed to register libinput");

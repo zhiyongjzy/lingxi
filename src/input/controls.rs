@@ -47,6 +47,7 @@ pub struct Controls {
     pub mode: Mode,
     pub pressed: HashSet<Keycode>,
     pub pointer_pressed: HashSet<u32>,
+    /// Consumed presses awaiting physical release, including across a seat pause.
     pub consumed: HashSet<Keycode>,
     pub consumed_buttons: HashSet<u32>,
     pub repeat: Option<Repeat>,
@@ -171,6 +172,7 @@ impl LingxiState {
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
         self.input_paused = true;
+        self.native_session.cancel_request();
         self.cancel_native_authentication();
         self.invalidate_activation();
         self.dismiss_all_popups();
@@ -198,7 +200,9 @@ impl LingxiState {
                 );
             }
         }
-        self.controls.consumed.clear();
+        // Synthetic releases reset XKB and client keys; keep consumed presses so
+        // a late physical release cannot reach a client that never saw its press.
+        // handle_keyboard clears stale entries when a fresh press arrives instead.
         self.controls.consumed_buttons.clear();
         self.clear_pointer_focus();
     }

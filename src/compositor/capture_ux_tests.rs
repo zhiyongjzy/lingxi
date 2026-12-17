@@ -385,10 +385,7 @@ fn editor_waits_for_compositor_clipboard_acknowledgement() {
             assert!(std::fs::read_to_string(&marker).unwrap().contains("locked"));
         } else {
             assert_eq!(std::fs::read_to_string(&marker).unwrap(), "published");
-            assert_eq!(
-                h.state.clipboard.bytes("image/png").unwrap().as_ref(),
-                &png
-            );
+            assert_eq!(h.state.clipboard.bytes("image/png").unwrap().as_ref(), &png);
         }
         for child in &mut h.state.children {
             child.wait().unwrap();

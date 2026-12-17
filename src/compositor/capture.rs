@@ -512,10 +512,7 @@ impl LingxiState {
                     .selection
                     .as_ref()
                     .is_some_and(|s| s.phase == SelectionPhase::Copying { generation });
-                if generation != self.clipboard.generation
-                    || self.locked
-                    || self.input_paused
-                {
+                if generation != self.clipboard.generation || self.locked || self.input_paused {
                     if copying {
                         self.capture.selection.as_mut().unwrap().phase = SelectionPhase::Review;
                         self.capture_notice("Copy cancelled; please retry");
@@ -561,7 +558,9 @@ impl LingxiState {
                     self.set_capture_clipboard(bytes).err()
                 };
                 if let Some(socket) = reply {
-                    let bytes = Arc::new(lingxi_image::clipboard_reply(error.as_deref().map_or(Ok(()), Err)));
+                    let bytes = Arc::new(lingxi_image::clipboard_reply(
+                        error.as_deref().map_or(Ok(()), Err),
+                    ));
                     if let Err(error) = self
                         .capture
                         .io

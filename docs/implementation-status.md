@@ -1,6 +1,6 @@
 # 灵犀实现状态
 
-核对日期：2026-12-16。本轮在 main `df693f0` 基础上修复会话退出的 Portal/图形 target 竞争。
+核对日期：2026-12-17。本轮在 main `94d9d68` 基础上接入原生 TTY 切换；此前核心与会话退出修复保留。
 本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
 二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
 
@@ -40,7 +40,7 @@
 | 职责 | 主要实现 |
 | --- | --- |
 | 窗口/工作区/跨屏策略 | [compositor/mod.rs](../src/compositor/mod.rs)、[workspace.rs](../src/compositor/workspace.rs)、[multi_output.rs](../src/compositor/multi_output.rs)、[window_policy.rs](../src/compositor/window_policy.rs) |
-| 输入、菜单与激活 | [input/mod.rs](../src/input/mod.rs)、[controls.rs](../src/input/controls.rs)、[popups.rs](../src/compositor/popups.rs)、[activation.rs](../src/compositor/activation.rs)、[foreign.rs](../src/compositor/foreign.rs) |
+| 输入、菜单与激活 | [input/mod.rs](../src/input/mod.rs)、[controls.rs](../src/input/controls.rs)、[session.rs](../src/input/session.rs)、[popups.rs](../src/compositor/popups.rs)、[activation.rs](../src/compositor/activation.rs)、[foreign.rs](../src/compositor/foreign.rs) |
 | 运行时和设备恢复 | [runtime.rs](../src/backend/runtime.rs)、[frame.rs](../src/backend/frame.rs)、[drm_outputs.rs](../src/backend/drm_outputs.rs)、[output_lifecycle.rs](../src/backend/output_lifecycle.rs) |
 | 配置/IPC | [config/mod.rs](../src/config/mod.rs)、[outputs.rs](../src/config/outputs.rs)、[configuration.rs](../src/compositor/configuration.rs)、[control/ipc.rs](../src/control/ipc.rs) |
 | GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[decoration.rs](../src/renderer/decoration.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
@@ -52,8 +52,8 @@
 
 | 项目 | 当前情况 | 优先级 |
 | --- | --- | --- |
-| 会话服务实机验收 | 标准安装/start/check、图形 target 和退出清理已实现，手动服务脚本已删除；真实 DRM 新会话和 Firefox/Teams 对端仍需用户验收 | 当前优先验收项 |
-| TTY 切换快捷键 | 当前 DRM libinput 入口直接把事件交给 `LingxiState`，没有处理 Ctrl+Alt+F1–F12 或 XF86Switch_VT；libseat 暂停/恢复处理已经存在 | 与恢复验收一起处理；不能把恢复实现等同于快捷键已可用 |
+| 会话服务实机验收 | 标准安装/start/check、图形 target 和退出清理已实现；用户已验证标准入口与 Firefox/Teams 基本共享，取消/停止/再次共享等组合仍需记录 | 持续验收 |
+| TTY 切换快捷键 | 原生 DRM 会话识别 Ctrl+Alt+F1–F12/XF86Switch_VT，输入层排队、后端调用 libseat，锁屏与菜单抓取中也生效；Winit/headless 不切换系统 TTY | 代码已接入；物理切换/返回与锁屏中切换仍待用户验收 |
 | 物理恢复与长期使用 | 双屏/不同缩放、拔插、VT、挂起、锁屏中恢复，以及数小时/数日使用还没有完整验收记录 | 与会话集成并行验证 |
 | 系统桌面便利功能 | 通知、状态栏、音量/亮度控制可以由独立应用/系统服务提供；默认媒体键调用 swayosd-client，最小自启动并不启动其服务 | 按实际需求接入，不代表已内置这些服务 |
 | 窗口扩展 | 最小化、系统窗口菜单、按应用自动放置规则、每屏独立工作区、另一套布局模式 | 按实际痛点安排 |
@@ -74,6 +74,14 @@ PAM 每次提交在新进程中执行，主事件循环不等待认证；密码�
 最终图形会话部署要明确退出后回到哪里及是否需要重新认证。目前不自动注册显示管理器会话。
 
 ## 验证记录如何阅读
+
+2026-12-17 原生 TTY 切换的 N100 验证：
+
+- 新增 **7 项真实 Wayland 输入回归**与 **2 项键值匹配回归**，全部通过。覆盖 F1–F12、重复按键、配置/模态优先级、popup 键盘抓取、锁屏、暂停后的迟到释放，以及丢失释放后的下一次普通按键。
+- `cargo test --offline --locked --workspace -j 2 -q -- --test-threads=2`：主程序 240、算法 15、图像模型 4，共 **259 passed / 0 failed / 19 ignored**；专门环境用例保持显式跳过。
+- `cargo build --offline --locked --workspace --release -j 2` 通过，无编译警告；全仓库格式检查与 Git 空白检查通过。两处旧截图文件仅整理格式。
+- 自动回归通过模拟输入与独立 Wayland 连接验证请求和状态，未执行实际 TTY 切换；当前 N100 桌面保持运行。真实 libseat 切走/返回、锁屏中切换及物理输出恢复仍待人工验收。
+- 日志位于 N100 `/tmp/lingxi-tty-20261217-focused.log` 与 `/tmp/lingxi-tty-20261217-validation.log`。
 
 2026-12-16 会话退出修复的 N100 验证：
 

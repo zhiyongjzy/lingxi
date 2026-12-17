@@ -26,6 +26,8 @@ mod output_lifecycle;
 mod runtime_config;
 #[path = "runtime_frame_tests.rs"]
 mod runtime_frame;
+#[path = "session_input_tests.rs"]
+mod session_input;
 #[path = "wallpaper_scene_tests.rs"]
 mod wallpaper_scene;
 #[path = "window_policy_tests.rs"]

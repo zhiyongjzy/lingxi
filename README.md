@@ -72,6 +72,7 @@ cd /home/jzy/code/lingxi
 | 最近窗口切换 | Alt+Tab / Alt+Shift+Tab，松开 Alt 选定 |
 | 关闭 / 全屏 / 浮动 | Super+Q 或 Alt+F4 / Super+F / Super+V |
 | 工作区 / 移到工作区 | Super+1–5 / Super+Shift+1–5 |
+| 原生 DRM 会话切换 TTY | Ctrl+Alt+F1–F12 |
 | 合成器拖动 / 缩放 | Super+鼠标左键 / Super+鼠标右键 |
 | 锁屏 | Super+Alt+L；输入密码后 Enter |
 | 区域 / 窗口 / 屏幕截图 | Print / Alt+Print / Ctrl+Print |
@@ -80,7 +81,8 @@ cd /home/jzy/code/lingxi
 
 部分键盘需要 Fn+Print 才发送 Print。区域拖选松手显示小工具栏，Ctrl+C 复制退出，
 E 才进入标注编辑器。普通客户端标题栏的拖动/边缘缩放不要求按 Super。
-当前 DRM 输入入口没有实现 Ctrl+Alt+F1–F12 主动切换 TTY；座席暂停/恢复与切换键位是两项能力，
+原生 DRM 会话支持 Ctrl+Alt+F1–F12 切换 TTY，锁屏和菜单抓取中也可使用；
+Winit/headless 不执行系统切换。先记录当前 TTY 编号，切走后用对应组合键返回，
 测试方法见 [OUTPUTS.md](OUTPUTS.md)。
 
 ## 配置与 IPC

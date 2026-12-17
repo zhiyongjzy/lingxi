@@ -127,6 +127,7 @@ pub struct LingxiState {
 
     // === 输入状态 ===
     pub controls: crate::input::controls::Controls,
+    pub(crate) native_session: crate::input::session::SessionControl,
     pub cursor: cursor::CursorState,
     pub input_serials: crate::input::serials::InputSerials,
     pub(crate) virtual_keyboards: virtual_keyboard::VirtualKeyboards,
@@ -315,6 +316,7 @@ impl LingxiState {
             display_handle: dh,
             loop_signal,
             controls: crate::input::controls::Controls::default(),
+            native_session: crate::input::session::SessionControl::default(),
             cursor: cursor::CursorState::default(),
             input_serials: crate::input::serials::InputSerials::default(),
             virtual_keyboards: virtual_keyboard::VirtualKeyboards::default(),

@@ -20,6 +20,7 @@ use crate::config::ParsedKeyBind;
 
 pub mod controls;
 pub mod serials;
+pub(crate) mod session;
 use crate::layout::Direction;
 use controls::{Mode, Repeat};
 
@@ -312,26 +313,45 @@ impl LingxiState {
         let time = Event::time_msec(&event);
         let keycode = event.key_code();
         let press_state = event.state();
+        let fresh = if press_state == KeyState::Pressed {
+            let fresh = self.controls.pressed.insert(keycode);
+            if fresh {
+                // A physical release may have been lost while the seat was paused.
+                self.controls.consumed.remove(&keycode);
+            }
+            fresh
+        } else {
+            self.controls.pressed.remove(&keycode);
+            false
+        };
 
         if self.locked {
             self.controls.repeat = None;
             if press_state == KeyState::Pressed {
-                self.controls.pressed.insert(keycode);
                 self.controls.consumed.insert(keycode);
             } else {
-                self.controls.pressed.remove(&keycode);
                 self.controls.consumed.remove(&keycode);
             }
             if let Some(keyboard) = self.seat.get_keyboard() {
                 // Both press and release update XKB; neither reaches an app.
-                let ((sym, mods), _) = keyboard.input_intercept::<_, _>(
+                let ((sym, mods, vt), _) = keyboard.input_intercept::<_, _>(
                     self,
                     keycode,
                     press_state,
-                    |_state, mods, keysym| (keysym.modified_sym(), *mods),
+                    |state, mods, keysym| {
+                        (
+                            keysym.modified_sym(),
+                            *mods,
+                            state.native_session.target(mods, &keysym),
+                        )
+                    },
                 );
                 self.refresh_native_lock_keyboard();
-                if press_state == KeyState::Pressed && !mods.logo && !mods.alt {
+                if let Some(vt) = vt {
+                    if fresh {
+                        self.native_session.request(vt);
+                    }
+                } else if press_state == KeyState::Pressed && !mods.logo && !mods.alt {
                     match sym.raw() {
                         0xff1b => self.cancel_native_authentication(),
                         0x75 if mods.ctrl => self.cancel_native_authentication(),
@@ -364,12 +384,6 @@ impl LingxiState {
             None => return,
         };
 
-        let fresh = if press_state == KeyState::Pressed {
-            self.controls.pressed.insert(keycode)
-        } else {
-            self.controls.pressed.remove(&keycode);
-            false
-        };
         let parsed_binds = self.keybinds.clone();
         // Update XKB first, then suspend IM before forwarding the Super chord.
         // The input method must not interpret its Shift as a language toggle.
@@ -393,6 +407,14 @@ impl LingxiState {
                 }
                 // Do not forward repeats of a consumed press or repeat destructive actions.
                 if !fresh && state.controls.consumed.contains(&keycode) {
+                    return FilterResult::Intercept(Action::Noop);
+                }
+                // Native session controls take precedence over modes and client grabs.
+                // Only queue here: libseat is called after the keyboard lock is released.
+                if fresh && let Some(vt) = state.native_session.target(mods, &keysym) {
+                    state.controls.consumed.insert(keycode);
+                    state.controls.repeat = None;
+                    state.native_session.request(vt);
                     return FilterResult::Intercept(Action::Noop);
                 }
                 let action = state
