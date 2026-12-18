@@ -16,6 +16,7 @@
 - 有界 IPC 查询与配置热重载；错误配置保留已应用状态。
 - 区域/窗口/屏幕截图、按需启动的 Rust 标注编辑器、剪贴板最后一项内容保留。
 - 原生 PNG/JPEG 壁纸、每屏覆盖、显示桌面/恢复；原生锁屏与按次启动的 PAM 认证进程。
+- 原生标准 D-Bus 通知、中文卡片、点击动作与悬停暂停；多屏迁移、内存历史、勿扰和共享过滤。
 - 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；标准用户会话服务、一次性安装与运行状态检查。
 
 当前不提供 XWayland、最小化、系统窗口菜单、自动空闲锁屏/熄屏。
@@ -99,6 +100,9 @@ lingxi msg state
 lingxi msg windows
 lingxi msg outputs
 lingxi msg config
+lingxi msg notifications
+lingxi msg dismiss-notifications
+lingxi msg toggle-do-not-disturb
 lingxi msg reload
 lingxi msg lock
 lingxi msg show-desktop
@@ -112,6 +116,11 @@ lingxi msg --socket /run/user/1000/lingxi-PID-NONCE.sock --json state
 
 PID/NONCE 只是占位示例，重启后路径改变。更多命令与输出规则见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
 当前锁屏只有原生实现；旧客户端选择、启动参数和实验开关已移除，迁移见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
+
+原生通知随 `--drm --session` 会话启动，不需要额外通知程序，也不会替换其他桌面的通知服务。
+在新会话内运行 `notify-send "灵犀" "中文与 English 通知测试"`，右上角出现卡片；悬停暂停，
+右键关闭，左键执行应用提供的默认动作。没有动作的卡片点击关闭。全屏普通通知隐藏，
+锁屏全部隐藏；原生截图包含通知，整屏共享排除通知层。详细配置和验收见 [NOTIFICATIONS.md](NOTIFICATIONS.md)。
 
 ## 验证与下一步
 
@@ -140,6 +149,7 @@ GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔�
 | 窗口、菜单、输入法 | [窗口行为](WINDOW-BEHAVIOR.md)、[光标与菜单](CURSOR-POPUPS.md)、[对话框](DIALOG-MENU.md)、[飞白](INPUT-METHOD.md) |
 | 多屏、配置、GPU、会话 | [多屏](MULTI-OUTPUT.md)、[输出生命周期](OUTPUTS.md)、[配置](RUNTIME-CONFIG.md)、[GPU](GPU.md)、[运行时](RUNTIME.md)、[会话](SESSION-ENV.md) |
 | 截图、共享、剪贴板、锁屏 | [截图交互](CAPTURE-UX.md)、[捕获与共享](CAPTURE.md)、[剪贴板](CLIPBOARD.md)、[锁屏](NATIVE-LOCK.md) |
+| 原生通知 | [通知协议、交互和验证](NOTIFICATIONS.md) |
 | 壁纸和显示桌面 | [壁纸](docs/native-wallpaper.md)、[显示桌面](docs/show-desktop.md) |
 | 标准会话、Portal 和共享诊断 | [会话服务](docs/session-services.md) |
 

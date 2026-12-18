@@ -31,6 +31,8 @@ pub(crate) enum PendingCommand {
     ShowDesktop,
     Query(Query),
     Lock,
+    DismissNotifications,
+    ToggleNotificationDnd,
     Screenshot {
         kind: String,
         target: Option<u64>,
@@ -498,6 +500,10 @@ impl Worker {
                             Ok(PendingCommand::Lock)
                         } else if request.command == "show-desktop" {
                             Ok(PendingCommand::ShowDesktop)
+                        } else if request.command == "dismiss-notifications" {
+                            Ok(PendingCommand::DismissNotifications)
+                        } else if request.command == "toggle-do-not-disturb" {
+                            Ok(PendingCommand::ToggleNotificationDnd)
                         } else if request.command == "reload" {
                             Ok(PendingCommand::Reload(self.load()))
                         } else {

@@ -3,7 +3,7 @@
 这份文档描述已实现的结构。Lingxi 使用 Smithay 处理 Wayland 协议、输入和图形设备接口；
 工作区、布局、动画、焦点和场景策略由本项目实现，没有移植 niri 的实现。
 
-核对日期：2026-12-16；本轮会话退出修复基于 main `df693f0`。功能范围与实机验收状态见
+核对日期：2026-12-18；原生通知基于 main `d8860b2`。功能范围与实机验收状态见
 [实现状态](docs/implementation-status.md)。这里描述代码结构，不把已实现入口等同于全场景验收。
 
 ```mermaid
@@ -38,9 +38,20 @@ flowchart TD
     State --> Clipboard[最后一项选择内容 / 异步读取与预算]
     State --> Wallpaper[壁纸加载代次 / GPU 缓存]
     Wallpaper --> Scene
+    Apps[应用系统通知] --> DBus[D-Bus 接口工作线程]
+    DBus --> Commands
+    State --> Notifications[通知 ID / 生命周期 / 输出归属]
+    Notifications --> Cards[共享逻辑布局 / 缓存的原生卡片]
+    Cards --> Scene
 ```
 
 ## 窗口身份与生命周期
+
+原生通知的协议交换使用 freedesktop D-Bus 接口，图像直接进入灵犀场景，不创建平铺窗口或
+额外 Wayland 客户端。通知状态由主循环独占；D-Bus 线程通过有界请求和回复接入 Calloop，
+图片解码单独异步执行。图片结果核对通知 ID 与代次，不能覆盖已经替换或关闭的消息。
+逻辑布局同时提供绘制和鼠标命中；按下/释放成对消费，锁屏和 TTY 暂停不会留下点击状态。
+场景明确区分显示、本地截图和外部共享，共享始终排除原生通知。详见 [NOTIFICATIONS.md](NOTIFICATIONS.md)。
 
 标准会话适配位于 `src/session/`，负责安装用户资源、启动 systemd 服务和只读诊断。
 原生后端在 Wayland/IPC 就绪后导出环境并发送通知；合成器状态不直接管理 Portal 或

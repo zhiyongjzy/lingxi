@@ -31,6 +31,7 @@ pub struct SceneCache {
     pub(crate) font: Option<crate::renderer::hud::Font>,
     pub(crate) lock_id: Id,
     pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
+    pub(crate) notifications: std::cell::RefCell<super::notifications::Cache>,
     pub(crate) decorations: std::cell::RefCell<super::decoration::Cache>,
     shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
 }
@@ -60,6 +61,7 @@ impl SceneCache {
             font: crate::renderer::hud::Font::load(),
             lock_id: Id::new(),
             native_lock: Default::default(),
+            notifications: Default::default(),
             decorations: Default::default(),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
@@ -74,6 +76,7 @@ impl SceneCache {
     pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
         self.decorations.borrow_mut().retain_outputs(active);
         self.native_lock.borrow_mut().retain_outputs(active);
+        self.notifications.borrow_mut().retain_outputs(active);
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
         self.shadows
             .borrow_mut()
@@ -84,6 +87,13 @@ impl SceneCache {
 /// 构建完整渲染场景 (绘制顺序: 越靠前越在上层)
 ///
 /// 顺序: 锁屏 (最顶) → 光标 → 上层 layer → 窗口组(内容/弹窗、边框、投影) → 下层 layer
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Purpose {
+    Display,
+    Screenshot,
+    ScreenCast,
+}
+
 pub fn build_scene(
     renderer: &mut GlesRenderer,
     shaders: &Option<LingxiShaders>,
@@ -96,7 +106,14 @@ pub fn build_scene(
             return elements;
         }
     }
-    build_scene_for(renderer, shaders, state, output, draw_cursor, false)
+    build_scene_for(
+        renderer,
+        shaders,
+        state,
+        output,
+        draw_cursor,
+        Purpose::Display,
+    )
 }
 pub(crate) fn build_scene_content(
     renderer: &mut GlesRenderer,
@@ -105,7 +122,24 @@ pub(crate) fn build_scene_content(
     output: &Output,
     draw_cursor: bool,
 ) -> Vec<LingxiRenderElement> {
-    build_scene_for(renderer, shaders, state, output, draw_cursor, true)
+    build_scene_for(
+        renderer,
+        shaders,
+        state,
+        output,
+        draw_cursor,
+        Purpose::ScreenCast,
+    )
+}
+pub(crate) fn build_scene_content_for(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    output: &Output,
+    draw_cursor: bool,
+    purpose: Purpose,
+) -> Vec<LingxiRenderElement> {
+    build_scene_for(renderer, shaders, state, output, draw_cursor, purpose)
 }
 fn build_scene_for(
     renderer: &mut GlesRenderer,
@@ -113,7 +147,7 @@ fn build_scene_for(
     state: &LingxiState,
     output: &Output,
     draw_cursor: bool,
-    for_capture: bool,
+    purpose: Purpose,
 ) -> Vec<LingxiRenderElement> {
     let mut elements: Vec<LingxiRenderElement> = Vec::new();
     let Some(coordinates) = OutputGeometry::new(&state.space, output) else {
@@ -141,10 +175,9 @@ fn build_scene_for(
 
     // Overlay is above applications/layers and below the cursor. Stable cached
     // memory buffers mean unchanged help/mode text does not damage every frame.
-    if let Some(lines) = state
-        .hud_lines()
-        .filter(|_| !for_capture || state.controls.mode != crate::input::controls::Mode::Capture)
-    {
+    if let Some(lines) = state.hud_lines().filter(|_| {
+        purpose == Purpose::Display || state.controls.mode != crate::input::controls::Mode::Capture
+    }) {
         let geo = state.space.output_geometry(output).unwrap_or_default();
         let w = (geo.size.w - 24).clamp(64, 1000);
         let h = ((lines.len() as i32 * 26) + 26).min(geo.size.h.max(1));
@@ -178,6 +211,10 @@ fn build_scene_for(
                 elements.push(LingxiRenderElement::Memory(element));
             }
         }
+    }
+
+    if purpose != Purpose::ScreenCast {
+        super::notifications::push(renderer, state, output, &mut elements);
     }
 
     // Cursor rectangles are parent-local; placement uses current screen geometry.

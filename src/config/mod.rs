@@ -3,6 +3,7 @@
 use serde::Deserialize;
 pub mod lock;
 pub use lock::LockConfig;
+pub mod notifications;
 pub mod outputs;
 pub mod wallpaper;
 
@@ -27,6 +28,8 @@ pub struct LingxiConfig {
     pub capture: CaptureConfig,
     #[serde(default)]
     pub clipboard: ClipboardConfig,
+    #[serde(default)]
+    pub notifications: notifications::NotificationsConfig,
     #[serde(default)]
     pub wallpaper: wallpaper::WallpaperConfig,
     #[serde(default)]
@@ -191,6 +194,7 @@ impl Default for LingxiConfig {
             lock: LockConfig::default(),
             capture: CaptureConfig::default(),
             clipboard: ClipboardConfig::default(),
+            notifications: notifications::NotificationsConfig::default(),
             wallpaper: wallpaper::WallpaperConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
@@ -484,6 +488,7 @@ impl LingxiConfig {
             return Err("At most 8 distinct wallpaper paths are supported".into());
         }
         self.lock.validate()?;
+        self.notifications.validate()?;
         if [
             self.animations.window_open_ms,
             self.animations.window_close_ms,

@@ -61,6 +61,17 @@ background_dim = 0.55
 trusted_executables = []
 # trusted_executables = ["/usr/bin/wl-copy", "/usr/bin/wl-paste"]
 
+[notifications]
+# 内置标准 D-Bus 通知，不需要 Mako、Dunst 或其他通知服务。
+# enabled 的变化需重启；其他参数可热重载。每条通知固定在创建时的活动屏。
+enabled = true
+width = 360
+margin = 16
+max_visible = 3
+normal_timeout_ms = 6000
+low_timeout_ms = 3000
+history_limit = 20
+
 # 快捷键：与默认值合并；相同按键覆盖默认，action="unbind" 删除默认项。
 # 完全自定义时把 clear_default_binds = true 放在文件开头（任何 [section] 前）。
 # Super+H/J/K/L 或方向键切焦点；加 Shift 移动/交换；Super+R 调整宽高。

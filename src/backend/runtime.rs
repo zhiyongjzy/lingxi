@@ -34,6 +34,7 @@ pub(crate) struct RuntimeState {
     unwatchable_children: HashSet<u32>,
     pub stats: RuntimeStats,
     pub(crate) control_server: Option<crate::control::ipc::Server>,
+    pub(crate) notification_server: Option<crate::notifications::bus::Server>,
     pub(crate) virtual_outputs: Vec<VirtualOutput>,
     auth_watch: Option<crate::auth::process::Attempt>,
     auth_tokens: Vec<smithay::reexports::calloop::RegistrationToken>,
@@ -182,6 +183,12 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
                     state.control_command(crate::control::Command::Action(crate::input::Action::ToggleShowDesktop));
                     Ok(serde_json::json!({"showing_desktop":state.showing_desktop()}))
                 }
+                crate::control::ipc::PendingCommand::DismissNotifications => {
+                    Ok(data.runtime_parts().0.dismiss_notifications())
+                }
+                crate::control::ipc::PendingCommand::ToggleNotificationDnd => {
+                    Ok(data.runtime_parts().0.toggle_notification_dnd())
+                }
                 crate::control::ipc::PendingCommand::Query(query) => {
                     let (state,_,_)=data.runtime_parts();
                     Ok(state.control_command(crate::control::Command::Query(query)))
@@ -239,6 +246,31 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
     state.control.trigger = Some(trigger);
     tracing::info!(socket=%server.path().display(),"Lingxi control IPC ready");
     runtime.control_server = Some(server);
+    Ok(())
+}
+
+/// Called only by the native backend after exporting its desktop environment.
+/// Nested development compositors never take another desktop's notification name.
+pub(crate) fn register_notifications<D: RuntimeData + 'static>(
+    handle: &LoopHandle<'static, D>,
+    data: &mut D,
+) -> Result<(), String> {
+    if !data.runtime_parts().0.config.notifications.enabled {
+        return Ok(());
+    }
+    let (sender, channel) =
+        smithay::reexports::calloop::channel::channel::<crate::notifications::bus::Event>();
+    handle
+        .insert_source(channel, |event, _, data| {
+            if let smithay::reexports::calloop::channel::Event::Msg(event) = event {
+                data.runtime_parts().0.handle_notification_event(event);
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    let (server, sender) = crate::notifications::bus::Server::start(sender)?;
+    let (state, _, runtime) = data.runtime_parts();
+    state.notifications.bus = Some(sender);
+    runtime.notification_server = Some(server);
     Ok(())
 }
 

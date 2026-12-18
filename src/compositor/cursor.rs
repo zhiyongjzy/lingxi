@@ -56,6 +56,19 @@ impl LingxiState {
         if matches!(self.controls.mode, Mode::Help(_) | Mode::Quit) {
             return CursorImageStatus::default_named();
         }
+        if self.notification_owns_pointer() {
+            return if self.notification_hit().is_some_and(|hit| hit.id.is_some())
+                || self
+                    .notifications
+                    .pressed
+                    .values()
+                    .any(|hit| hit.id.is_some())
+            {
+                CursorImageStatus::Named(CursorIcon::Pointer)
+            } else {
+                CursorImageStatus::default_named()
+            };
+        }
         match self.cursor.requested() {
             CursorImageStatus::Surface(surface) if !surface.is_alive() => {
                 CursorImageStatus::default_named()

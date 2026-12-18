@@ -400,6 +400,12 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     } else {
         None
     };
+    if export_session {
+        if let Err(error) = runtime::register_notifications(&loop_handle, &mut data) {
+            data.state.notifications.last_error = Some(error.clone());
+            tracing::warn!(%error,"Native notifications could not start");
+        }
+    }
     spawn_autostart(&mut data.state);
     if export_session {
         if let Err(error) = super::session_environment::ready() {

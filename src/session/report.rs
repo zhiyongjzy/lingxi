@@ -28,6 +28,9 @@ struct Report {
     available_source_types: u32,
     available_cursor_modes: u32,
     ready_for_screen_share: bool,
+    native_notifications_enabled: bool,
+    native_notifications_ready: bool,
+    native_notifications_error: Option<String>,
     units: Vec<Unit>,
     errors: Vec<String>,
 }
@@ -52,6 +55,7 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
     match crate::config::LingxiConfig::load_path(&path) {
         Ok(config) => {
             report.config_valid = true;
+            report.native_notifications_enabled = config.notifications.enabled;
             if report.backend_path.is_none() {
                 report.backend_path = config
                     .capture
@@ -105,7 +109,7 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
     report.pipewire_socket_ready = socket_exists(&runtime.join("pipewire-0"));
     if let Some(socket) = control_socket {
         match ipc::request(&MessageOptions {
-            socket,
+            socket: socket.clone(),
             command: "config".into(),
             json: true,
             capture: None,
@@ -132,6 +136,27 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
                 }
                 if !report.running_backend_authorized {
                     report.errors.push("The running compositor has not authorized this backend; restart Lingxi after session installation".into());
+                }
+                if report.native_notifications_enabled {
+                    match ipc::request(&MessageOptions {
+                        socket,
+                        command: "notifications".into(),
+                        json: true,
+                        capture: None,
+                    }) {
+                        Ok(value) => {
+                            report.native_notifications_error =
+                                value["last_error"].as_str().map(str::to_owned);
+                            if value["service_ready"] == true {
+                                match notification_owner_pid() {
+                                    Ok(pid) if Some(pid as u64)==value["compositor_pid"].as_u64()=>report.native_notifications_ready=true,
+                                    Ok(_)=>report.native_notifications_error=Some("Notification D-Bus owner differs from the running Lingxi process".into()),
+                                    Err(error)=>report.native_notifications_error=Some(error),
+                                }
+                            }
+                        }
+                        Err(error) => report.native_notifications_error = Some(error),
+                    }
                 }
             }
             Err(error) => report.errors.push(format!("Running compositor: {error}")),
@@ -242,6 +267,17 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
             "Ready for browser screen sharing: {}",
             report.ready_for_screen_share
         );
+        if report.native_notifications_enabled {
+            println!(
+                "Native notifications ready: {}",
+                report.native_notifications_ready
+            );
+            if let Some(error) = &report.native_notifications_error {
+                println!("Notification service: {error}");
+            }
+        } else {
+            println!("Native notifications: disabled");
+        }
         for error in &report.errors {
             println!("- {error}");
         }
@@ -252,6 +288,28 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
     }
     Ok(())
 }
+fn notification_owner_pid() -> Result<u32, String> {
+    let connection = zbus::blocking::connection::Builder::session()
+        .map_err(|e| e.to_string())?
+        .method_timeout(std::time::Duration::from_secs(2))
+        .build()
+        .map_err(|e| e.to_string())?;
+    // This queries the bus broker, never auto-activates a notification daemon.
+    let proxy = zbus::blocking::Proxy::new(
+        &connection,
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+    )
+    .map_err(|e| e.to_string())?;
+    proxy
+        .call(
+            "GetConnectionUnixProcessID",
+            &(crate::notifications::bus::NAME,),
+        )
+        .map_err(|e| e.to_string())
+}
+
 fn property(name: &str) -> Result<u32, String> {
     let result = output(
         "busctl",

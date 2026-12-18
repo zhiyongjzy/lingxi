@@ -12,6 +12,9 @@ impl LingxiState {
         mut config: LingxiConfig,
     ) -> Result<PreparedConfig, String> {
         config.validate()?;
+        if config.notifications.enabled != self.config.notifications.enabled {
+            return Err("Changing notifications.enabled requires restarting Lingxi".into());
+        }
         if config.clipboard != self.config.clipboard {
             return Err("clipboard authorization changes require restarting Lingxi".into());
         }

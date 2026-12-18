@@ -18,6 +18,7 @@ pub(crate) mod lock_outputs;
 mod locking;
 mod multi_output;
 pub(crate) mod native_lock;
+pub(crate) mod notifications;
 pub(crate) mod outputs;
 mod popups;
 mod surface_preferences;
@@ -73,6 +74,7 @@ pub use workspace::{ManagedWindow, WindowId, Workspace};
 pub struct LingxiState {
     pub(crate) capture: capture::CaptureState,
     pub(crate) clipboard: clipboard::Clipboard,
+    pub(crate) notifications: notifications::Notifications,
     pub(crate) ext_data_control_state:
         smithay::wayland::selection::ext_data_control::DataControlState,
     pub(crate) wlr_data_control_state:
@@ -281,6 +283,7 @@ impl LingxiState {
             compositor_state,
             capture,
             clipboard,
+            notifications: notifications::Notifications::default(),
             ext_data_control_state,
             wlr_data_control_state,
             xdg_shell_state,
@@ -957,6 +960,7 @@ impl LingxiState {
             self.relayout();
         }
         self.tick_animations();
+        self.refresh_notifications();
         self.update_pointer_focus(false);
         self.tick_cursor();
         self.refresh_input_method();
@@ -1087,6 +1091,7 @@ impl LingxiState {
             .chain(self.outputs.deadline())
             .chain(self.native_lock.deadline())
             .chain(self.capture_cursor_deadline())
+            .chain(self.notifications.store.deadline())
             .min()
     }
 

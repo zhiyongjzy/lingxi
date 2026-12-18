@@ -19,7 +19,7 @@ use smithay::{
     utils::{DeviceFd, Physical, Rectangle, Size, Transform},
 };
 
-fn renderer() -> GlesRenderer {
+pub(super) fn renderer() -> GlesRenderer {
     let path =
         std::env::var_os("LINGXI_TEST_RENDER_NODE").unwrap_or_else(|| "/dev/dri/renderD128".into());
     let file = std::fs::OpenOptions::new()

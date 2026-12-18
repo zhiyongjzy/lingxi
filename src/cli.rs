@@ -175,8 +175,20 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
                 capture_option = true;
             }
             "--help" | "-h" => return Ok(Command::Help),
-            "state" | "windows" | "workspaces" | "outputs" | "focused-window" | "config"
-            | "version" | "reload" | "lock" | "show-desktop" | "screenshot" => {
+            "state"
+            | "windows"
+            | "workspaces"
+            | "outputs"
+            | "focused-window"
+            | "config"
+            | "version"
+            | "reload"
+            | "lock"
+            | "show-desktop"
+            | "screenshot"
+            | "notifications"
+            | "dismiss-notifications"
+            | "toggle-do-not-disturb" => {
                 if command.replace(arg).is_some() {
                     return Err("Choose one IPC command".into());
                 }

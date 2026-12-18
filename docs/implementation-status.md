@@ -1,6 +1,6 @@
 # 灵犀实现状态
 
-核对日期：2026-12-17。本轮在 main `c47a623` 基础上接入用户安装入口；此前核心、会话退出和 TTY 修复保留。
+核对日期：2026-12-18。本轮在 main `d8860b2` 基础上接入原生通知；此前安装、核心、会话退出和 TTY 修复保留。
 本文是当前功能、限制和下一步计划的统一入口；专题文档中标明日期的旧测试数量、
 二进制 hash 和 worktree 路径是历史记录，不代表当前发布状态。
 
@@ -24,6 +24,7 @@
 | 光标与菜单 | 标准/自定义/隐藏/动画光标、popup 定位、抓取、实际子表面输入 | [光标与菜单](../CURSOR-POPUPS.md)；当前使用软件光标 |
 | 文件对话框与激活 | xdg-foreign-v2 父子关系、xdg-activation 凭证与工作区/屏幕聚焦 | [对话框](../DIALOG-MENU.md)；用户已确认 Firefox Ctrl+O 和菜单操作正常 |
 | 原生输入法 | text-input-v3、input-method-v2、virtual-keyboard-v1，程序身份授权与候选框定位 | [飞白接入](../INPUT-METHOD.md)；飞白独立进程，支持随会话启动；旧 text-input 协议与 XWayland 桥接未接入 |
+| 原生通知 | 标准 D-Bus 接口、中文卡片、静态图标、默认/通用动作、悬停暂停、内存历史与勿扰 | [通知](../NOTIFICATIONS.md)；卡片不参与平铺，不抢键盘；共享过滤和多屏迁移已有入口，真实飞书/浏览器消息仍需人工验收 |
 | GPU 合成与客户端反馈 | GLES、DMA-BUF default/surface feedback、实际缓冲导入检查 | [GPU](../GPU.md)；按实际 EGL 设备与格式发现能力，没有厂商特判；不保证所有应用都选择硬件加速 |
 | 事件驱动运行时 | Wayland FD、进程退出、后台结果与截止时间接入 Calloop；各输出独立调度 | [运行时](../RUNTIME.md)；空闲不固定 16 ms 轮询，短时回归不等于全天性能基准 |
 | IPC 与热重载 | 查询状态/窗口/工作区/输出、配置检查、原子保存重载和错误保留旧值 | [运行时配置](../RUNTIME-CONFIG.md)；授权白名单属于启动期配置，修改需重启 |
@@ -47,6 +48,7 @@
 | GPU、场景与壁纸 | [dmabuf.rs](../src/backend/dmabuf.rs)、[scene.rs](../src/renderer/scene.rs)、[decoration.rs](../src/renderer/decoration.rs)、[wallpaper_loader.rs](../src/compositor/wallpaper_loader.rs)、[renderer/wallpaper.rs](../src/renderer/wallpaper.rs) |
 | 捕获、标注与共享 | [capture.rs](../src/compositor/capture.rs)、[capture_protocol.rs](../src/compositor/capture_protocol.rs)、[截图客户端](../crates/lingxi-screenshot/src/main.rs)、[会话适配](../src/session/mod.rs) |
 | 剪贴板与锁屏 | [clipboard.rs](../src/compositor/clipboard.rs)、[native_lock.rs](../src/compositor/native_lock.rs)、[lock_outputs.rs](../src/compositor/lock_outputs.rs)、[auth/process.rs](../src/auth/process.rs) |
+| 通知状态、协议与原生卡片 | [notifications](../src/notifications/mod.rs)、[D-Bus](../src/notifications/bus.rs)、[输出与输入](../src/compositor/notifications.rs)、[卡片渲染](../src/renderer/notifications.rs) |
 | 会话导出与飞白自启动 | [session_environment.rs](../src/backend/session_environment.rs)、[服务资源](../resources/session)、[自启动例子](../scripts/autostart.example.sh) |
 
 ## 确认尚未实现或尚未完成的部分
@@ -56,7 +58,7 @@
 | 会话服务实机验收 | 标准安装/start/check、图形 target 和退出清理已实现；用户已验证标准入口与 Firefox/Teams 基本共享，取消/停止/再次共享等组合仍需记录 | 持续验收 |
 | TTY 切换快捷键 | 原生 DRM 会话识别 Ctrl+Alt+F1–F12/XF86Switch_VT，输入层排队、后端调用 libseat，锁屏与菜单抓取中也生效；Winit/headless 不切换系统 TTY | 代码已接入；物理切换/返回与锁屏中切换仍待用户验收 |
 | 物理恢复与长期使用 | 双屏/不同缩放、拔插、VT、挂起、锁屏中恢复，以及数小时/数日使用还没有完整验收记录 | 与会话集成并行验证 |
-| 系统桌面便利功能 | 通知、状态栏、音量/亮度控制可以由独立应用/系统服务提供；默认媒体键调用 swayosd-client，最小自启动并不启动其服务 | 按实际需求接入，不代表已内置这些服务 |
+| 系统桌面便利功能 | 通知已内置；状态栏、音量/亮度控制仍可由独立应用/系统服务提供；默认媒体键调用 swayosd-client，最小自启动并不启动其服务 | 按实际需求接入；没有额外开发控制中心 |
 | 窗口扩展 | 最小化、系统窗口菜单、按应用自动放置规则、每屏独立工作区、另一套布局模式 | 按实际痛点安排 |
 | 视觉效果 | 圆角/阴影和位置动画已有；客户内容尺寸插值、关闭快照动画与背景模糊没有完成。相关动画参数/模糊字段存在不代表效果已接入 | 后置 |
 | 捕获扩展 | 应用调用 Screenshot Portal 的兼容接口、独立光标元数据流、增量损伤优化 | 后置；当前自研截图和公共 ScreenCast 已有实现 |
@@ -75,6 +77,16 @@ PAM 每次提交在新进程中执行，主事件循环不等待认证；密码�
 最终图形会话部署要明确退出后回到哪里及是否需要重新认证。目前不自动注册显示管理器会话。
 
 ## 验证记录如何阅读
+
+2026-12-18 原生通知的 N100 验证：
+
+- 完整 workspace 回归 **292 passed / 0 failed / 20 ignored**：主程序 265、算法 15、安装 CLI 8、图像模型 4。
+- 新增 **23 项默认回归**，包含真实 Wayland 输入和激活，以及私有 D-Bus 的通知替换、图片、动作信号、关闭、服务退出与名字冲突。
+- 专门执行的 **真实 GPU 通知测试通过**：150% 缩放、负输出原点、图标像素、缓存复用、原生截图/共享过滤和锁屏隐藏。
+- 发布版 workspace 构建通过，无编译警告；新版程序的 **18 个私有会话场景通过**，覆盖退出、崩溃、重启、启动/清理 CLI 和排队 Portal 退出冲突。实际用户会话环境保留，产物位于 N100 `/tmp/lingxi-native-notifications-session-20261218-final/`。
+- 示例 TOML 和 N100 现有个人配置通过发布程序检查；安装预览确认配置及会话文件无需改动，Rust 格式检查通过。
+- 通知使用内置模块与标准 D-Bus；没有安装第三方通知程序或修改飞白。
+- 实际飞书/浏览器消息、会议对端共享和物理多屏需继续交互式验收。完整说明见 [NOTIFICATIONS.md](../NOTIFICATIONS.md)。
 
 2026-12-17 用户安装入口的 N100 验证：
 
@@ -153,7 +165,7 @@ GPU 离屏结果分别记录，不能互相替代。
 
 1. 验收标准会话服务与具体会议共享：实际退出/再次启动、诊断、屏幕/窗口共享、取消/停止/再次共享。
 2. 完成物理恢复与日常使用验收：双屏、VT、拔插、挂起、锁屏中的恢复；根据可复现问题修改实现。
-3. 按日常痛点接入通知/媒体键等便利功能，再考虑窗口规则与视觉扩展。
+3. 验收真实应用通知，再按日常痛点接入媒体键、窗口规则与视觉扩展。
 
 自动熄屏、自动锁屏与 XWayland 保持后置。N100 上确认后，才讨论公司笔记本的最终部署。
 

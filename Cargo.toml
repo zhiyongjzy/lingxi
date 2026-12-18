@@ -40,6 +40,11 @@ toml = "0.8"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# Native desktop notifications: standard D-Bus and bounded multilingual text.
+zbus = "5"
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+html-escape = "0.2"
+
 # 光标
 xcursor = "0.3"
 # Validate immutable virtual-keyboard keymaps using the same library as Smithay.

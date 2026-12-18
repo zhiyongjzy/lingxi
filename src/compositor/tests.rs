@@ -20,6 +20,12 @@ mod foreign_dialog;
 mod multi_output;
 #[path = "native_lock_tests.rs"]
 mod native_lock;
+#[path = "notifications_tests.rs"]
+mod native_notifications;
+#[path = "notifications_bus_tests.rs"]
+mod notifications_bus;
+#[path = "notifications_scene_tests.rs"]
+mod notifications_scene;
 #[path = "output_tests.rs"]
 mod output_lifecycle;
 #[path = "runtime_config_tests.rs"]
@@ -90,6 +96,7 @@ enum Request {
     NativeGesture(u32, Option<xdg_toplevel::ResizeEdge>, Option<u32>),
     ActivationToken(Option<u32>, Option<u32>),
     Activate(u32),
+    ActivateExternal(u32, String),
     Unmap(u32),
     Destroy(u32),
     Limits(u32, i32, i32, i32, i32),
@@ -1177,6 +1184,10 @@ impl Harness {
                             client.activation_token.clone().unwrap(),
                             &windows[&id].surface,
                         );
+                        id
+                    }
+                    Request::ActivateExternal(id, token) => {
+                        activation.activate(token, &windows[&id].surface);
                         id
                     }
                     Request::Unmap(id) => {

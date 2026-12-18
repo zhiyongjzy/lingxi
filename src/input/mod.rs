@@ -272,6 +272,13 @@ impl LingxiState {
         }
         // 任何输入都可能改变画面 (光标移动/焦点/动作) → 标记重绘
         self.needs_render = true;
+        if let InputEvent::PointerButton { event: ref button } = event {
+            if button.state() == ButtonState::Released
+                && self.notification_button(button.button_code(), ButtonState::Released)
+            {
+                return;
+            }
+        }
         if self.locked {
             match event {
                 InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
@@ -745,7 +752,11 @@ impl LingxiState {
         {
             return;
         }
-        let target = self.surface_under(self.pointer_location);
+        let target = if self.notification_owns_pointer() {
+            None
+        } else {
+            self.surface_under(self.pointer_location)
+        };
         if !force && target == self.pointer_projection {
             return;
         }
@@ -762,6 +773,7 @@ impl LingxiState {
         time: u32,
     ) {
         self.pointer_location = pos;
+        self.refresh_notifications();
         if self.controls.mode == Mode::Capture {
             self.capture_pointer(None);
             return;
@@ -785,7 +797,11 @@ impl LingxiState {
             self.update_drag();
             return;
         }
-        let target = self.surface_under(pos);
+        let target = if self.notification_owns_pointer() {
+            None
+        } else {
+            self.surface_under(pos)
+        };
         self.pointer_projection = target.clone();
         if let Some(pointer) = self.seat.get_pointer() {
             pointer.motion(
@@ -943,6 +959,10 @@ impl LingxiState {
         }
         self.update_pointer_focus(false);
 
+        if self.notification_button(button, button_state) {
+            return;
+        }
+
         if button_state == ButtonState::Released
             && self
                 .controls
@@ -1078,6 +1098,9 @@ impl LingxiState {
     /// - Wheel (鼠标滚轮): amount() 多半为 0, 必须走 amount_v120() → wl_pointer.axis_value120
     ///   否则 Firefox 等客户端收不到离散滚动信号, 滚轮无反应 (拖滚动条仍可用, 走按键事件).
     fn handle_pointer_axis<B: InputBackend>(&mut self, event: B::PointerAxisEvent) {
+        if self.notification_owns_pointer() {
+            return;
+        }
         if self.controls.gesture.is_some()
             || matches!(self.controls.mode, Mode::Quit | Mode::Help(_))
         {

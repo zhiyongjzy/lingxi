@@ -19,6 +19,7 @@ pub(crate) mod control;
 pub mod input;
 pub(crate) mod install;
 pub mod layout;
+pub(crate) mod notifications;
 pub mod renderer;
 pub(crate) mod security;
 pub(crate) mod session;

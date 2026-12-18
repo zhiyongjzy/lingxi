@@ -27,10 +27,32 @@ pub(crate) fn source_elements(
     geometry: &CaptureGeometry,
     cursor: bool,
 ) -> Result<Vec<LingxiRenderElement>, String> {
+    source_elements_for(
+        renderer,
+        shaders,
+        state,
+        source,
+        geometry,
+        cursor,
+        scene::Purpose::ScreenCast,
+    )
+}
+
+fn source_elements_for(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    source: &CaptureSource,
+    geometry: &CaptureGeometry,
+    cursor: bool,
+    purpose: scene::Purpose,
+) -> Result<Vec<LingxiRenderElement>, String> {
     match source {
-        CaptureSource::Output(_, output) => Ok(scene::build_scene_content(
-            renderer, shaders, state, output, cursor,
-        )),
+        CaptureSource::Output(_, output) => Ok(if purpose == scene::Purpose::ScreenCast {
+            scene::build_scene_content(renderer, shaders, state, output, cursor)
+        } else {
+            scene::build_scene_content_for(renderer, shaders, state, output, cursor, purpose)
+        }),
         CaptureSource::Window(id, _) => {
             let window = state
                 .window_by_id(*id)
@@ -98,13 +120,34 @@ pub(crate) fn screenshot(
     cursor: bool,
     background: [f32; 4],
 ) -> Result<(lingxi_image::Image, CaptureGeometry), String> {
+    image_for(
+        renderer,
+        shaders,
+        state,
+        source,
+        cursor,
+        background,
+        scene::Purpose::Screenshot,
+    )
+}
+
+pub(crate) fn image_for(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    source: &CaptureSource,
+    cursor: bool,
+    background: [f32; 4],
+    purpose: scene::Purpose,
+) -> Result<(lingxi_image::Image, CaptureGeometry), String> {
     let geometry = source
         .geometry(state)
         .ok_or("capture source is unavailable")?;
     let mut target: GlesTexture = renderer
         .create_buffer(Fourcc::Abgr8888, (geometry.size.w, geometry.size.h).into())
         .map_err(|e| e.to_string())?;
-    let elements = source_elements(renderer, shaders, state, source, &geometry, cursor)?;
+    let elements =
+        source_elements_for(renderer, shaders, state, source, &geometry, cursor, purpose)?;
     let mut framebuffer = renderer.bind(&mut target).map_err(|e| e.to_string())?;
     let mut tracker = OutputDamageTracker::new(geometry.size, geometry.scale, Transform::Normal);
     let color = if matches!(source, CaptureSource::Window(..)) {
