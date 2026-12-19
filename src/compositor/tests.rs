@@ -16,6 +16,8 @@ mod desktop_view;
 mod firefox;
 #[path = "foreign_dialog_tests.rs"]
 mod foreign_dialog;
+#[path = "media_tests.rs"]
+mod media_controls;
 #[path = "multi_output_tests.rs"]
 mod multi_output;
 #[path = "native_lock_tests.rs"]

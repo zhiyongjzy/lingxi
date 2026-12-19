@@ -121,7 +121,20 @@ impl LingxiState {
             }
         }
         if self.locked {
-            self.end_input_mode();
+            if self.controls.mode != Mode::Normal
+                || !self.controls.resize_status.is_empty()
+                || self.capture.selection.is_some()
+            {
+                self.end_input_mode();
+            }
+            if self
+                .controls
+                .repeat
+                .as_ref()
+                .is_some_and(|repeat| !matches!(repeat.action, Action::Media(_)))
+            {
+                self.controls.repeat = None;
+            }
             self.controls.switcher = None;
             self.controls.gesture = None;
         }
@@ -150,7 +163,9 @@ impl LingxiState {
             self.mark_dirty();
         }
         if let Some(repeat) = self.controls.repeat.clone() {
-            let valid = !self.locked
+            let valid = !self.input_paused
+                && (!self.locked || matches!(repeat.action, Action::Media(_)))
+                && (!matches!(repeat.action, Action::Media(_)) || self.media_active())
                 && self.controls.pressed.contains(&repeat.key)
                 && self.seat.get_keyboard().is_some_and(|k| {
                     super::modifiers_match(&repeat.modifiers, &k.modifier_state())
@@ -172,6 +187,7 @@ impl LingxiState {
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
         self.input_paused = true;
+        self.cancel_media();
         self.notifications
             .retired_buttons
             .extend(self.notifications.pressed.keys().copied());

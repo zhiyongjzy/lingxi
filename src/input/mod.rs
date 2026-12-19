@@ -27,6 +27,7 @@ use controls::{Mode, Repeat};
 #[derive(Debug, Clone)]
 pub enum Action {
     Exec(String),
+    Media(crate::media::Action),
     CloseWindow,
     Quit,
     Focus(Direction),
@@ -71,6 +72,13 @@ impl Action {
             "resize-mode" => no_arg(Self::ResizeMode),
             "help" => no_arg(Self::Help),
             "reload" => no_arg(Self::ReloadConfig),
+            "volume" => match arg? {
+                "up" => Some(Self::Media(crate::media::Action::VolumeUp)),
+                "down" => Some(Self::Media(crate::media::Action::VolumeDown)),
+                "mute-toggle" => Some(Self::Media(crate::media::Action::ToggleMute)),
+                _ => None,
+            },
+            "microphone-mute" => no_arg(Self::Media(crate::media::Action::ToggleMicrophoneMute)),
             "screenshot" => match arg.unwrap_or("region") {
                 kind @ ("region" | "screen" | "window") => Some(Self::Screenshot(kind.into())),
                 _ => None,
@@ -110,6 +118,9 @@ impl Action {
         matches!(self, Self::PointerMove | Self::PointerResize)
     }
     pub fn repeats(&self) -> bool {
+        if let Self::Media(action) = self {
+            return action.repeats();
+        }
         matches!(
             self,
             Self::Focus(_)
@@ -333,7 +344,15 @@ impl LingxiState {
         };
 
         if self.locked {
-            self.controls.repeat = None;
+            if press_state == KeyState::Released
+                && self
+                    .controls
+                    .repeat
+                    .as_ref()
+                    .is_some_and(|repeat| repeat.key == keycode)
+            {
+                self.controls.repeat = None;
+            }
             if press_state == KeyState::Pressed {
                 self.controls.consumed.insert(keycode);
             } else {
@@ -341,7 +360,7 @@ impl LingxiState {
             }
             if let Some(keyboard) = self.seat.get_keyboard() {
                 // Both press and release update XKB; neither reaches an app.
-                let ((sym, mods, vt), _) = keyboard.input_intercept::<_, _>(
+                let ((sym, mods, vt, media), _) = keyboard.input_intercept::<_, _>(
                     self,
                     keycode,
                     press_state,
@@ -350,6 +369,9 @@ impl LingxiState {
                             keysym.modified_sym(),
                             *mods,
                             state.native_session.target(mods, &keysym),
+                            check_configurable_keybind(mods, &keysym, &state.keybinds).filter(
+                                |action| matches!(action, Action::Media(_)) && state.media_active(),
+                            ),
                         )
                     },
                 );
@@ -357,6 +379,11 @@ impl LingxiState {
                 if let Some(vt) = vt {
                     if fresh {
                         self.native_session.request(vt);
+                    }
+                } else if let Some(action) = media {
+                    if fresh {
+                        self.start_shortcut_repeat(keycode, &action, &mods);
+                        self.execute_action(action);
                     }
                 } else if press_state == KeyState::Pressed && !mods.logo && !mods.alt {
                     match sym.raw() {
@@ -424,27 +451,19 @@ impl LingxiState {
                     state.native_session.request(vt);
                     return FilterResult::Intercept(Action::Noop);
                 }
-                let action = state
-                    .modal_key(mods, &keysym)
-                    .or_else(|| check_configurable_keybind(mods, &keysym, &parsed_binds));
+                let configured = check_configurable_keybind(mods, &keysym, &parsed_binds)
+                    .filter(|action| !matches!(action, Action::Media(_)) || state.media_active());
+                // Built-in media controls survive a menu, help/resize mode and
+                // screenshot selection without changing their ownership.
+                let action = if matches!(configured, Some(Action::Media(_))) {
+                    configured
+                } else {
+                    state.modal_key(mods, &keysym).or(configured)
+                };
                 if let Some(action) = action {
                     state.controls.consumed.insert(keycode);
-                    if fresh && action.repeats() {
-                        state.controls.repeat = Some(Repeat {
-                            key: keycode,
-                            action: action.clone(),
-                            modifiers: ParsedKeyBind {
-                                logo: mods.logo,
-                                shift: mods.shift,
-                                ctrl: mods.ctrl,
-                                alt: mods.alt,
-                                keysym: 0,
-                            },
-                            next: std::time::Instant::now()
-                                + std::time::Duration::from_millis(
-                                    state.config.input.repeat_delay_ms,
-                                ),
-                        });
+                    if fresh {
+                        state.start_shortcut_repeat(keycode, &action, mods);
                     }
                     FilterResult::Intercept(if fresh { action } else { Action::Noop })
                 } else {
@@ -468,6 +487,29 @@ impl LingxiState {
             .is_some_and(|r| !modifiers_match(&r.modifiers, &keyboard.modifier_state()))
         {
             self.controls.repeat = None;
+        }
+    }
+
+    fn start_shortcut_repeat(
+        &mut self,
+        key: smithay::input::keyboard::Keycode,
+        action: &Action,
+        mods: &ModifiersState,
+    ) {
+        if action.repeats() {
+            self.controls.repeat = Some(Repeat {
+                key,
+                action: action.clone(),
+                modifiers: ParsedKeyBind {
+                    logo: mods.logo,
+                    shift: mods.shift,
+                    ctrl: mods.ctrl,
+                    alt: mods.alt,
+                    keysym: 0,
+                },
+                next: std::time::Instant::now()
+                    + std::time::Duration::from_millis(self.config.input.repeat_delay_ms),
+            });
         }
     }
 
@@ -545,6 +587,10 @@ impl LingxiState {
         self.control_command(crate::control::Command::Action(action));
     }
     pub(crate) fn apply_action(&mut self, action: Action) {
+        if let Action::Media(action) = action {
+            let _ = self.request_media(action);
+            return;
+        }
         if self.locked {
             return;
         }
@@ -652,6 +698,7 @@ impl LingxiState {
                 }
             }
             Action::PointerMove | Action::PointerResize | Action::Noop => {}
+            Action::Media(_) => unreachable!("media actions are handled before window policy"),
         }
         self.refresh_input_method();
         self.mark_dirty();

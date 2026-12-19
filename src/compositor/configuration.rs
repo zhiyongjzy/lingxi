@@ -34,6 +34,7 @@ impl LingxiState {
     }
     pub(crate) fn apply_config(&mut self, prepared: PreparedConfig) {
         let old = &self.config;
+        let media_changed = old.media != prepared.config.media;
         let input_changed =
             old.input != prepared.config.input || old.binds != prepared.config.binds;
         let cursor_changed = old.general.cursor_size != prepared.config.general.cursor_size;
@@ -49,6 +50,17 @@ impl LingxiState {
             self.controls.repeat = None;
             // Keep pressed/consumed sets: a key held across reload must release
             // according to the original press, never leak a shortcut release.
+        }
+        if media_changed || input_changed {
+            self.cancel_media();
+            if self
+                .controls
+                .repeat
+                .as_ref()
+                .is_some_and(|repeat| matches!(repeat.action, crate::input::Action::Media(_)))
+            {
+                self.controls.repeat = None;
+            }
         }
         self.keybinds = prepared.binds;
         self.config = prepared.config;

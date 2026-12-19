@@ -17,6 +17,7 @@
 - 区域/窗口/屏幕截图、按需启动的 Rust 标注编辑器、剪贴板最后一项内容保留。
 - 原生 PNG/JPEG 壁纸、每屏覆盖、显示桌面/恢复；原生锁屏与按次启动的 PAM 认证进程。
 - 原生标准 D-Bus 通知、中文卡片、点击动作与悬停暂停；多屏迁移、内存历史、勿扰和共享过滤。
+- 原生音量/麦克风静音键与瞬时 OSD；有界后台控制、长按调节和实际状态反馈。
 - 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；标准用户会话服务、一次性安装与运行状态检查。
 
 当前不提供 XWayland、最小化、系统窗口菜单、自动空闲锁屏/熄屏。
@@ -80,6 +81,7 @@ cd /home/jzy/code/lingxi
 | 合成器拖动 / 缩放 | Super+鼠标左键 / Super+鼠标右键 |
 | 锁屏 | Super+Alt+L；输入密码后 Enter |
 | 区域 / 窗口 / 屏幕截图 | Print / Alt+Print / Ctrl+Print |
+| 音量 / 输出静音 / 麦克风静音 | 键盘对应媒体键；音量增减支持长按 |
 | 帮助 | Super+F1 |
 | 退出 | Super+Shift+E，松开修饰键，再按 Enter |
 
@@ -100,6 +102,7 @@ lingxi msg state
 lingxi msg windows
 lingxi msg outputs
 lingxi msg config
+lingxi msg media
 lingxi msg notifications
 lingxi msg dismiss-notifications
 lingxi msg toggle-do-not-disturb
@@ -116,6 +119,10 @@ lingxi msg --socket /run/user/1000/lingxi-PID-NONCE.sock --json state
 
 PID/NONCE 只是占位示例，重启后路径改变。更多命令与输出规则见 [RUNTIME-CONFIG.md](RUNTIME-CONFIG.md)。
 当前锁屏只有原生实现；旧客户端选择、启动参数和实验开关已移除，迁移见 [NATIVE-LOCK.md](NATIVE-LOCK.md)。
+
+原生 DRM 后端通过 `wpctl` 调节系统默认输出和麦克风，短暂提示显示在操作时的活动屏幕。
+锁屏和应用菜单中也可调节，提示不进入截图或屏幕共享。音频服务前提、配置、IPC 与
+验收方法见 [MEDIA.md](MEDIA.md)。Winit/headless 不控制宿主音量。
 
 原生通知随 `--drm --session` 会话启动，不需要额外通知程序，也不会替换其他桌面的通知服务。
 在新会话内运行 `notify-send "灵犀" "中文与 English 通知测试"`，右上角出现卡片；悬停暂停，

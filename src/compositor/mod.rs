@@ -16,6 +16,7 @@ pub mod handlers;
 pub mod input_method;
 pub(crate) mod lock_outputs;
 mod locking;
+mod media;
 mod multi_output;
 pub(crate) mod native_lock;
 pub(crate) mod notifications;
@@ -75,6 +76,8 @@ pub struct LingxiState {
     pub(crate) capture: capture::CaptureState,
     pub(crate) clipboard: clipboard::Clipboard,
     pub(crate) notifications: notifications::Notifications,
+    pub(crate) media: crate::media::State,
+    pub(crate) osd: crate::osd::Osd,
     pub(crate) ext_data_control_state:
         smithay::wayland::selection::ext_data_control::DataControlState,
     pub(crate) wlr_data_control_state:
@@ -284,6 +287,8 @@ impl LingxiState {
             capture,
             clipboard,
             notifications: notifications::Notifications::default(),
+            media: crate::media::State::default(),
+            osd: crate::osd::Osd::default(),
             ext_data_control_state,
             wlr_data_control_state,
             xdg_shell_state,
@@ -933,6 +938,7 @@ impl LingxiState {
         self.outputs
             .collect(&self.display_handle, std::time::Instant::now());
         self.input_tick();
+        self.tick_media();
         self.sync_lock_outputs();
         self.poll_authentication();
         self.children.retain_mut(|child| match child.try_wait() {
@@ -1092,6 +1098,8 @@ impl LingxiState {
             .chain(self.native_lock.deadline())
             .chain(self.capture_cursor_deadline())
             .chain(self.notifications.store.deadline())
+            .chain(self.media.deadline())
+            .chain(self.osd.deadline())
             .min()
     }
 

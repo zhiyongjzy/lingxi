@@ -34,7 +34,8 @@ pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [-
        lingxi install [--config PATH] [--prefix PATH] [--dry-run]
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
-       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|show-desktop|screenshot
+       lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|show-desktop|screenshot|media
+Media commands: volume-up | volume-down | volume-mute | microphone-mute
 Screenshot options: --kind region|screen|window [--target ID] [--no-edit] [--cursor]
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
@@ -187,6 +188,11 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
             | "show-desktop"
             | "screenshot"
             | "notifications"
+            | "media"
+            | "volume-up"
+            | "volume-down"
+            | "volume-mute"
+            | "microphone-mute"
             | "dismiss-notifications"
             | "toggle-do-not-disturb" => {
                 if command.replace(arg).is_some() {
@@ -220,6 +226,31 @@ fn take_value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn media_ipc_commands_use_the_existing_socket_and_reject_extra_commands() {
+        for name in [
+            "media",
+            "volume-up",
+            "volume-down",
+            "volume-mute",
+            "microphone-mute",
+        ] {
+            let Command::Message(options) =
+                parse(args(&format!("msg --socket /tmp/lingxi-test.sock {name}"))).unwrap()
+            else {
+                panic!("expected IPC command")
+            };
+            assert_eq!(options.command, name);
+            assert_eq!(options.socket, PathBuf::from("/tmp/lingxi-test.sock"));
+            assert!(options.capture.is_none());
+        }
+        assert!(
+            parse(args(
+                "msg --socket /tmp/lingxi-test.sock volume-up volume-down"
+            ))
+            .is_err()
+        );
+    }
     fn args(s: &str) -> impl Iterator<Item = String> + '_ {
         s.split_whitespace().map(str::to_owned)
     }

@@ -11,6 +11,7 @@ pub mod cursor;
 pub(crate) mod decoration;
 pub mod elements;
 pub(crate) mod notifications;
+pub(crate) mod osd;
 pub mod scene;
 pub mod shaders;
 pub(crate) mod wallpaper;

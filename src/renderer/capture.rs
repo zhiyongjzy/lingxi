@@ -251,7 +251,6 @@ pub(crate) fn selection_elements(
         return None;
     }
     let mut elements = Vec::new();
-    crate::renderer::cursor::push_cursor(renderer, state, output, &mut elements);
     if let Some(bounds) = selection.toolbar_bounds() {
         for (index, bounds) in bounds.into_iter().enumerate() {
             let copying = matches!(

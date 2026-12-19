@@ -3,6 +3,7 @@
 use serde::Deserialize;
 pub mod lock;
 pub use lock::LockConfig;
+pub mod media;
 pub mod notifications;
 pub mod outputs;
 pub mod wallpaper;
@@ -30,6 +31,8 @@ pub struct LingxiConfig {
     pub clipboard: ClipboardConfig,
     #[serde(default)]
     pub notifications: notifications::NotificationsConfig,
+    #[serde(default)]
+    pub media: media::MediaConfig,
     #[serde(default)]
     pub wallpaper: wallpaper::WallpaperConfig,
     #[serde(default)]
@@ -195,6 +198,7 @@ impl Default for LingxiConfig {
             capture: CaptureConfig::default(),
             clipboard: ClipboardConfig::default(),
             notifications: notifications::NotificationsConfig::default(),
+            media: media::MediaConfig::default(),
             wallpaper: wallpaper::WallpaperConfig::default(),
             outputs: Vec::new(),
             clear_default_binds: false,
@@ -255,15 +259,10 @@ fn default_binds() -> Vec<KeyBind> {
     }
     add("Super+MouseLeft", "pointer-move", None);
     add("Super+MouseRight", "pointer-resize", None);
-    for (key, arg) in [
-        ("XF86AudioLowerVolume", "output-volume lower"),
-        ("XF86AudioRaiseVolume", "output-volume raise"),
-        ("XF86AudioMute", "output-volume mute-toggle"),
-        ("XF86MonBrightnessDown", "brightness lower"),
-        ("XF86MonBrightnessUp", "brightness raise"),
-    ] {
-        add(key, "exec", Some(&format!("swayosd-client {arg}")));
-    }
+    add("XF86AudioLowerVolume", "volume", Some("down"));
+    add("XF86AudioRaiseVolume", "volume", Some("up"));
+    add("XF86AudioMute", "volume", Some("mute-toggle"));
+    add("XF86AudioMicMute", "microphone-mute", None);
     binds
 }
 
@@ -319,6 +318,7 @@ fn key_name_to_keysym(name: &str) -> Option<u32> {
         "xf86audiolowervolume" => Some(0x1008ff11),
         "xf86audioraisevolume" => Some(0x1008ff13),
         "xf86audiomute" => Some(0x1008ff12),
+        "xf86audiomicmute" => Some(0x1008ffb2),
         "xf86monbrightnessdown" => Some(0x1008ff03),
         "xf86monbrightnessup" => Some(0x1008ff02),
         "return" | "enter" => Some(0xff0d),
@@ -489,6 +489,7 @@ impl LingxiConfig {
         }
         self.lock.validate()?;
         self.notifications.validate()?;
+        self.media.validate()?;
         if [
             self.animations.window_open_ms,
             self.animations.window_close_ms,

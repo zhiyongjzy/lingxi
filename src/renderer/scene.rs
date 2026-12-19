@@ -32,6 +32,7 @@ pub struct SceneCache {
     pub(crate) lock_id: Id,
     pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
     pub(crate) notifications: std::cell::RefCell<super::notifications::Cache>,
+    pub(crate) osd: std::cell::RefCell<super::osd::Cache>,
     pub(crate) decorations: std::cell::RefCell<super::decoration::Cache>,
     shadows: std::cell::RefCell<std::collections::HashMap<(WindowId, OutputId), ShadowCache>>,
 }
@@ -62,6 +63,7 @@ impl SceneCache {
             lock_id: Id::new(),
             native_lock: Default::default(),
             notifications: Default::default(),
+            osd: Default::default(),
             decorations: Default::default(),
             shadows: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
@@ -77,6 +79,7 @@ impl SceneCache {
         self.decorations.borrow_mut().retain_outputs(active);
         self.native_lock.borrow_mut().retain_outputs(active);
         self.notifications.borrow_mut().retain_outputs(active);
+        self.osd.borrow_mut().retain_outputs(active);
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
         self.shadows
             .borrow_mut()
@@ -101,11 +104,6 @@ pub fn build_scene(
     output: &Output,
     draw_cursor: bool,
 ) -> Vec<LingxiRenderElement> {
-    if !state.locked {
-        if let Some(elements) = super::capture::selection_elements(renderer, state, output) {
-            return elements;
-        }
-    }
     build_scene_for(
         renderer,
         shaders,
@@ -142,6 +140,44 @@ pub(crate) fn build_scene_content_for(
     build_scene_for(renderer, shaders, state, output, draw_cursor, purpose)
 }
 fn build_scene_for(
+    renderer: &mut GlesRenderer,
+    shaders: &Option<LingxiShaders>,
+    state: &LingxiState,
+    output: &Output,
+    draw_cursor: bool,
+    purpose: Purpose,
+) -> Vec<LingxiRenderElement> {
+    // Display-only system overlays share one path even when a lock or screenshot
+    // selection replaces the desktop. Capture purposes never contain an OSD.
+    let selection = if purpose == Purpose::Display && !state.locked {
+        super::capture::selection_elements(renderer, state, output)
+    } else {
+        None
+    };
+    let elements = selection.unwrap_or_else(|| {
+        build_scene_body(
+            renderer,
+            shaders,
+            state,
+            output,
+            draw_cursor && purpose != Purpose::Display,
+            purpose,
+        )
+    });
+    if purpose == Purpose::Display {
+        // Keep cursor > OSD > desktop/lock/selection in one display composition
+        // path. Cursor capture remains an explicit choice for capture purposes.
+        let mut overlays = Vec::new();
+        if draw_cursor && !state.locked {
+            super::cursor::push_cursor(renderer, state, output, &mut overlays);
+        }
+        super::osd::push(renderer, state, output, &mut overlays);
+        overlays.extend(elements);
+        return overlays;
+    }
+    elements
+}
+fn build_scene_body(
     renderer: &mut GlesRenderer,
     shaders: &Option<LingxiShaders>,
     state: &LingxiState,

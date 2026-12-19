@@ -33,6 +33,7 @@ pub(crate) enum PendingCommand {
     Lock,
     DismissNotifications,
     ToggleNotificationDnd,
+    Media(crate::media::Action),
     Screenshot {
         kind: String,
         target: Option<u64>,
@@ -506,6 +507,8 @@ impl Worker {
                             Ok(PendingCommand::ToggleNotificationDnd)
                         } else if request.command == "reload" {
                             Ok(PendingCommand::Reload(self.load()))
+                        } else if let Some(action) = crate::media::Action::ipc(&request.command) {
+                            Ok(PendingCommand::Media(action))
                         } else {
                             serde_json::from_value::<Query>(json!(request.command))
                                 .map(PendingCommand::Query)
@@ -813,6 +816,34 @@ mod tests {
         let mut response = String::new();
         stream.read_to_string(&mut response).unwrap();
         serde_json::from_str(&response).unwrap()
+    }
+    #[test]
+    fn media_transport_carries_only_builtin_actions_and_a_status_query() {
+        let mut trial = Trial::new(None);
+        for name in [
+            "volume-up",
+            "volume-down",
+            "volume-mute",
+            "microphone-mute",
+            "media",
+        ] {
+            let bytes = format!("{{\"version\":1,\"command\":\"{name}\"}}\n");
+            let client = trial.connect(bytes.as_bytes());
+            trial.pump_until(|trial| trial.pending.len() == 1);
+            let pending = trial.pending.pop().unwrap();
+            if name == "media" {
+                assert!(matches!(
+                    pending.command,
+                    PendingCommand::Query(Query::Media)
+                ));
+            } else {
+                assert!(
+                    matches!(pending.command,PendingCommand::Media(action) if Some(action)==crate::media::Action::ipc(name))
+                );
+            }
+            pending.reply.send(Ok(json!({"queued":name!="media"})));
+            assert_eq!(response(client)["ok"], true);
+        }
     }
     #[test]
     fn malformed_partial_and_versioned_socket_requests_are_independent() {

@@ -19,6 +19,7 @@ pub(crate) enum Query {
     FocusedWindow,
     Config,
     Notifications,
+    Media,
     Version,
 }
 pub(crate) enum Command {
@@ -98,7 +99,7 @@ impl crate::compositor::LingxiState {
         }
         let config = json!({"revision":self.control.revision,"path":self.config.source_path,
             "last_error":self.control.last_error,"output_error":self.control.output_error,"socket":self.control.socket,
-            "wallpaper":self.config.wallpaper,"notifications":self.config.notifications,
+            "wallpaper":self.config.wallpaper,"notifications":self.config.notifications,"media":self.config.media,
             "capture":{"trusted_executables":self.config.capture.trusted_executables,
                 "authorized_executables":self.config.capture.trusted_executables.iter()
                     .filter(|path|self.capture.policy.includes_path(std::path::Path::new(path)))
@@ -112,9 +113,10 @@ impl crate::compositor::LingxiState {
                 .unwrap_or(Value::Null),
             Query::Config => config,
             Query::Notifications => self.notification_snapshot(),
+            Query::Media => self.media_snapshot(),
             Query::Version => json!({"protocol":VERSION,"version":env!("CARGO_PKG_VERSION")}),
             Query::State => json!({"windows":windows,"workspaces":workspaces,"outputs":outputs,
-                "focused_window":focused,"active_workspace":self.active_workspace+1,"showing_desktop":self.showing_desktop(),"locked":self.locked,"lock":self.lock_snapshot(),"config":config,"clipboard":self.clipboard.snapshot(),"notifications":self.notification_snapshot(),
+                "focused_window":focused,"active_workspace":self.active_workspace+1,"showing_desktop":self.showing_desktop(),"locked":self.locked,"lock":self.lock_snapshot(),"config":config,"clipboard":self.clipboard.snapshot(),"notifications":self.notification_snapshot(),"media":self.media_snapshot(),
                 "capture":{"selecting":self.capture.selection.is_some(),"phase":self.capture.selection.as_ref().map(|s|s.phase.name()),"pending_screenshots":self.capture.pending.len(),"editors":self.capture.editor_pids.len(),"sessions":self.capture.protocol.sessions.len(),"pending_frames":self.capture.protocol.pending.len(),"dmabuf_device":self.capture.protocol.device,"dmabuf_formats":self.capture.protocol.formats.len(),"clipboard_image":self.clipboard.bytes("image/png").is_some()}}),
         }
     }

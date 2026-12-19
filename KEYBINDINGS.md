@@ -1,6 +1,6 @@
 # 默认键位与试用
 
-当前版本核对：2026-12-17。以下默认键位对应当前代码；个人绑定可覆盖普通默认项。
+当前版本核对：2026-12-19。以下默认键位对应当前代码；个人绑定可覆盖普通默认项。
 完整功能和验收范围见 [实现状态](docs/implementation-status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
 
 `Super` 通常是键盘上的 Windows 键。新版键位可以用
@@ -30,6 +30,8 @@
 | 锁屏 | Super+Alt+L；打开内置锁屏，Enter 提交密码 |
 | 区域截图 | Print；拖动后松手显示小工具栏，Ctrl+C 复制退出，E 标注，Esc / 右键取消 |
 | 当前窗口 / 当前屏幕截图 | Alt+Print / Ctrl+Print |
+| 音量增减 | XF86AudioRaiseVolume / XF86AudioLowerVolume，支持长按 |
+| 输出静音 / 麦克风静音 | XF86AudioMute / XF86AudioMicMute，每次按下切换一次 |
 
 调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
 关闭、启动应用和切换全屏/浮动只触发一次。
@@ -68,6 +70,10 @@ action = "unbind"
 可用动作是 `exec`、`close`、`quit`、`focus`、`move`、`mru`、`resize-mode`、
 `fullscreen`、`floating`、`show-desktop`、`workspace`、`movetoworkspace`、`lock`、`help`、
 `pointer-move`、`pointer-resize`、`screenshot`、`reload`。截图参数为 `region/screen/window`；`unbind` 仅用于删除默认项。
+音量使用 `action="volume"`，参数为 `up/down/mute-toggle`；麦克风静音使用
+`action="microphone-mute"`，不带参数。内置媒体动作不关闭应用菜单，不退出调整、截图
+或显示桌面模式，锁屏中也可用；通用 `exec` 不获得锁屏例外。Winit/headless 保留客户端的媒体键。
+音频服务、原生 OSD、IPC 和亮度范围见 [MEDIA.md](MEDIA.md)。
 `focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
 工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
 

@@ -35,6 +35,7 @@ pub(crate) struct RuntimeState {
     pub stats: RuntimeStats,
     pub(crate) control_server: Option<crate::control::ipc::Server>,
     pub(crate) notification_server: Option<crate::notifications::bus::Server>,
+    pub(crate) media_worker: Option<crate::media::worker::Worker>,
     pub(crate) virtual_outputs: Vec<VirtualOutput>,
     auth_watch: Option<crate::auth::process::Attempt>,
     auth_tokens: Vec<smithay::reexports::calloop::RegistrationToken>,
@@ -189,6 +190,9 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
                 crate::control::ipc::PendingCommand::ToggleNotificationDnd => {
                     Ok(data.runtime_parts().0.toggle_notification_dnd())
                 }
+                crate::control::ipc::PendingCommand::Media(action) => {
+                    data.runtime_parts().0.request_media(action)
+                }
                 crate::control::ipc::PendingCommand::Query(query) => {
                     let (state,_,_)=data.runtime_parts();
                     Ok(state.control_command(crate::control::Command::Query(query)))
@@ -246,6 +250,34 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
     state.control.trigger = Some(trigger);
     tracing::info!(socket=%server.path().display(),"Lingxi control IPC ready");
     runtime.control_server = Some(server);
+    Ok(())
+}
+
+/// Native backends alone may control the user's system audio. Nested/headless
+/// development compositors keep their clients' media keys and host audio intact.
+pub(crate) fn register_media<D: RuntimeData + 'static>(
+    handle: &LoopHandle<'static, D>,
+    data: &mut D,
+) -> Result<(), String> {
+    let (sender, channel) =
+        smithay::reexports::calloop::channel::sync_channel::<crate::media::Event>(1);
+    handle
+        .insert_source(channel, |event, _, data| {
+            let state = data.runtime_parts().0;
+            match event {
+                smithay::reexports::calloop::channel::Event::Msg(event) => {
+                    state.handle_media_event(event)
+                }
+                smithay::reexports::calloop::channel::Event::Closed => {
+                    state.media.unavailable("Media worker stopped".into())
+                }
+            }
+        })
+        .map_err(|error| error.to_string())?;
+    let (worker, control) = crate::media::worker::Worker::start(sender)?;
+    let (state, _, runtime) = data.runtime_parts();
+    state.media.control = Some(control);
+    runtime.media_worker = Some(worker);
     Ok(())
 }
 
