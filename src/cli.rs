@@ -20,6 +20,7 @@ pub struct Options {
     pub snapshot: Option<PathBuf>,
     pub render_node: PathBuf,
     pub size: (i32, i32),
+    pub greeter: Option<crate::login::Options>,
 }
 pub enum Command {
     Help,
@@ -27,6 +28,7 @@ pub enum Command {
     Authenticate,
     Install(crate::install::Command),
     Session(crate::session::Command),
+    Login(crate::login::appearance::Command),
     Run(Options),
     Message(crate::control::ipc::MessageOptions),
 }
@@ -42,7 +44,11 @@ Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --
 Headless uses a GPU render node and does not take over a monitor or TTY.
 Session commands: lingxi session install --config PATH [--portal-backend PATH] [--apply]
                   lingxi session start | check [--config PATH] [--json]
-                  lingxi session --help";
+                  lingxi session --help
+Login settings: lingxi login background image PATH | background solid '#RRGGBB'
+                lingxi login avatar set PATH | avatar reset
+Preview: lingxi --greeter-preview --winit [--appearance-dir PATH]
+The real --greeter mode requires its private system login-manager channel.";
 
 pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> {
     let collected: Vec<_> = args.into_iter().collect();
@@ -54,6 +60,9 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if collected.first().is_some_and(|arg| arg == "session") {
         return crate::session::parse(collected.into_iter().skip(1)).map(Command::Session);
+    }
+    if collected.first().is_some_and(|arg| arg == "login") {
+        return crate::login::appearance::parse(collected.into_iter().skip(1)).map(Command::Login);
     }
     if collected.first().is_some_and(|arg| arg == "msg") {
         return parse_message(collected.into_iter().skip(1));
@@ -69,11 +78,22 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
         snapshot: None,
         render_node: "/dev/dri/renderD128".into(),
         size: (1280, 720),
+        greeter: None,
     };
     let mut args = collected.into_iter();
     let mut headless_option = false;
+    let mut appearance = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--greeter" | "--greeter-preview" if options.greeter.is_none() => {
+                options.greeter = Some(crate::login::Options {
+                    preview: arg == "--greeter-preview",
+                    directory: None,
+                });
+            }
+            "--appearance-dir" if appearance.is_none() => {
+                appearance = Some(take_value(&mut args, &arg)?.into())
+            }
             "--help" | "-h" => return Ok(Command::Help),
             "--version" | "-V" => return Ok(Command::Version),
             "--winit" | "--drm" | "--headless" => {
@@ -135,6 +155,25 @@ pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, String> 
     }
     if options.backend == Backend::Headless {
         options.no_autostart = true;
+    }
+    if let Some(greeter) = &mut options.greeter {
+        if options.config.is_some()
+            || options.session
+            || options.check_config
+            || options.list_keybinds
+        {
+            return Err("Greeter role uses its own login configuration and services".into());
+        }
+        if appearance.is_some() && !greeter.preview {
+            return Err("--appearance-dir is only available in greeter previews".into());
+        }
+        if options.backend == Backend::Headless && !greeter.preview {
+            return Err("Headless greeter previews cannot authenticate".into());
+        }
+        greeter.directory = appearance;
+        options.no_autostart = true;
+    } else if appearance.is_some() {
+        return Err("--appearance-dir requires --greeter-preview".into());
     }
     Ok(Command::Run(options))
 }
@@ -293,5 +332,25 @@ mod tests {
         assert!(o.no_autostart);
         assert_eq!(o.size, (1920, 1080));
         assert_eq!(o.exit_after, Some(Duration::from_secs(2)));
+    }
+    #[test]
+    fn greeter_cannot_export_a_desktop_or_authenticate_in_headless_previews() {
+        for invalid in [
+            "--greeter --drm --session",
+            "--greeter --config /tmp/lingxi.toml",
+            "--greeter --headless",
+            "--appearance-dir /tmp/test",
+            "--greeter --appearance-dir /tmp/test",
+        ] {
+            assert!(parse(args(invalid)).is_err(), "{invalid}");
+        }
+        let Command::Run(options) = parse(args(
+            "--greeter-preview --headless --size 1920x1080 --exit-after 1",
+        ))
+        .unwrap() else {
+            panic!("expected preview");
+        };
+        assert!(options.no_autostart);
+        assert!(options.greeter.unwrap().preview);
     }
 }

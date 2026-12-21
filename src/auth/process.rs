@@ -43,51 +43,8 @@ pub(crate) struct Attempt {
     pub serial: u64,
 }
 
-/// Secret buffers are not Debug/Clone and are erased on every exit path.
-pub(crate) struct Password(pub(super) String);
-impl Default for Password {
-    fn default() -> Self {
-        // Keep one allocation while typing: growing a String could leave secret
-        // prefixes in freed allocations that its final Drop cannot erase.
-        Self(String::with_capacity(MAX_PASSWORD))
-    }
-}
-impl Password {
-    #[cfg(test)]
-    pub(crate) fn test_value(&self) -> &str {
-        &self.0
-    }
-    pub fn len(&self) -> usize {
-        self.0.chars().count()
-    }
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-    pub fn push(&mut self, ch: char) {
-        if !ch.is_control() && self.0.len() + ch.len_utf8() <= MAX_PASSWORD {
-            self.0.push(ch);
-        }
-    }
-    pub fn pop(&mut self) {
-        if let Some((offset, _)) = self.0.char_indices().last() {
-            // SAFETY: the exclusively owned initialized suffix is overwritten before truncation.
-            unsafe {
-                for byte in &mut self.0.as_mut_vec()[offset..] {
-                    std::ptr::write_volatile(byte, 0);
-                }
-            }
-            self.0.truncate(offset);
-        }
-    }
-    pub fn clear(&mut self) {
-        super::erase_password(&mut self.0);
-    }
-}
-impl Drop for Password {
-    fn drop(&mut self) {
-        self.clear();
-    }
-}
+/// Shared secret editing/erasure used by both lock and login presentation.
+pub(crate) type Password = lingxi_login_protocol::Secret;
 struct Packet(Vec<u8>);
 impl Drop for Packet {
     fn drop(&mut self) {
@@ -106,17 +63,20 @@ fn valid_service(service: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 fn request(attempt: Attempt, service: &str, password: &Password) -> io::Result<Packet> {
-    if !valid_service(service) || password.0.len() > MAX_PASSWORD || password.0.contains('\0') {
+    if !valid_service(service)
+        || password.bytes().len() > MAX_PASSWORD
+        || password.text().contains('\0')
+    {
         return Err(io::Error::other("invalid authentication request"));
     }
-    let mut bytes = Vec::with_capacity(28 + service.len() + password.0.len());
+    let mut bytes = Vec::with_capacity(28 + service.len() + password.bytes().len());
     bytes.extend_from_slice(REQUEST);
     bytes.extend_from_slice(&attempt.epoch.to_le_bytes());
     bytes.extend_from_slice(&attempt.serial.to_le_bytes());
     bytes.extend_from_slice(&(service.len() as u16).to_le_bytes());
-    bytes.extend_from_slice(&(password.0.len() as u16).to_le_bytes());
+    bytes.extend_from_slice(&(password.bytes().len() as u16).to_le_bytes());
     bytes.extend_from_slice(service.as_bytes());
-    bytes.extend_from_slice(password.0.as_bytes());
+    bytes.extend_from_slice(password.bytes());
     Ok(Packet(bytes))
 }
 fn receive(mut input: impl Read) -> io::Result<(Attempt, String, Password)> {
@@ -141,7 +101,7 @@ fn receive(mut input: impl Read) -> io::Result<(Attempt, String, Password)> {
     if value.contains('\0') {
         return Err(io::Error::other("invalid password encoding"));
     }
-    let password = Password(value.to_owned());
+    let password = Password::from_text(value).map_err(io::Error::other)?;
     let mut tail = [0];
     if input.read(&mut tail)? != 0 {
         return Err(io::Error::other("unexpected authentication data"));
@@ -188,7 +148,7 @@ fn run_worker_with(
     authenticate: impl FnOnce(&str, &str) -> Outcome,
 ) -> io::Result<()> {
     let (attempt, service, mut password) = receive(input)?;
-    let outcome = authenticate(&password.0, &service);
+    let outcome = authenticate(password.text(), &service);
     password.clear();
     output.write_all(&reply(attempt, outcome))?;
     output.flush()
@@ -397,7 +357,7 @@ fn fixture_command(
         command,
         attempt,
         "lingxi-test",
-        Password("test-only-password".into()),
+        Password::from_text("test-only-password").unwrap(),
         timeout,
         true,
     )
@@ -449,7 +409,7 @@ mod tests {
             _ => {
                 let outcome = if behavior == "pam" {
                     super::super::authenticate_fixture(
-                        &password.0,
+                        password.text(),
                         &service,
                         &PathBuf::from(std::env::var("LINGXI_TEST_PAM_DIR").unwrap()),
                     )
@@ -530,29 +490,29 @@ mod tests {
             epoch: 1,
             serial: 2,
         };
-        assert!(request(attempt, "../login", &Password("x".into())).is_err());
-        let packet = request(attempt, "login", &Password("test-only".into())).unwrap();
+        assert!(request(attempt, "../login", &Password::from_text("x").unwrap()).is_err());
+        let packet = request(attempt, "login", &Password::from_text("test-only").unwrap()).unwrap();
         assert!(receive(&packet.0[..packet.0.len() - 1]).is_err());
         let (_, service, password) = receive(&packet.0[..]).unwrap();
         assert_eq!(service, "login");
-        assert_eq!(password.0, "test-only");
+        assert_eq!(password.text(), "test-only");
     }
     #[test]
     fn password_editing_preserves_utf8_and_erases_removed_suffix() {
         let mut password = Password::default();
-        let allocation = password.0.as_ptr();
+        let allocation = password.bytes().as_ptr();
         password.push('a');
         password.push('中');
         password.pop();
-        assert_eq!(password.0, "a");
+        assert_eq!(password.text(), "a");
         password.clear();
         assert!(password.is_empty());
         for _ in 0..MAX_PASSWORD {
             password.push('a');
         }
         password.push('b');
-        assert_eq!(password.0.len(), MAX_PASSWORD);
-        assert_eq!(password.0.as_ptr(), allocation);
+        assert_eq!(password.bytes().len(), MAX_PASSWORD);
+        assert_eq!(password.bytes().as_ptr(), allocation);
     }
     struct PamDirectory(PathBuf);
     impl Drop for PamDirectory {

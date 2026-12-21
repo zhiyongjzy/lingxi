@@ -3,7 +3,7 @@
 这份文档描述已实现的结构。Lingxi 使用 Smithay 处理 Wayland 协议、输入和图形设备接口；
 工作区、布局、动画、焦点和场景策略由本项目实现，没有移植 niri 的实现。
 
-核对日期：2026-12-18；原生通知基于 main `d8860b2`。功能范围与实机验收状态见
+核对日期：2026-12-21；系统登录、原生媒体与通知已接入。功能范围与实机验收状态见
 [实现状态](docs/implementation-status.md)。这里描述代码结构，不把已实现入口等同于全场景验收。
 
 ```mermaid
@@ -44,6 +44,20 @@ flowchart TD
     Notifications --> Cards[共享逻辑布局 / 缓存的原生卡片]
     Cards --> Scene
 ```
+
+## 系统登录与运行角色
+
+`crates/lingxi-login` 只处理系统配置、私有 IPC、进程与 PAM session，不依赖字体、图片或 GPU。
+低权限 `lingxi --greeter` 使用独立 `Greeter` 状态；三个后端共享设备/绘制基础，以启动时
+确定的角色控制服务和输入。greeter 不复用 `locked` 来创建会话，不发布公开 socket，
+不启动应用、通知、媒体、Portal 或飞白。共享文本/绘制位于 `src/ui`，密码编辑/擦除位于
+无图形依赖的协议组件；锁屏与登录各自管理认证。
+
+用户认证 worker 等待 greeter worker 完整退出后才建立真实 user 会话。用户启动器通过
+`src/session/owner.rs` 在服务启动前创建单元的临时归属标记；root 保存 UID、session ID、
+owner 和就绪后的 InvocationID，正常退出和异常恢复只清理所属实例，不终止同用户的 SSH。
+外观导入由普通用户完成，受控资源目录供 greeter 读取；系统管理器不解析图片。
+完整流程、安装与真实验收见 [系统登录](LOGIN.md)。
 
 ## 窗口身份与生命周期
 

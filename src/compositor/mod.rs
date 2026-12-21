@@ -120,6 +120,7 @@ pub struct LingxiState {
     pub locked: bool,
     pub(crate) lock_outputs: lock_outputs::LockOutputs,
     pub(crate) native_lock: native_lock::NativeLock,
+    pub(crate) greeter: Option<crate::login::Greeter>,
 
     // === 核心状态 ===
     pub space: Space<Window>,
@@ -316,6 +317,7 @@ impl LingxiState {
             locked: false,
             lock_outputs: lock_outputs::LockOutputs::new(),
             native_lock: native_lock::NativeLock::default(),
+            greeter: None,
             space: Space::default(),
             outputs: outputs::OutputRegistry::default(),
             focused_output: None,
@@ -934,9 +936,16 @@ impl LingxiState {
     /// winit 与 drm 两个后端主循环共用, 避免重复 (架构 F).
     /// 注: dispatch_clients/flush 与 event_loop.dispatch 的顺序两后端刻意不同, 不在此统一.
     pub fn pre_render_tick(&mut self) {
-        self.wallpapers.poll();
+        if self.wallpapers.poll() {
+            self.mark_dirty();
+        }
         self.outputs
             .collect(&self.display_handle, std::time::Instant::now());
+        if self.greeter.is_some() {
+            self.tick_greeter();
+            self.tick_cursor();
+            return;
+        }
         self.input_tick();
         self.tick_media();
         self.sync_lock_outputs();
@@ -1096,6 +1105,7 @@ impl LingxiState {
             .chain(self.controls.notice.as_ref().map(|(_, deadline)| *deadline))
             .chain(self.outputs.deadline())
             .chain(self.native_lock.deadline())
+            .chain(self.greeter.as_ref().map(|g| g.deadline()))
             .chain(self.capture_cursor_deadline())
             .chain(self.notifications.store.deadline())
             .chain(self.media.deadline())

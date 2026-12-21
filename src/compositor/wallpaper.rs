@@ -34,8 +34,14 @@ pub(crate) struct Wallpapers {
     generation: u64,
     /// Explicit reload retries GPU failures even if the file is unchanged.
     pub retry_epoch: u64,
+    solid_fallback: bool,
 }
 impl Wallpapers {
+    /// Login presentation discards displaced images and uses its configured
+    /// solid fallback; desktop wallpaper retains its previous successful image.
+    pub(crate) fn use_solid_fallback(&mut self) {
+        self.solid_fallback = true;
+    }
     pub fn configure(
         &mut self,
         desired: Vec<(OutputId, WallpaperConfig)>,
@@ -54,6 +60,9 @@ impl Wallpapers {
                 upload_error: None,
             });
             if entry.style != style {
+                if self.solid_fallback && entry.style.image_path() != style.image_path() {
+                    entry.active = None;
+                }
                 entry.commit += 1;
                 entry.style = style;
                 entry.upload_error = None;
@@ -125,7 +134,8 @@ impl Wallpapers {
             );
         }
     }
-    pub fn poll(&mut self) {
+    pub fn poll(&mut self) -> bool {
+        let mut changed = false;
         if let Some(worker) = &self.worker {
             for (path, ready) in worker.drain() {
                 if let Some(asset) = self
@@ -141,11 +151,24 @@ impl Wallpapers {
                             tracing::warn!(path = %path.display(), %error, "Wallpaper load failed");
                             asset.error = Some(error);
                             asset.loading = false;
+                            if self.solid_fallback {
+                                for binding in self
+                                    .bindings
+                                    .values_mut()
+                                    .filter(|b| b.style.image_path() == Some(&path))
+                                {
+                                    if binding.active.take().is_some() {
+                                        binding.commit += 1;
+                                        changed = true;
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         }
+        changed
     }
     /// Active images come first so context recovery preserves existing content.
     pub fn images(&self) -> Vec<Arc<DecodedWallpaper>> {
@@ -193,6 +216,10 @@ impl Wallpapers {
                 }
                 Err(error) => {
                     asset.error = Some(format!("GPU upload failed: {error}"));
+                    if self.solid_fallback && binding.active.take().is_some() {
+                        binding.commit += 1;
+                        changed = true;
+                    }
                 }
             }
         }

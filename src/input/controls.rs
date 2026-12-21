@@ -187,6 +187,9 @@ impl LingxiState {
     /// Called on seat pause. Releases still update XKB without reaching a client.
     pub(crate) fn suspend_shortcuts(&mut self) {
         self.input_paused = true;
+        if let Some(greeter) = &mut self.greeter {
+            greeter.cancel();
+        }
         self.cancel_media();
         self.notifications
             .retired_buttons

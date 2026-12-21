@@ -1758,6 +1758,7 @@ dependencies = [
  "image",
  "libc",
  "lingxi-image",
+ "lingxi-login-protocol",
  "pam-sys",
  "serde",
  "serde_json",
@@ -1786,6 +1787,29 @@ dependencies = [
  "serde",
  "serde_json",
  "tiny-skia",
+]
+
+[[package]]
+name = "lingxi-login"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "lingxi-login-protocol",
+ "pam-sys",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
+ "zbus",
+]
+
+[[package]]
+name = "lingxi-login-protocol"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
+ "toml 0.8.23",
 ]
 
 [[package]]

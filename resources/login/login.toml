@@ -1,0 +1,12 @@
+# Installed as /etc/lingxi/login.toml, owned and writable only by root.
+# Replace this account at installation. No automatic login.
+user = "jzy"
+greeter_user = "lingxi-greeter"
+pam_service = "lingxi-login"
+greeter_pam_service = "lingxi-greeter"
+seat = "seat0"
+vt = 7
+executable = "/usr/local/libexec/lingxi/lingxi"
+appearance_root = "/var/lib/lingxi-login/appearance"
+keyboard_layout = "us"
+auth_timeout_seconds = 120

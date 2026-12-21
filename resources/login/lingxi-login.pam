@@ -1,0 +1,4 @@
+# Use the distribution's existing local-login policy, including pam_systemd.
+auth     include login
+account  include login
+session  include login

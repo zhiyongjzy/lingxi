@@ -1,4 +1,4 @@
-# 灵犀（Lingxi）
+# 灵犀
 
 灵犀是用 Rust 开发的 Wayland 合成器，使用 Smithay 处理协议、输入和图形设备接口，
 自主实现窗口管理、布局、工作区、焦点和桌面交互。项目保持独立，没有移植 niri 的实现。
@@ -19,6 +19,7 @@
 - 原生标准 D-Bus 通知、中文卡片、点击动作与悬停暂停；多屏迁移、内存历史、勿扰和共享过滤。
 - 原生音量/麦克风静音键与瞬时 OSD；有界后台控制、长按调节和实际状态反馈。
 - 标准 ext 捕获协议及 Portal/PipeWire 整屏/单窗口共享；标准用户会话服务、一次性安装与运行状态检查。
+- 自研系统登录管理器与原生登录界面，可换壁纸/纯色/头像；独立 TTY 和冷启动验收后再启用开机入口。
 
 当前不提供 XWayland、最小化、系统窗口菜单、自动空闲锁屏/熄屏。
 圆角、阴影和位置动画已有；背景模糊、客户内容尺寸插值与关闭快照动画尚未完成。
@@ -27,8 +28,8 @@
 ## 构建与启动
 
 在已有编译环境中使用普通 Cargo。Smithay 直接来自 crates.io 0.7，由 Cargo.lock 固定，
-不需要维护补丁、fork 或 vendored 源码。构建产出 `lingxi` 和 `lingxi-screenshot`，
-二者应放在同一目录；截图客户端使用 eframe/egui 的 Wayland/GLES 后端。
+不需要维护补丁、fork 或 vendored 源码。构建产出 `lingxi`、`lingxi-screenshot` 和独立系统组件 `lingxi-login`；前两者
+应放在同一目录；截图客户端使用 eframe/egui 的 Wayland/GLES 后端。
 
 ```sh
 cargo build --workspace --release --locked
@@ -61,7 +62,8 @@ cd /home/jzy/code/lingxi
 ```
 
 `--headless` 使用 GPU render node，可以限时运行并导出画面，不接管物理显示器或 TTY。
-各后端参数见 `lingxi --help`。当前没有安装显示管理器的灵犀会话入口；公司笔记本部署等待最终确认。
+各后端参数见 `lingxi --help`。自研登录组件的预览、系统安装与开机验收见
+[系统登录](LOGIN.md)。安装不会启用开机登录；公司笔记本部署等待最终确认。
 
 ## 常用键位
 
@@ -145,7 +147,8 @@ python3 scripts/clipboard-smoke.py --binary target/release/lingxi \
 ```
 
 GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔离脚本不验证真实用户密码、
-物理多屏或挂起恢复。下一步优先验收标准会话中的真实会议共享，并进行恢复与长期日常使用验收；
+物理多屏或挂起恢复。下一步优先验收原生系统登录、物理恢复与长期日常使用；标准入口与基本会议共享已有用户反馈，
+组合共享场景继续验收；
 自动空闲功能、XWayland 和额外视觉效果后置，详见 [稳定化计划](STABILIZATION.md)。
 
 ## 文档导航
@@ -156,6 +159,7 @@ GPU/应用测试需要对应设备和程序，产物目录应尚不存在。隔�
 | 窗口、菜单、输入法 | [窗口行为](WINDOW-BEHAVIOR.md)、[光标与菜单](CURSOR-POPUPS.md)、[对话框](DIALOG-MENU.md)、[飞白](INPUT-METHOD.md) |
 | 多屏、配置、GPU、会话 | [多屏](MULTI-OUTPUT.md)、[输出生命周期](OUTPUTS.md)、[配置](RUNTIME-CONFIG.md)、[GPU](GPU.md)、[运行时](RUNTIME.md)、[会话](SESSION-ENV.md) |
 | 截图、共享、剪贴板、锁屏 | [截图交互](CAPTURE-UX.md)、[捕获与共享](CAPTURE.md)、[剪贴板](CLIPBOARD.md)、[锁屏](NATIVE-LOCK.md) |
+| 系统登录 | [原生登录界面、外观、安装与验收](LOGIN.md) |
 | 原生通知 | [通知协议、交互和验证](NOTIFICATIONS.md) |
 | 壁纸和显示桌面 | [壁纸](docs/native-wallpaper.md)、[显示桌面](docs/show-desktop.md) |
 | 标准会话、Portal 和共享诊断 | [会话服务](docs/session-services.md) |

@@ -173,6 +173,9 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
     handle: &LoopHandle<'static, D>,
     data: &mut D,
 ) -> io::Result<()> {
+    if data.runtime_parts().0.greeter.is_some() {
+        return register_greeter(handle, data);
+    }
     use smithay::reexports::calloop::channel::{Event, channel};
     let (sender, channel) = channel::<crate::control::ipc::Pending>();
     handle.insert_source(channel,|event,_,data| {
@@ -253,12 +256,50 @@ pub(crate) fn register_control<D: RuntimeData + 'static>(
     Ok(())
 }
 
+fn register_greeter<D: RuntimeData + 'static>(
+    handle: &LoopHandle<'static, D>,
+    data: &mut D,
+) -> io::Result<()> {
+    let Some(fd) = data
+        .runtime_parts()
+        .0
+        .greeter
+        .as_ref()
+        .and_then(|g| g.event_fd())
+    else {
+        return Ok(());
+    };
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 10) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(copy) };
+    handle
+        .insert_source(
+            Generic::new(fd, Interest::READ, Mode::Level),
+            |_, _, data| {
+                let state = data.runtime_parts().0;
+                state.tick_greeter();
+                Ok(if state.shutdown_requested {
+                    PostAction::Remove
+                } else {
+                    PostAction::Continue
+                })
+            },
+        )
+        .map_err(|e| io::Error::other(e.to_string()))?;
+    Ok(())
+}
+
 /// Native backends alone may control the user's system audio. Nested/headless
 /// development compositors keep their clients' media keys and host audio intact.
 pub(crate) fn register_media<D: RuntimeData + 'static>(
     handle: &LoopHandle<'static, D>,
     data: &mut D,
 ) -> Result<(), String> {
+    if data.runtime_parts().0.greeter.is_some() {
+        return Ok(());
+    }
     let (sender, channel) =
         smithay::reexports::calloop::channel::sync_channel::<crate::media::Event>(1);
     handle
@@ -287,6 +328,9 @@ pub(crate) fn register_notifications<D: RuntimeData + 'static>(
     handle: &LoopHandle<'static, D>,
     data: &mut D,
 ) -> Result<(), String> {
+    if data.runtime_parts().0.greeter.is_some() {
+        return Ok(());
+    }
     if !data.runtime_parts().0.config.notifications.enabled {
         return Ok(());
     }
@@ -468,6 +512,9 @@ pub fn accept_client(
     display: &Display<LingxiState>,
     stream: std::os::unix::net::UnixStream,
 ) {
+    if state.greeter.is_some() {
+        return;
+    }
     let trusted_input_method = state.input_method_policy.authorizes(&stream);
     let trusted_capture = state.capture.policy.authorizes(&stream);
     let trusted_clipboard = !state.locked && state.clipboard.policy.authorizes(&stream);

@@ -39,6 +39,20 @@ impl TextEngine {
         color: [u8; 4],
         bold: bool,
     ) {
+        self.draw_aligned(target, text, rect, size, line_height, color, bold, None);
+    }
+
+    pub fn draw_aligned(
+        &mut self,
+        target: &mut Pixmap,
+        text: &str,
+        rect: (i32, i32, i32, i32),
+        size: f32,
+        line_height: f32,
+        color: [u8; 4],
+        bold: bool,
+        align: Option<cosmic_text::Align>,
+    ) {
         let (x, y, w, h) = rect;
         if w <= 0 || h <= 0 || text.is_empty() {
             return;
@@ -52,7 +66,7 @@ impl TextEngine {
         } else {
             Weight::NORMAL
         });
-        buffer.set_text(text, &attrs, Shaping::Advanced, None);
+        buffer.set_text(text, &attrs, Shaping::Advanced, align);
         let tw = target.width() as i32;
         let th = target.height() as i32;
         buffer.draw(

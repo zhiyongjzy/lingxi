@@ -19,12 +19,14 @@ pub(crate) mod control;
 pub mod input;
 pub(crate) mod install;
 pub mod layout;
+pub(crate) mod login;
 pub mod media;
 pub(crate) mod notifications;
 pub(crate) mod osd;
 pub mod renderer;
 pub(crate) mod security;
 pub(crate) mod session;
+pub(crate) mod ui;
 
 use tracing::info;
 
@@ -66,6 +68,13 @@ fn main() {
             }
             return;
         }
+        Ok(cli::Command::Login(command)) => {
+            if let Err(error) = login::appearance::run(command) {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+            return;
+        }
         Err(error) => {
             eprintln!("{error}");
             std::process::exit(2);
@@ -78,7 +87,9 @@ fn main() {
                 .unwrap_or_else(|_| "lingxi=info,smithay=warn".parse().unwrap()),
         )
         .init();
-    let mut config = if let Some(path) = &options.config {
+    let mut config = if options.greeter.is_some() {
+        config::LingxiConfig::default()
+    } else if let Some(path) = &options.config {
         config::LingxiConfig::load_path(path).unwrap_or_else(|error| {
             eprintln!("{error}");
             std::process::exit(2);
@@ -136,8 +147,12 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        cli::Backend::Winit => backend::winit_backend::run(config),
-        cli::Backend::Drm => backend::drm_backend::run(config, options.session),
+        cli::Backend::Winit => {
+            backend::winit_backend::run_with_role(config, options.greeter.as_ref())
+        }
+        cli::Backend::Drm => {
+            backend::drm_backend::run_with_role(config, options.session, options.greeter.as_ref())
+        }
         cli::Backend::Auto => unreachable!(),
     }
 }

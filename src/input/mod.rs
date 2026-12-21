@@ -277,6 +277,23 @@ impl LingxiState {
                 self.controls.pointer_pressed.remove(&button.button_code());
             }
         }
+        if self.greeter.is_some() {
+            self.needs_render = true;
+            match event {
+                InputEvent::Keyboard { event } => self.handle_keyboard::<B>(event),
+                InputEvent::PointerMotion { event } => {
+                    self.handle_pointer_motion_relative::<B>(event)
+                }
+                InputEvent::PointerMotionAbsolute { event } => {
+                    self.handle_pointer_motion_absolute::<B>(event)
+                }
+                InputEvent::PointerButton { event } if event.button_code() == 0x110 => {
+                    self.greeter_button(event.state() == ButtonState::Pressed)
+                }
+                _ => (),
+            }
+            return;
+        }
         self.capture.serial = self.capture.serial.wrapping_add(1);
         if !self.locked {
             self.refresh_input_method();
@@ -343,6 +360,36 @@ impl LingxiState {
             false
         };
 
+        if self.greeter.is_some() {
+            if let Some(keyboard) = self.seat.get_keyboard() {
+                let ((sym, mods, vt), _) = keyboard.input_intercept::<_, _>(
+                    self,
+                    keycode,
+                    press_state,
+                    |state, mods, keysym| {
+                        (
+                            keysym.modified_sym(),
+                            *mods,
+                            state.native_session.target(mods, &keysym),
+                        )
+                    },
+                );
+                if let Some(vt) = vt {
+                    if fresh {
+                        self.native_session.request(vt);
+                    }
+                } else if press_state == KeyState::Pressed && !mods.logo && !mods.alt {
+                    self.greeter.as_mut().unwrap().key(
+                        sym.raw(),
+                        sym.key_char(),
+                        mods.ctrl,
+                        mods.shift,
+                    );
+                }
+            }
+            self.mark_dirty();
+            return;
+        }
         if self.locked {
             if press_state == KeyState::Released
                 && self
@@ -706,6 +753,9 @@ impl LingxiState {
 
     /// Spawn into this compositor's socket without mutating the parent environment.
     pub fn spawn_command(&mut self, cmd: &str) {
+        if self.greeter.is_some() {
+            return;
+        }
         if cmd.trim().is_empty() {
             return;
         }
@@ -820,6 +870,9 @@ impl LingxiState {
         time: u32,
     ) {
         self.pointer_location = pos;
+        if self.greeter.is_some() {
+            return;
+        }
         self.refresh_notifications();
         if self.controls.mode == Mode::Capture {
             self.capture_pointer(None);

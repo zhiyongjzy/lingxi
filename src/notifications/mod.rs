@@ -1,7 +1,7 @@
 //! Notification lifecycle. The compositor owns this model; I/O never mutates it.
 pub(crate) mod bus;
 mod image;
-pub(crate) mod text;
+pub(crate) use crate::ui::text;
 
 use crate::{compositor::outputs::OutputId, config::notifications::NotificationsConfig};
 use serde::Serialize;

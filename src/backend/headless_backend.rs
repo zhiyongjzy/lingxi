@@ -44,6 +44,9 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     let mut event_loop: EventLoop<CompositorData> = EventLoop::try_new()?;
     let display = Display::<LingxiState>::new()?;
     let mut state = LingxiState::new(&display, event_loop.get_signal(), config);
+    state
+        .set_greeter(options.greeter.as_ref())
+        .map_err(std::io::Error::other)?;
     runtime::register_display(&event_loop.handle(), &display)?;
     let output = Output::new(
         "lingxi-headless".into(),
@@ -68,24 +71,24 @@ pub fn run(config: LingxiConfig, options: &Options) -> Result<(), Box<dyn Error>
     state.reconcile_outputs(vec![("headless".into(), output.clone())]);
     super::dmabuf::DmabufCapabilities::for_renderer(&renderer, Some(gpu_node))
         .register(&mut state, &display.handle())?;
-    let socket = ListeningSocketSource::new_auto()?;
-    let name = socket.socket_name().to_os_string();
-    state.wayland_socket = Some(name.clone());
-    event_loop
-        .handle()
-        .insert_source(socket, |stream, _, data| {
-            accept_client(&data.state, &data.display, stream);
-        })?;
-    // Machine-readable readiness goes to stdout; diagnostic logs use stderr.
-    println!("LINGXI_WAYLAND_DISPLAY={}", name.to_string_lossy());
-    std::io::stdout().flush()?;
+    if state.greeter.is_none() {
+        let socket = ListeningSocketSource::new_auto()?;
+        let name = socket.socket_name().to_os_string();
+        state.wayland_socket = Some(name.clone());
+        event_loop
+            .handle()
+            .insert_source(socket, |stream, _, data| {
+                accept_client(&data.state, &data.display, stream);
+            })?;
+        println!("LINGXI_WAYLAND_DISPLAY={}", name.to_string_lossy());
+        std::io::stdout().flush()?;
+    }
     let mut data = CompositorData::new(state, display);
     runtime::initialize_virtual_outputs(&mut data).map_err(std::io::Error::other)?;
     runtime::register_control(&event_loop.handle(), &mut data)?;
-    println!(
-        "LINGXI_SOCKET={}",
-        data.state.control.socket.as_ref().unwrap().display()
-    );
+    if let Some(socket) = &data.state.control.socket {
+        println!("LINGXI_SOCKET={}", socket.display());
+    }
     std::io::stdout().flush()?;
     let mut tracker = OutputDamageTracker::from_output(&output);
     let started = Instant::now();

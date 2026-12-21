@@ -119,3 +119,25 @@ fn color_only_configuration_starts_no_worker() {
     );
     assert!(state.worker.is_none());
 }
+
+#[test]
+fn login_policy_discards_failed_images_and_keeps_a_real_solid_fallback() {
+    let files = Samples::new();
+    let good = files.png("login-good.png", [80, 140, 200, 255]);
+    let event_loop = smithay::reexports::calloop::EventLoop::<()>::try_new().unwrap();
+    let wake = event_loop.get_signal();
+    let mut state = Wallpapers::default();
+    state.use_solid_fallback();
+    state.configure(vec![(OutputId(1), style(&good))], false, &wake);
+    settle(&mut state, Ok(()));
+    assert!(state.bindings[&OutputId(1)].active.is_some());
+    std::fs::write(&good, b"broken image").unwrap();
+    state.configure(vec![(OutputId(1), style(&good))], true, &wake);
+    settle(&mut state, Ok(()));
+    assert!(state.bindings[&OutputId(1)].active.is_none());
+    let valid = files.png("login-valid.png", [200, 90, 40, 255]);
+    state.configure(vec![(OutputId(1), style(&valid))], true, &wake);
+    settle(&mut state, Err("upload failed".into()));
+    assert!(state.bindings[&OutputId(1)].active.is_none());
+    assert!(state.snapshot(OutputId(1))["last_error"].is_string());
+}

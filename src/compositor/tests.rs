@@ -16,6 +16,8 @@ mod desktop_view;
 mod firefox;
 #[path = "foreign_dialog_tests.rs"]
 mod foreign_dialog;
+#[path = "greeter_scene_tests.rs"]
+mod greeter_scene;
 #[path = "media_tests.rs"]
 mod media_controls;
 #[path = "multi_output_tests.rs"]
@@ -155,7 +157,7 @@ fn locked_key_releases_update_modifiers_and_pointer_cannot_focus() {
     key(&mut h, 42, false); // Left Shift
     key(&mut h, 30, true);
     key(&mut h, 30, false); // A
-    assert_eq!(h.state.native_lock.password.test_value(), "a");
+    assert_eq!(h.state.native_lock.password.text(), "a");
     assert!(!h.state.seat.get_keyboard().unwrap().modifier_state().shift);
     use smithay::backend::input::{ButtonState, InputEvent};
     h.state

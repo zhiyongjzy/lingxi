@@ -148,7 +148,7 @@ fn locked_native_tty_controls_keep_the_lock_and_password_isolation() {
     h.confirm_lock_outputs();
     key(&mut h, 30, true);
     key(&mut h, 30, false);
-    let password = h.state.native_lock.password.test_value().to_owned();
+    let password = h.state.native_lock.password.text().to_owned();
     ctrl_alt(&mut h, true);
     key(&mut h, 61, true);
     assert_eq!(h.state.native_session.take_request(), Some(3));
@@ -157,7 +157,7 @@ fn locked_native_tty_controls_keep_the_lock_and_password_isolation() {
     key(&mut h, 61, false);
     ctrl_alt(&mut h, false);
     assert!(h.state.locked);
-    assert_eq!(h.state.native_lock.password.test_value(), password);
+    assert_eq!(h.state.native_lock.password.text(), password);
     assert!(!h.state.native_lock.busy());
     h.request(Request::Sync);
     assert!(h.events.lock().unwrap().keys.is_empty());

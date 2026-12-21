@@ -1,0 +1,24 @@
+[Unit]
+Description=灵犀登录管理器
+Documentation=https://github.com/zhiyongjzy/lingxi
+After=systemd-logind.service systemd-user-sessions.service
+Wants=systemd-logind.service
+Conflicts=getty@tty7.service
+Before=graphical.target
+
+[Service]
+ExecStart=/usr/local/sbin/lingxi-login --config /etc/lingxi/login.toml
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=lingxi-login
+RuntimeDirectoryMode=0700
+RuntimeDirectoryPreserve=restart
+KillMode=mixed
+TimeoutStopSec=45
+LimitCORE=0
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=graphical.target
+Alias=display-manager.service

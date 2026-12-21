@@ -183,7 +183,7 @@ fn locked_media_keys_keep_password_isolation_and_volume_repeat() {
     h.state.begin_internal_lock();
     h.confirm_lock_outputs();
     tap(&mut h, 30);
-    let password = h.state.native_lock.password.test_value().to_owned();
+    let password = h.state.native_lock.password.text().to_owned();
     key(&mut h, 115, true);
     let job = take(&mut h, &receiver);
     h.state.controls.repeat.as_mut().unwrap().next = Instant::now();
@@ -198,7 +198,7 @@ fn locked_media_keys_keep_password_isolation_and_volume_repeat() {
     complete(&mut h, job, 50, true);
     assert!(h.state.locked);
     assert!(h.state.lock_outputs.confirmed());
-    assert_eq!(h.state.native_lock.password.test_value(), password);
+    assert_eq!(h.state.native_lock.password.text(), password);
     assert!(!h.state.native_lock.busy());
     assert!(h.state.focused_window().is_none());
     h.request(Request::Sync);
@@ -220,7 +220,7 @@ fn locked_custom_exec_does_not_gain_the_builtin_media_exception() {
     tap(&mut h, 115);
     assert!(receiver.try_recv().is_err());
     assert!(h.state.children.is_empty());
-    assert!(h.state.native_lock.password.test_value().is_empty());
+    assert!(h.state.native_lock.password.text().is_empty());
 }
 #[test]
 fn nested_and_disabled_media_keys_belong_to_the_client() {

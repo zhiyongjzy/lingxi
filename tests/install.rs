@@ -48,9 +48,9 @@ impl Fixture {
         };
         fs::create_dir_all(&fixture.source).unwrap();
         let binary = fixture.source.join("lingxi");
-        fs::hard_link(env!("CARGO_BIN_EXE_lingxi"), &binary)
-            .or_else(|_| fs::copy(env!("CARGO_BIN_EXE_lingxi"), &binary).map(|_| ()))
-            .unwrap();
+        // Every concurrently executing installation fixture owns its executable
+        // inode; it must not share a mutable Cargo artifact with other fixtures.
+        fs::copy(env!("CARGO_BIN_EXE_lingxi"), &binary).unwrap();
         write(
             &fixture.source.join("lingxi-screenshot"),
             b"#!/bin/sh\nexit 0\n",

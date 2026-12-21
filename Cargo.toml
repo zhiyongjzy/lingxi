@@ -6,12 +6,13 @@ description = "灵犀 — A Rust Wayland compositor with silky animations and dy
 license = "MIT"
 
 [workspace]
-members = [".", "crates/lingxi-image", "crates/lingxi-screenshot"]
-default-members = [".", "crates/lingxi-screenshot"]
+members = [".", "crates/lingxi-image", "crates/lingxi-screenshot", "crates/lingxi-login-protocol", "crates/lingxi-login"]
+default-members = [".", "crates/lingxi-screenshot", "crates/lingxi-login"]
 resolver = "3"
 
 [dependencies]
 lingxi-image = { path = "crates/lingxi-image" }
+lingxi-login-protocol = { path = "crates/lingxi-login-protocol" }
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg"] }
 # Smithay: Wayland compositor framework
 smithay = { version = "0.7", default-features = false, features = [

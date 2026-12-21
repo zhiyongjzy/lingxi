@@ -3,6 +3,7 @@ use super::{
     elements::LingxiRenderElement,
     text::{Font, draw_text},
 };
+use crate::ui::painter::rounded;
 use crate::{
     compositor::{LingxiState, geometry::OutputGeometry, outputs::OutputId},
     config::lock::LockBackground,
@@ -23,7 +24,7 @@ use smithay::{
     utils::{Buffer, Rectangle, Transform},
 };
 use std::collections::HashMap;
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform as SkiaTransform};
+use tiny_skia::Pixmap;
 
 pub(crate) struct View {
     lines: Vec<String>,
@@ -43,31 +44,6 @@ impl Cache {
     pub fn retain_outputs(&mut self, active: &[OutputId]) {
         self.views.retain(|id, _| active.contains(id));
         self.dim.retain(|id, _| active.contains(id));
-    }
-}
-fn rounded(p: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, color: [u8; 4]) {
-    let mut paint = Paint::default();
-    paint.set_color_rgba8(color[0], color[1], color[2], color[3]);
-    paint.anti_alias = true;
-    let mut path = PathBuilder::new();
-    path.move_to(x + r, y);
-    path.line_to(x + w - r, y);
-    path.quad_to(x + w, y, x + w, y + r);
-    path.line_to(x + w, y + h - r);
-    path.quad_to(x + w, y + h, x + w - r, y + h);
-    path.line_to(x + r, y + h);
-    path.quad_to(x, y + h, x, y + h - r);
-    path.line_to(x, y + r);
-    path.quad_to(x, y, x + r, y);
-    path.close();
-    if let Some(path) = path.finish() {
-        p.fill_path(
-            &path,
-            &paint,
-            FillRule::Winding,
-            SkiaTransform::identity(),
-            None,
-        );
     }
 }
 fn panel(lines: Vec<String>, size: (i32, i32), scale: i32, font: Option<&Font>) -> Option<View> {

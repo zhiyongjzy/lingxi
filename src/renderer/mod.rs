@@ -10,6 +10,7 @@ pub(crate) mod capture;
 pub mod cursor;
 pub(crate) mod decoration;
 pub mod elements;
+pub(crate) mod greeter;
 pub(crate) mod notifications;
 pub(crate) mod osd;
 pub mod scene;

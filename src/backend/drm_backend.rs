@@ -130,6 +130,14 @@ pub(crate) fn drain_old_events(device: &DrmDevice) -> std::io::Result<()> {
 
 /// 运行 DRM 后端
 pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
+    run_with_role(config, export_session, None);
+}
+pub(crate) fn run_with_role(
+    config: crate::config::LingxiConfig,
+    export_session: bool,
+    greeter: Option<&crate::login::Options>,
+) {
+    let export_session = export_session && greeter.is_none();
     eprintln!("[DRM] >>> run() 进入");
     info!("启动 DRM/KMS 后端 (直接 TTY 模式)");
 
@@ -178,6 +186,7 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
     // 3. 创建 Wayland Display
     let display = Display::<LingxiState>::new().expect("Failed to create display");
     let mut state = LingxiState::new(&display, loop_signal.clone(), config);
+    state.set_greeter(greeter).expect("Invalid greeter role");
     state.native_session.enable();
     runtime::register_display(&loop_handle, &display).expect("Failed to register Wayland display");
     eprintln!("[DRM] Wayland Display + State 已创建");
@@ -341,17 +350,21 @@ pub fn run(config: crate::config::LingxiConfig, export_session: bool) {
         .expect("Failed to register udev");
 
     // 9. Wayland socket
-    let listening_socket =
-        ListeningSocketSource::new_auto().expect("Failed to create listening socket");
-    let socket_name = listening_socket.socket_name().to_os_string();
-    info!("Wayland socket: {:?}", socket_name);
-    state.wayland_socket = Some(socket_name.clone());
-
-    loop_handle
-        .insert_source(listening_socket, |client_stream, _, data| {
-            super::runtime::accept_client(&data.state, &data.display, client_stream);
-        })
-        .expect("Failed to register socket");
+    let socket_name = if state.greeter.is_none() {
+        let listening_socket =
+            ListeningSocketSource::new_auto().expect("Failed to create listening socket");
+        let socket_name = listening_socket.socket_name().to_os_string();
+        info!("Wayland socket: {:?}", socket_name);
+        state.wayland_socket = Some(socket_name.clone());
+        loop_handle
+            .insert_source(listening_socket, |client_stream, _, data| {
+                super::runtime::accept_client(&data.state, &data.display, client_stream);
+            })
+            .expect("Failed to register socket");
+        socket_name
+    } else {
+        std::ffi::OsString::new()
+    };
     // 10. 完成 IPC 和会话环境，再启动本会话的自启动程序。
 
     // 不用 Timer，直接在主循环里渲染
@@ -634,7 +647,7 @@ fn render_surface(
 /// 启动 autostart 脚本 (壁纸 / 状态栏 / 通知等后台服务)
 /// 异步执行, 不阻塞主循环。脚本位于 ~/.config/lingxi/autostart.sh
 pub fn spawn_autostart(state: &mut LingxiState) {
-    if state.config.no_autostart {
+    if state.greeter.is_some() || state.config.no_autostart {
         return;
     }
     let Some(home_dir) = std::env::var_os("HOME") else {

@@ -40,7 +40,7 @@ fn native_lock_shortcut_covers_outputs_and_does_not_start_authentication() {
     assert_eq!(h.state.lock_snapshot()["backend"], "native");
     confirm(&mut h);
     tap(&mut h, 30);
-    assert_eq!(h.state.native_lock.password.test_value(), "a");
+    assert_eq!(h.state.native_lock.password.text(), "a");
     key(&mut h, 29, true);
     tap(&mut h, 22);
     key(&mut h, 29, false);

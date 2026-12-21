@@ -1,0 +1,11 @@
+# Optional cosmetics; no identity, PAM or executable settings are accepted here.
+# Use `lingxi login background image /path/to/photo.jpg` to import an image.
+ui_scale = 1.0
+[background]
+kind = "solid"
+color = [0.11, 0.15, 0.21]
+mode = "fill"
+dim = 0.25
+
+# Set using `lingxi login avatar set /path/to/avatar.png`.
+[avatar]

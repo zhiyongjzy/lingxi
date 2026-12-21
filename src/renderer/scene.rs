@@ -31,6 +31,7 @@ pub struct SceneCache {
     pub(crate) font: Option<crate::renderer::hud::Font>,
     pub(crate) lock_id: Id,
     pub(crate) native_lock: std::cell::RefCell<super::lock::Cache>,
+    pub(crate) greeter: std::cell::RefCell<super::greeter::Cache>,
     pub(crate) notifications: std::cell::RefCell<super::notifications::Cache>,
     pub(crate) osd: std::cell::RefCell<super::osd::Cache>,
     pub(crate) decorations: std::cell::RefCell<super::decoration::Cache>,
@@ -62,6 +63,7 @@ impl SceneCache {
             font: crate::renderer::hud::Font::load(),
             lock_id: Id::new(),
             native_lock: Default::default(),
+            greeter: Default::default(),
             notifications: Default::default(),
             osd: Default::default(),
             decorations: Default::default(),
@@ -78,6 +80,7 @@ impl SceneCache {
     pub(crate) fn retain_outputs(&self, active: &[OutputId]) {
         self.decorations.borrow_mut().retain_outputs(active);
         self.native_lock.borrow_mut().retain_outputs(active);
+        self.greeter.borrow_mut().retain_outputs(active);
         self.notifications.borrow_mut().retain_outputs(active);
         self.osd.borrow_mut().retain_outputs(active);
         self.hud.borrow_mut().retain(|id, _| active.contains(id));
@@ -192,6 +195,17 @@ fn build_scene_body(
     let Some(output_id) = state.outputs.output_id(output) else {
         return elements;
     };
+    if state.greeter.is_some() {
+        super::greeter::push(
+            renderer,
+            state,
+            output,
+            output_id,
+            &coordinates,
+            &mut elements,
+        );
+        return elements;
+    }
 
     if state.native_lock_active() {
         super::lock::push(

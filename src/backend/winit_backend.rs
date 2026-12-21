@@ -37,12 +37,22 @@ impl RuntimeData for WinitData {
     }
 }
 pub fn run(config: crate::config::LingxiConfig) {
+    run_with_role(config, None);
+}
+pub(crate) fn run_with_role(
+    config: crate::config::LingxiConfig,
+    greeter: Option<&crate::login::Options>,
+) {
     let mut event_loop: EventLoop<WinitData> =
         EventLoop::try_new().expect("Failed to create event loop");
     let display = Display::<LingxiState>::new().expect("Failed to create display");
     let mut state = LingxiState::new(&display, event_loop.get_signal(), config);
+    state.set_greeter(greeter).expect("Invalid greeter role");
     let (mut backend, winit_event_loop) =
         winit::init::<GlesRenderer>().expect("Failed to initialize winit backend");
+    if greeter.is_some() {
+        backend.window().set_title("灵犀登录预览");
+    }
     let refresh = backend
         .window()
         .current_monitor()
@@ -78,16 +88,18 @@ pub fn run(config: crate::config::LingxiConfig) {
     }
     let mut damage_tracker = OutputDamageTracker::from_output(&output);
     backend.window().set_cursor_visible(false);
-    let socket = ListeningSocketSource::new_auto().expect("Failed to create listening socket");
-    let socket_name = socket.socket_name().to_os_string();
-    state.wayland_socket = Some(socket_name.clone());
-    info!("Wayland socket: {:?}", socket_name);
-    event_loop
-        .handle()
-        .insert_source(socket, |stream, _, data| {
-            accept_client(&data.core.state, &data.core.display, stream);
-        })
-        .expect("Failed to register socket");
+    if state.greeter.is_none() {
+        let socket = ListeningSocketSource::new_auto().expect("Failed to create listening socket");
+        let socket_name = socket.socket_name().to_os_string();
+        state.wayland_socket = Some(socket_name.clone());
+        info!("Wayland socket: {:?}", socket_name);
+        event_loop
+            .handle()
+            .insert_source(socket, |stream, _, data| {
+                accept_client(&data.core.state, &data.core.display, stream);
+            })
+            .expect("Failed to register socket");
+    }
     runtime::register_display(&event_loop.handle(), &display)
         .expect("Failed to register Wayland display");
     let event_output = output.clone();

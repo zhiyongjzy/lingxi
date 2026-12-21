@@ -1,5 +1,7 @@
 //! Desktop session integration. Window and capture state remain in the compositor.
 pub(crate) mod install;
+mod login;
+mod owner;
 mod process;
 mod report;
 pub(crate) use process::{output, require};
@@ -9,7 +11,6 @@ use std::{
     collections::BTreeMap,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
-    process::Command as ProcessCommand,
 };
 
 pub(crate) const OWNER: &str = "LINGXI_SESSION_ID";
@@ -31,8 +32,15 @@ pub enum Command {
     Help,
     Install(InstallOptions),
     Start,
-    Check { config: Option<PathBuf>, json: bool },
+    Check {
+        config: Option<PathBuf>,
+        json: bool,
+    },
     Cleanup,
+    StopOwned {
+        owner: String,
+        invocation: Option<String>,
+    },
 }
 #[derive(Debug, Default, PartialEq)]
 pub struct InstallOptions {
@@ -66,8 +74,21 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, S
     let mut library_dir = None;
     let mut apply = false;
     let mut json = false;
+    let mut owner = None;
+    let mut invocation = None;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            "--owner" | "--invocation" if action == "stop-owned" => {
+                let value = args.next().ok_or("Ownership option requires a value")?;
+                let slot = if arg == "--owner" {
+                    &mut owner
+                } else {
+                    &mut invocation
+                };
+                if slot.replace(value).is_some() {
+                    return Err("Duplicate ownership option".into());
+                }
+            }
             "--config" | "--portal-backend" | "--backend-library-dir" => {
                 let value = args
                     .next()
@@ -87,6 +108,18 @@ pub(crate) fn parse(args: impl IntoIterator<Item = String>) -> Result<Command, S
         }
     }
     match action.as_str() {
+        "stop-owned"
+            if config.is_none()
+                && backend.is_none()
+                && library_dir.is_none()
+                && !apply
+                && !json =>
+        {
+            Ok(Command::StopOwned {
+                owner: owner.ok_or("stop-owned requires --owner")?,
+                invocation,
+            })
+        }
         "install" if !json => Ok(Command::Install(InstallOptions {
             config: config.ok_or("session install requires --config PATH")?,
             backend,
@@ -120,6 +153,9 @@ pub(crate) fn run(command: Command) -> Result<(), String> {
         }
         Command::Install(options) => install::run(options),
         Command::Start => start(),
+        Command::StopOwned { owner, invocation } => {
+            login::stop_owned(&owner, invocation.as_deref())
+        }
         Command::Check { config, json } => report::run(config, json),
         Command::Cleanup => {
             if let Ok(id) = std::env::var("INVOCATION_ID") {
@@ -371,14 +407,7 @@ fn start() -> Result<(), String> {
     if login_environment.len() > 2 {
         require("systemctl", &login_environment)?;
     }
-    let status = ProcessCommand::new("systemctl")
-        .args(["--user", "--wait", "start", "lingxi.service"])
-        .status()
-        .map_err(|e| e.to_string())?;
-    if !status.success() {
-        return Err("Lingxi session failed; inspect journalctl --user -u lingxi.service".into());
-    }
-    Ok(())
+    login::start_service()
 }
 fn active_compositor(runtime: &Path) -> Result<bool, String> {
     if !runtime.exists() {
