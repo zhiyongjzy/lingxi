@@ -10,12 +10,14 @@
 - 新增私有 CLI 回归覆盖冷启动与缺少定义，重复登录用例增加上次退出后单元被回收的情形。已安装的旧二进制在新增冷启动用例中复现原错误，新实现通过。
 - 完整 workspace **367 passed / 0 failed / 24 ignored**：主程序 315、算法 15、安装 CLI 8、会话 CLI 12、图像模型 4、登录管理器 8、共享协议 5。显式执行的真实用户 systemd 独立单元回归通过，确认服务文件已存在而 `GetUnit` 尚不可见，再加载、观察并完成退出。
 - 最终 release workspace 构建通过，无编译警告；新 release 二进制的 **12 项私有会话 CLI 回归通过**，包括冷启动和退出后单元回收。全仓库 Rust 格式、Git 空白与文档链接检查通过。
-- 临时加载并保留原服务定义后，用户已确认正常进入桌面。辅助进程在桌面就绪后释放引用并退出；实际 `session check` 确认系统登录、PAM/实例归属、通知与共享接口就绪。此验证运行的是已安装版本，不代表永久修复已安装。
+- 临时加载并保留原服务定义后，用户已确认正常进入桌面。辅助进程在桌面就绪后释放引用并退出；实际 `session check` 确认系统登录、PAM/实例归属、通知与共享接口就绪。此阶段验证运行的是 `a384a57`，随后再安装永久修复。
 - 新 release 程序对该现有会话的只读 JSON 检查也通过，桌面、通知与共享均就绪，错误列表为空；检查没有替换运行中的启动桥或桌面。
 - 日志在 N100 `/tmp/lingxi-cold-start-20261223-old-cli.log`、`/tmp/lingxi-cold-start-20261223-workspace.log`、`/tmp/lingxi-cold-start-20261223-real-user-manager.log`；测试命令见 [开发与验收](testing.md)。
 - 发布构建、release CLI 与只读检查分别记录在 N100 `/tmp/lingxi-cold-start-20261223-release.log`、`/tmp/lingxi-cold-start-20261223-release-cli.log` 和 `/tmp/lingxi-cold-start-20261223-live-check.json`。
 
-永久修复应按 [N100 系统登录升级](../guides/login.md#n100-升级已启用的登录系统) 同时更新用户和系统前端副本，再复验注销/重登与冷启动。临时加载不作为长期启动方案。
+永久修复 `b928114` 已按 [N100 系统登录升级](../guides/login.md#n100-升级已启用的登录系统) 完成用户与系统前端安装，用户确认重新登录成功。编译产物和两份安装程序的 SHA-256 完全一致；实际 `session check --json` 的桌面、登录归属、通知与共享检查均通过，错误列表为空，日志在 N100 `/tmp/lingxi-cold-start-20261223-installed-check.json`。
+
+临时辅助进程已退出，当前会话使用正式安装程序。修复后的整机冷启动与其他恢复场景在后续正常使用中继续验收。
 
 ## 2026-12-23 登录与会话管理收尾
 
