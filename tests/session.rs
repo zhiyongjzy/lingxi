@@ -286,6 +286,8 @@ fn a_second_login_can_start_after_the_first_bridge_exits() {
         ..Default::default()
     });
     success(&finish(f.command().spawn().unwrap()));
+    // systemd can collect the now-inactive service while the greeter runs.
+    f.manager.set_unit_loaded(false);
     success(&finish(f.command().spawn().unwrap()));
     assert_eq!(
         f.trace()
@@ -294,6 +296,38 @@ fn a_second_login_can_start_after_the_first_bridge_exits() {
             .count(),
         2
     );
+}
+
+#[test]
+fn a_cold_login_loads_the_installed_service_before_checking_it() {
+    let f = Fixture::new();
+    f.manager.set_unit_loaded(false);
+    f.manager.set_behaviour(Behaviour {
+        exit_after: Some(Duration::from_millis(80)),
+        ..Default::default()
+    });
+    success(&finish(f.command().spawn().unwrap()));
+    let trace = f.trace();
+    assert!(trace.contains("LoadUnit lingxi.service"));
+    assert_eq!(
+        trace
+            .lines()
+            .filter(|line| *line == "StartUnit lingxi.service")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn an_absent_service_definition_is_rejected_without_starting_it() {
+    let f = Fixture::new();
+    f.manager.set_unit_loaded(false);
+    f.manager.set_installed(false);
+    let output = finish(f.command().spawn().unwrap());
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("user service is not installed"));
+    assert!(!f.trace().contains("StartUnit"));
+    assert!(!f.trace().contains("StopUnit"));
 }
 #[test]
 fn an_active_service_is_rejected_without_a_start_or_stop() {

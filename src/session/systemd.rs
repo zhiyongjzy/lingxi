@@ -482,6 +482,9 @@ impl Manager {
             name: name.into(),
         })
     }
+    pub fn watch_sync(&self, name: &str) -> Result<Watch, String> {
+        future::block_on(self.watch(name))
+    }
     pub async fn login_session(&self, id: &str) -> Result<LoginSession, String> {
         if id.is_empty()
             || !id

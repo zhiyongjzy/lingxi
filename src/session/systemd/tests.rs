@@ -222,7 +222,14 @@ fn real_user_manager_keeps_a_private_unit_observable_through_exit() {
         let before = manager.environment().await.unwrap();
         let desktop = manager.unit("lingxi.service").await.unwrap();
         manager.reload().await.unwrap();
+        // A definition on disk is not necessarily a loaded unit. This is the
+        // state of the installed desktop service on its first cold-boot login.
+        assert!(manager.unit(&name).await.unwrap().is_none());
         let mut watch = manager.watch(&name).await.unwrap();
+        assert_eq!(
+            manager.unit(&name).await.unwrap().unwrap().load_state,
+            "loaded"
+        );
         let job = manager.queue_start(&name).await.unwrap();
         let deadline = Instant::now() + Duration::from_secs(5);
         let mut completed = false;

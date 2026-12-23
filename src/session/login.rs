@@ -197,7 +197,7 @@ async fn reconnect(
     Err(format!("User manager did not recover: {last_error}"))
 }
 
-pub fn start_service(mut manager: Manager) -> Result<(), String> {
+pub fn start_service(mut manager: Manager, mut watch: Watch) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
     let runtime = owner::runtime()?;
     let lock = fs::File::options()
@@ -259,7 +259,6 @@ pub fn start_service(mut manager: Manager) -> Result<(), String> {
             owner::install(&runtime, owner)?;
             manager.reload().await?;
         }
-        let mut watch = manager.watch(UNIT).await?;
         let job = manager.queue_start(UNIT).await?;
         let deadline = Instant::now() + START_TIMEOUT;
         let mut job_done = false;

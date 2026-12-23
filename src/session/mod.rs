@@ -328,6 +328,10 @@ fn start() -> Result<(), String> {
         return Err("The installed Portal backend is not authorized by this configuration; run session install again".into());
     }
     let manager = systemd::Manager::user_sync()?;
+    // GetUnit only sees units currently loaded in the manager. Load the
+    // installed definition and retain it through preflight and startup, so
+    // cold boot and collection after a previous login cannot look uninstalled.
+    let watch = manager.watch_sync("lingxi.service")?;
     if !manager
         .unit_sync("lingxi.service")?
         .is_some_and(|state| state.load_state == "loaded")
@@ -380,7 +384,7 @@ fn start() -> Result<(), String> {
     if !login_environment.is_empty() {
         manager.set_environment_sync(&login_environment)?;
     }
-    login::start_service(manager)
+    login::start_service(manager, watch)
 }
 fn active_compositor(runtime: &Path) -> Result<bool, String> {
     if !runtime.exists() {

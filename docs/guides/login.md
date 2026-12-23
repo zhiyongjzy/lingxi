@@ -161,11 +161,14 @@ lingxi session check
 lingxi session check --json
 journalctl -u lingxi-login.service -b
 journalctl --user -u lingxi.service -b
+journalctl -b _COMM=lingxi
 loginctl list-sessions
 pstree -apuT
 ```
 
 诊断核对系统登录管理器、PAM/logind 用户/seat/VT、用户服务实例和临时归属，以及通知、Wayland、PipeWire 和共享接口。程序静态检查与实际密码、显示设备、视频流的验收分别记录。
+
+密码认证成功后仍提示无法建立桌面会话时，补看 `_COMM=lingxi` 的启动桥日志。启动桥处于 PAM/logind 的会话 cgroup，其日志不一定归在 `lingxi-login.service` 下；仅看管理器日志可能只显示 `User desktop session failed`。
 
 N100 已有用户确认：用户/系统安装、正确密码登录和重启后自动进入登录界面。2026-12-23 只读观测到旧安装版本连续运行约 44 小时，登录与桌面重启计数为 0；本轮新代码的私有 D-Bus 验证见 [开发与验收](../development/testing.md)。
 

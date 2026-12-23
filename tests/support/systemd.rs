@@ -129,6 +129,8 @@ struct State {
     next_job: u32,
     fail_reload: bool,
     fail_next_read: bool,
+    unit_loaded: bool,
+    installed: bool,
 }
 struct Shared {
     state: Mutex<State>,
@@ -316,7 +318,11 @@ impl Unit {
     }
     #[zbus(property)]
     fn load_state(&self) -> &str {
-        "loaded"
+        if self.target || self.shared.state.lock().unwrap().installed {
+            "loaded"
+        } else {
+            "not-found"
+        }
     }
     #[zbus(property)]
     fn active_state(&self) -> String {
@@ -353,6 +359,9 @@ impl Manager {
         self.shared.record(&format!("GetUnit {name}"));
         if name == "lingxi.service" {
             let mut state = self.shared.state.lock().unwrap();
+            if !state.unit_loaded {
+                return Err(zbus::fdo::Error::UnknownObject("Unit is not loaded".into()));
+            }
             if std::mem::take(&mut state.fail_next_read) {
                 self.shared.record("SnapshotError");
                 return Err(zbus::fdo::Error::Disconnected(
@@ -367,6 +376,10 @@ impl Manager {
         }
     }
     fn load_unit(&self, name: &str) -> zbus::fdo::Result<OwnedObjectPath> {
+        self.shared.record(&format!("LoadUnit {name}"));
+        if name == "lingxi.service" {
+            self.shared.state.lock().unwrap().unit_loaded = true;
+        }
         self.get_unit(name)
     }
     fn subscribe(&self) {
@@ -509,6 +522,8 @@ impl FakeSystemd {
                 next_job: 0,
                 fail_reload: false,
                 fail_next_read: false,
+                unit_loaded: true,
+                installed: true,
             }),
             tasks: Mutex::new(Vec::new()),
         });
@@ -569,6 +584,12 @@ impl FakeSystemd {
         if active != "inactive" {
             state.invocation = vec![0xa; 16];
         }
+    }
+    pub fn set_unit_loaded(&self, loaded: bool) {
+        self.shared.state.lock().unwrap().unit_loaded = loaded;
+    }
+    pub fn set_installed(&self, installed: bool) {
+        self.shared.state.lock().unwrap().installed = installed;
     }
     pub fn fail_reload(&self, fail: bool) {
         self.shared.state.lock().unwrap().fail_reload = fail;
