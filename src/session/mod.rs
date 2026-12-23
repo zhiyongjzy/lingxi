@@ -2,9 +2,11 @@
 pub(crate) mod install;
 mod login;
 mod owner;
-mod process;
 mod report;
-pub(crate) use process::{output, require};
+mod signal;
+pub(crate) mod systemd;
+#[cfg(test)]
+pub(crate) mod test_support;
 
 use serde::{Deserialize, Serialize};
 use std::{
@@ -220,12 +222,6 @@ pub(crate) fn valid_path(path: &Path) -> Result<(), String> {
     }
     Ok(())
 }
-pub(crate) fn environment(text: &str) -> BTreeMap<String, String> {
-    text.lines()
-        .filter_map(|line| line.split_once('='))
-        .map(|(k, v)| (k.to_owned(), v.to_owned()))
-        .collect()
-}
 pub(crate) fn owns_environment(values: &BTreeMap<String, String>, id: &str) -> bool {
     !id.is_empty()
         && values.get(OWNER).is_some_and(|v| v == id)
@@ -234,37 +230,35 @@ pub(crate) fn owns_environment(values: &BTreeMap<String, String>, id: &str) -> b
             .is_some_and(|v| v == "Lingxi")
 }
 pub(crate) fn cleanup_environment(id: &str) -> Result<(), String> {
-    let values = environment(&require("systemctl", &["--user", "show-environment"])?);
+    let manager = systemd::Manager::user_sync()?;
+    cleanup_environment_with(&manager, id)
+}
+fn cleanup_environment_with(manager: &systemd::Manager, id: &str) -> Result<(), String> {
+    let values = manager.environment_sync()?;
     if !owns_environment(&values, id) {
         return Ok(());
     }
-    // D-Bus has no removal API: empty values prevent activation against an old display.
-    require(
-        "dbus-update-activation-environment",
-        &[
-            "--systemd",
-            "WAYLAND_DISPLAY=",
-            "LINGXI_SOCKET=",
-            "DISPLAY=",
-            "XDG_CURRENT_DESKTOP=",
-            "XDG_SESSION_TYPE=",
-            "LINGXI_SESSION_ID=",
-        ],
-    )?;
-    require(
-        "systemctl",
-        &[
-            "--user",
-            "unset-environment",
-            "WAYLAND_DISPLAY",
-            "LINGXI_SOCKET",
-            "DISPLAY",
-            "XDG_CURRENT_DESKTOP",
-            "XDG_SESSION_TYPE",
-            OWNER,
-        ],
-    )?;
-    Ok(())
+    // The activation bus has no removal API. Clear it separately, then remove
+    // only the still-owning user-manager environment. Attempt both on failure.
+    let names = [
+        "WAYLAND_DISPLAY",
+        "LINGXI_SOCKET",
+        "DISPLAY",
+        "XDG_CURRENT_DESKTOP",
+        "XDG_SESSION_TYPE",
+        OWNER,
+    ];
+    let cleared = names
+        .iter()
+        .map(|name| ((*name).to_owned(), String::new()))
+        .collect();
+    let activation = manager.update_activation_environment_sync(&cleared);
+    let systemd = if owns_environment(&manager.environment_sync()?, id) {
+        manager.unset_environment_sync(&names)
+    } else {
+        Ok(())
+    };
+    activation.and(systemd)
 }
 
 fn owns_shutdown(
@@ -288,36 +282,31 @@ fn owns_shutdown(
 /// ExecStopPost owns the service lifetime. The compositor's environment lease
 /// may already be cleared, but that does not prove its graphical target stopped.
 fn finish_managed_session(id: &str) -> Result<(), String> {
-    let service = environment(&require(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            "lingxi.service",
-            "--property=InvocationID,ActiveState",
-        ],
-    )?);
-    let values = environment(&require("systemctl", &["--user", "show-environment"])?);
+    let manager = systemd::Manager::user_sync()?;
+    let service = shutdown_state(manager.unit_sync("lingxi.service")?);
+    let values = manager.environment_sync()?;
     if !owns_shutdown(&values, &service, id) {
         return Ok(());
     }
     let cleanup = cleanup_environment(id);
-    let values = environment(&require("systemctl", &["--user", "show-environment"])?);
+    let values = manager.environment_sync()?;
+    let service = shutdown_state(manager.unit_sync("lingxi.service")?);
     if owns_shutdown(&values, &service, id) {
         // A queued Portal start can defeat StopWhenUnneeded. Replace that job
         // explicitly, and never wait on a target bound to this stopping service.
-        require(
-            "systemctl",
-            &[
-                "--user",
-                "--no-block",
-                "--job-mode=replace",
-                "stop",
-                "graphical-session.target",
-            ],
-        )?;
+        manager.queue_stop_sync("graphical-session.target")?;
     }
     cleanup
+}
+fn shutdown_state(state: Option<systemd::UnitState>) -> BTreeMap<String, String> {
+    state
+        .map(|state| {
+            BTreeMap::from([
+                ("InvocationID".into(), state.invocation.unwrap_or_default()),
+                ("ActiveState".into(), state.active_state),
+            ])
+        })
+        .unwrap_or_default()
 }
 fn start() -> Result<(), String> {
     if ["SSH_CONNECTION", "SSH_TTY"]
@@ -338,29 +327,18 @@ fn start() -> Result<(), String> {
     {
         return Err("The installed Portal backend is not authorized by this configuration; run session install again".into());
     }
-    if require(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            "lingxi.service",
-            "--property=LoadState",
-            "--value",
-        ],
-    )?
-    .trim()
-        != "loaded"
+    let manager = systemd::Manager::user_sync()?;
+    if !manager
+        .unit_sync("lingxi.service")?
+        .is_some_and(|state| state.load_state == "loaded")
     {
         return Err(
             "The Lingxi user service is not installed; run session install --apply again".into(),
         );
     }
-    if output(
-        "systemctl",
-        &["--user", "is-active", "--quiet", "graphical-session.target"],
-    )?
-    .status
-    .success()
+    if manager
+        .unit_sync("graphical-session.target")?
+        .is_some_and(|state| !state.terminal())
     {
         return Err("A graphical session is already active; end it before starting Lingxi".into());
     }
@@ -372,42 +350,37 @@ fn start() -> Result<(), String> {
     }
     // Only stale portal units outside a graphical session are stopped. No process-name signals.
     for unit in PORTAL_UNITS {
-        let active = output("systemctl", &["--user", "is-active", "--quiet", unit])?;
-        if active.status.success() {
-            require("systemctl", &["--user", "stop", unit])?;
+        if manager
+            .unit_sync(unit)?
+            .is_some_and(|state| !state.terminal())
+        {
+            manager.stop_sync(unit)?;
         }
     }
     // Inactive units can be garbage-collected between commands. Only failed units
     // need reset-failed; asking for it on a new unit can report "not loaded".
-    if require(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            "lingxi.service",
-            "--property=ActiveState",
-            "--value",
-        ],
-    )?
-    .trim()
-        == "failed"
+    if manager
+        .unit_sync("lingxi.service")?
+        .is_some_and(|state| state.active_state == "failed")
     {
-        require("systemctl", &["--user", "reset-failed", "lingxi.service"])?;
+        manager.reset_failed_sync("lingxi.service")?;
     }
     // User services are outside the caller's logind session cgroup. libseat needs
     // its login-session identity to select the same seat/VT. These values belong
     // to the enclosing login, so native display cleanup does not remove them.
-    let mut login_environment = vec!["--user", "import-environment"];
-    login_environment.extend(
-        LOGIN_ENVIRONMENT
-            .iter()
-            .copied()
-            .filter(|name| std::env::var_os(name).is_some_and(|value| !value.is_empty())),
-    );
-    if login_environment.len() > 2 {
-        require("systemctl", &login_environment)?;
+    let login_environment = LOGIN_ENVIRONMENT
+        .iter()
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .filter(|value| !value.is_empty())
+                .map(|value| ((*name).to_owned(), value))
+        })
+        .collect::<BTreeMap<_, _>>();
+    if !login_environment.is_empty() {
+        manager.set_environment_sync(&login_environment)?;
     }
-    login::start_service()
+    login::start_service(manager)
 }
 fn active_compositor(runtime: &Path) -> Result<bool, String> {
     if !runtime.exists() {
@@ -438,6 +411,36 @@ fn active_compositor(runtime: &Path) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn environment(text: &str) -> BTreeMap<String, String> {
+        text.lines()
+            .filter_map(|line| line.split_once('='))
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+            .collect()
+    }
+    #[test]
+    fn environment_cleanup_on_a_private_bus_preserves_other_user_values() {
+        let server = test_support::FakeSystemd::isolated();
+        let manager =
+            futures_lite::future::block_on(systemd::Manager::at(server.address())).unwrap();
+        manager.set_environment_sync(&environment("LINGXI_SESSION_ID=old\nXDG_CURRENT_DESKTOP=Lingxi\nWAYLAND_DISPLAY=wayland-1\nKEEP=yes\n")).unwrap();
+        cleanup_environment_with(&manager, "old").unwrap();
+        assert_eq!(
+            manager.environment_sync().unwrap(),
+            environment("KEEP=yes\n")
+        );
+    }
+    #[test]
+    fn stale_environment_cleanup_does_not_change_a_new_session() {
+        let server = test_support::FakeSystemd::isolated();
+        let manager =
+            futures_lite::future::block_on(systemd::Manager::at(server.address())).unwrap();
+        let values = environment(
+            "LINGXI_SESSION_ID=new\nXDG_CURRENT_DESKTOP=Lingxi\nWAYLAND_DISPLAY=wayland-2\n",
+        );
+        manager.set_environment_sync(&values).unwrap();
+        cleanup_environment_with(&manager, "old").unwrap();
+        assert_eq!(manager.environment_sync().unwrap(), values);
+    }
     #[test]
     fn session_cli_rejects_ambiguous_or_dangerous_combinations() {
         for input in [

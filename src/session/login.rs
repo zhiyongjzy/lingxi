@@ -1,119 +1,205 @@
-//! The PAM worker and the user manager own different cgroups. This bridge
-//! records the invocation and stops only the service created by this launcher.
-use super::{environment, owner, require};
+//! Keep the PAM lifetime coupled to the owned user service. systemd owns the
+//! compositor process; this unprivileged bridge watches its D-Bus lifecycle.
+use super::{
+    owner,
+    signal::StopSignal,
+    systemd::{self, Event, Manager, UnitState, Watch},
+};
+use async_io::Timer;
+use futures_lite::future;
 use lingxi_login_protocol::{SessionEvent, channel::Channel};
 use std::{
-    fs, io,
+    fs,
     os::{
-        fd::{AsRawFd, FromRawFd, OwnedFd},
+        fd::{AsRawFd, FromRawFd},
         unix::net::UnixStream,
     },
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
-const OWNER: &str = "LINGXI_LOGIN_OWNER";
-static STOP: AtomicBool = AtomicBool::new(false);
-extern "C" fn stop(_: libc::c_int) {
-    STOP.store(true, Ordering::SeqCst);
+
+const UNIT: &str = "lingxi.service";
+const START_TIMEOUT: Duration = Duration::from_secs(70);
+const RECONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn owns(state: &UnitState, owner: Option<&str>, invocation: Option<&str>) -> bool {
+    state.invocation.as_deref().is_some_and(systemd::token)
+        && state.owner.as_deref() == owner
+        && invocation.is_none_or(|id| state.invocation.as_deref() == Some(id))
 }
-fn token(s: &str) -> bool {
-    s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())
-}
-fn service() -> Result<std::collections::BTreeMap<String, String>, String> {
-    let mut values = environment(&require(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            "lingxi.service",
-            "--property=MainPID,InvocationID,ActiveState",
-        ],
-    )?);
-    if !values
-        .get("ActiveState")
-        .is_some_and(|s| matches!(s.as_str(), "inactive" | "failed"))
-    {
-        if let Some(owner) = owner::unit_owner()? {
-            values.insert(OWNER.into(), owner);
-        }
-    }
-    Ok(values)
-}
-fn owns(
-    values: &std::collections::BTreeMap<String, String>,
-    owner: &str,
-    expected: Option<&str>,
-) -> bool {
-    let invocation = values
-        .get("InvocationID")
-        .map(String::as_str)
-        .unwrap_or_default();
-    if !token(invocation) || expected.is_some_and(|expected| expected != invocation) {
-        return false;
-    }
-    if values.get(OWNER).is_some_and(|v| v == owner) {
-        return true;
-    }
-    let Some(pid) = values
-        .get("MainPID")
-        .and_then(|v| v.parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
-    else {
-        return false;
-    };
-    let Ok(bytes) = fs::read(format!("/proc/{pid}/environ")) else {
-        return false;
-    };
-    bytes
-        .split(|b| *b == 0)
-        .any(|v| v.strip_prefix(b"LINGXI_LOGIN_OWNER=") == Some(owner.as_bytes()))
-}
+
 pub fn stop_owned(owner: &str, invocation: Option<&str>) -> Result<(), String> {
-    if !token(owner) || invocation.is_some_and(|v| !token(v)) {
+    if !systemd::token(owner) || invocation.is_some_and(|value| !systemd::token(value)) {
         return Err("Invalid login ownership token".into());
     }
-    let values = service()?;
-    let inactive = values
-        .get("ActiveState")
-        .is_some_and(|v| matches!(v.as_str(), "inactive" | "failed"));
-    if owns(&values, owner, invocation) {
-        let mut command = Command::new("systemctl");
-        command.args(["--user", "stop", "lingxi.service"]);
-        let output = super::process::capture(command, Duration::from_secs(25))?;
-        if !output.status.success() {
-            return Err("Cannot stop the owned Lingxi invocation".into());
+    future::block_on(async {
+        let manager = Manager::user().await?;
+        let state = manager.unit(UNIT).await?;
+        if let Some(state) = &state {
+            if !state.terminal() && !state.owned(owner, invocation) {
+                return Ok(());
+            }
+            if !state.terminal() {
+                manager.stop(UNIT).await?;
+            }
         }
-    } else if !inactive {
-        return Ok(());
-    }
-    if owner::remove(&owner::runtime()?, owner)? {
-        require("systemctl", &["--user", "daemon-reload"])?;
-    }
-    let manager = environment(&require("systemctl", &["--user", "show-environment"])?);
-    if manager.get(OWNER).is_some_and(|v| v == owner) {
-        require("systemctl", &["--user", "unset-environment", OWNER])?;
-    }
-    Ok(())
+        // A new login may have started after the stop job. Never remove its
+        // owner marker or environment, even when it reuses this service name.
+        if manager
+            .unit(UNIT)
+            .await?
+            .is_some_and(|state| !state.terminal())
+        {
+            return Ok(());
+        }
+        if owner::remove(&owner::runtime()?, owner)? {
+            manager.reload().await?;
+        }
+        if manager
+            .environment()
+            .await?
+            .get(owner::ENV)
+            .is_some_and(|value| value == owner)
+        {
+            manager.unset_environment(&[owner::ENV]).await?;
+        }
+        Ok(())
+    })
 }
+
 struct Lease {
     owner: Option<String>,
     invocation: Option<String>,
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        if let Some(owner) = &self.owner {
-            if let Err(error) = stop_owned(owner, self.invocation.as_deref()) {
-                tracing::warn!(%error,"Owned login cleanup could not finish");
-            }
+        let result =
+            if let Some(owner) = &self.owner {
+                stop_owned(owner, self.invocation.as_deref())
+            } else if let Some(invocation) = &self.invocation {
+                future::block_on(async {
+                    let manager = Manager::user().await?;
+                    if manager.unit(UNIT).await?.is_some_and(|state| {
+                        !state.terminal() && owns(&state, None, Some(invocation))
+                    }) {
+                        manager.stop(UNIT).await?;
+                    }
+                    Ok(())
+                })
+            } else {
+                Ok(())
+            };
+        if let Err(error) = result {
+            tracing::warn!(%error, "Owned session cleanup could not finish");
         }
     }
 }
-pub fn start_service() -> Result<(), String> {
+
+enum Wake {
+    Event(Event),
+    Lost(String),
+    Cancel,
+    Deadline,
+}
+async fn next(watch: &mut Watch, signal: &StopSignal, deadline: Option<Instant>) -> Wake {
+    future::race(
+        async {
+            match watch.next().await {
+                Ok(event) => Wake::Event(event),
+                Err(error) => Wake::Lost(error),
+            }
+        },
+        future::race(
+            async {
+                match signal.wait().await {
+                    Ok(()) => Wake::Cancel,
+                    Err(error) => Wake::Lost(error),
+                }
+            },
+            async {
+                if let Some(deadline) = deadline {
+                    Timer::at(deadline).await;
+                } else {
+                    future::pending::<()>().await;
+                }
+                Wake::Deadline
+            },
+        ),
+    )
+    .await
+}
+
+async fn reconnect(
+    manager: &mut Manager,
+    watch: &mut Watch,
+    signal: &StopSignal,
+    lease: &Lease,
+    job_done: &mut bool,
+) -> Result<Option<UnitState>, String> {
+    let deadline = Instant::now() + RECONNECT_TIMEOUT;
+    let mut last_error = "D-Bus disconnected".to_owned();
+    while Instant::now() < deadline {
+        let result = future::race(
+            systemd::bounded(
+                "Reconnect user manager",
+                deadline.saturating_duration_since(Instant::now()),
+                async {
+                    let manager = manager.fresh().await?;
+                    // Subscribe before the new snapshot so a completion cannot fall
+                    // between reading an activating unit and installing its watches.
+                    let watch = manager.watch(UNIT).await?;
+                    let state = manager.unit(UNIT).await?;
+                    Ok((manager, watch, state))
+                },
+            ),
+            async {
+                signal.wait().await?;
+                Err("Login session launcher stopped".into())
+            },
+        )
+        .await;
+        match result {
+            Ok((restored_manager, restored_watch, state)) => {
+                if state.as_ref().is_some_and(|state| {
+                    !state.terminal()
+                        && !owns(state, lease.owner.as_deref(), lease.invocation.as_deref())
+                }) {
+                    return Err("Service ownership changed while reconnecting".into());
+                }
+                // The old connection may have lost JobRemoved. An active or
+                // completed invocation supplies the missing startup outcome.
+                if !*job_done
+                    && state.as_ref().is_some_and(|state| {
+                        state.active_state == "active"
+                            || (state.terminal() && state.invocation.is_some())
+                    })
+                {
+                    *job_done = true;
+                }
+                *manager = restored_manager;
+                *watch = restored_watch;
+                return Ok(state);
+            }
+            Err(error) if error == "Login session launcher stopped" => return Err(error),
+            Err(error) => last_error = error,
+        }
+        future::race(
+            async {
+                Timer::after(Duration::from_millis(250)).await;
+                Ok(())
+            },
+            async {
+                signal.wait().await?;
+                Err::<(), String>("Login session launcher stopped".into())
+            },
+        )
+        .await?;
+    }
+    Err(format!("User manager did not recover: {last_error}"))
+}
+
+pub fn start_service(mut manager: Manager) -> Result<(), String> {
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
-    let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| format!("/run/user/{}", unsafe { libc::geteuid() }).into());
+    let runtime = owner::runtime()?;
     let lock = fs::File::options()
         .read(true)
         .write(true)
@@ -122,41 +208,43 @@ pub fn start_service() -> Result<(), String> {
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW)
         .open(runtime.join("lingxi-session-start.lock"))
-        .map_err(|e| e.to_string())?;
-    if !lock.metadata().is_ok_and(|m| {
-        m.is_file() && m.uid() == unsafe { libc::geteuid() } && m.mode() & 0o077 == 0
+        .map_err(|error| error.to_string())?;
+    if !lock.metadata().is_ok_and(|metadata| {
+        metadata.is_file()
+            && metadata.uid() == unsafe { libc::geteuid() }
+            && metadata.mode() & 0o077 == 0
     }) || unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } < 0
     {
         return Err("Another Lingxi session launcher is active".into());
     }
-    let current = service()?;
-    if current
-        .get("ActiveState")
-        .is_some_and(|s| !matches!(s.as_str(), "inactive" | "failed"))
+    if manager
+        .unit_sync(UNIT)?
+        .is_some_and(|state| !state.terminal())
     {
         return Err("The Lingxi service is already active".into());
     }
-    let owner = std::env::var(OWNER).ok();
+    let owner = std::env::var(owner::ENV).ok();
     if owner.is_none() && owner::existing(&runtime)?.is_some() {
         return Err("The login manager is still cleaning its previous instance".into());
     }
     let mut channel = match &owner {
         Some(owner) => {
-            if !token(owner) || std::env::var("LINGXI_LOGIN_FD").as_deref() != Ok("3") {
+            if !systemd::token(owner) || std::env::var("LINGXI_LOGIN_FD").as_deref() != Ok("3") {
                 return Err("Invalid private login session context".into());
             }
             if unsafe { libc::fcntl(3, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
                 return Err("Missing private login session channel".into());
             }
             let stream = unsafe { UnixStream::from_raw_fd(3) };
-            let mut bus = Channel::<SessionEvent, ()>::new(stream).map_err(|e| e.to_string())?;
+            let mut bus =
+                Channel::<SessionEvent, ()>::new(stream).map_err(|error| error.to_string())?;
             bus.send(SessionEvent::Prepared {
                 owner: owner.clone(),
                 session: std::env::var("XDG_SESSION_ID")
                     .map_err(|_| "Missing PAM login identity")?,
                 uid: unsafe { libc::geteuid() },
             })
-            .map_err(|e| e.to_string())?;
+            .map_err(|error| error.to_string())?;
             Some(bus)
         }
         None => None,
@@ -165,98 +253,124 @@ pub fn start_service() -> Result<(), String> {
         owner,
         invocation: None,
     };
-    if let Some(owner) = &lease.owner {
-        owner::install(&runtime, owner)?;
-        require("systemctl", &["--user", "daemon-reload"])?;
-    }
-    STOP.store(false, Ordering::SeqCst);
-    unsafe {
-        libc::signal(libc::SIGTERM, stop as *const () as usize);
-        libc::signal(libc::SIGHUP, stop as *const () as usize);
-        libc::signal(libc::SIGINT, stop as *const () as usize);
-    }
-    let mut child = Command::new("systemctl")
-        .args(["--user", "--wait", "start", "lingxi.service"])
-        .spawn()
-        .map_err(|e| e.to_string())?;
-    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, child.id(), 0) } as i32;
-    let pidfd = (raw >= 0).then(|| unsafe { OwnedFd::from_raw_fd(raw) });
-    let deadline = Instant::now() + Duration::from_secs(70);
-    let result = (|| {
+    let signal = StopSignal::new()?;
+    let result = future::block_on(async {
+        if let Some(owner) = &lease.owner {
+            owner::install(&runtime, owner)?;
+            manager.reload().await?;
+        }
+        let mut watch = manager.watch(UNIT).await?;
+        let job = manager.queue_start(UNIT).await?;
+        let deadline = Instant::now() + START_TIMEOUT;
+        let mut job_done = false;
+        let mut announced = false;
         loop {
-            if STOP.load(Ordering::SeqCst) {
-                return Err("Login session launcher stopped".into());
-            }
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err("Lingxi session failed; inspect journalctl --user -u lingxi.service".into())
-                };
-            }
-            if let (Some(owner), Some(channel)) = (&lease.owner, &mut channel) {
-                if lease.invocation.is_none() {
-                    let values = service()?;
-                    if owns(&values, owner, None)
-                        && values.get("ActiveState").is_some_and(|s| s == "active")
-                    {
-                        let invocation = values["InvocationID"].clone();
-                        channel
-                            .send(SessionEvent::Started {
-                                invocation: invocation.clone(),
-                            })
-                            .map_err(|_| "Login worker disconnected")?;
-                        lease.invocation = Some(invocation);
-                    } else if Instant::now() >= deadline {
-                        return Err("Managed login service did not start".into());
+            let state = match manager.unit(UNIT).await {
+                Ok(state) => state,
+                Err(error) => {
+                    tracing::warn!(%error, "User-manager snapshot interrupted");
+                    reconnect(&mut manager, &mut watch, &signal, &lease, &mut job_done).await?
+                }
+            };
+            if let Some(state) = &state {
+                if !state.terminal()
+                    && !owns(state, lease.owner.as_deref(), lease.invocation.as_deref())
+                {
+                    return Err("The Lingxi service no longer belongs to this login".into());
+                }
+                if state.invocation.as_deref().is_some_and(systemd::token)
+                    && state.owner.as_deref() == lease.owner.as_deref()
+                {
+                    if let Some(invocation) = &lease.invocation {
+                        if state.invocation.as_deref() != Some(invocation) && !state.terminal() {
+                            return Err(
+                                "A different Lingxi invocation replaced this desktop".into()
+                            );
+                        }
+                    } else {
+                        lease.invocation = state.invocation.clone();
                     }
                 }
-                channel.flush().map_err(|_| "Login worker disconnected")?;
-            }
-            let starting = lease.owner.is_some() && lease.invocation.is_none();
-            if let Some(fd) = &pidfd {
-                let mut poll = libc::pollfd {
-                    fd: fd.as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                let result = unsafe { libc::poll(&mut poll, 1, if starting { 100 } else { -1 }) };
-                if result < 0 && io::Error::last_os_error().kind() != io::ErrorKind::Interrupted {
-                    return Err(io::Error::last_os_error().to_string());
+                if job_done && state.terminal() {
+                    return if state.successful() {
+                        Ok(())
+                    } else {
+                        Err(format!(
+                            "Lingxi desktop failed: {}",
+                            state.result.as_deref().unwrap_or("unknown")
+                        ))
+                    };
                 }
-            } else {
-                std::thread::sleep(Duration::from_millis(if starting { 100 } else { 200 }));
+                if job_done && !announced && state.active_state == "active" {
+                    let invocation = lease
+                        .invocation
+                        .clone()
+                        .ok_or("Ready service has no invocation identity")?;
+                    if let Some(channel) = &mut channel {
+                        channel
+                            .send(SessionEvent::Started { invocation })
+                            .map_err(|_| "Login worker disconnected")?;
+                        channel.flush().map_err(|_| "Login worker disconnected")?;
+                    }
+                    announced = true;
+                }
+            } else if job_done && lease.invocation.is_some() {
+                return Ok(());
+            }
+            let wake = match next(&mut watch, &signal, (!announced).then_some(deadline)).await {
+                Wake::Lost(error) => {
+                    tracing::warn!(%error, "User-manager connection interrupted");
+                    Wake::Event(Event::ManagerChanged)
+                }
+                other => other,
+            };
+            match wake {
+                Wake::Event(Event::Job { path, unit, result }) if path == job && unit == UNIT => {
+                    if result != "done" {
+                        return Err(format!("Lingxi start job failed: {result}"));
+                    }
+                    job_done = true;
+                }
+                Wake::Event(Event::ManagerChanged) => {
+                    reconnect(&mut manager, &mut watch, &signal, &lease, &mut job_done).await?;
+                }
+                Wake::Event(_) => {}
+                Wake::Lost(error) => return Err(error),
+                Wake::Cancel => return Err("Login session launcher stopped".into()),
+                Wake::Deadline => return Err("Managed login service did not start".into()),
             }
         }
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
+    });
     drop(lease);
     result
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn cleanup_rejects_a_different_invocation_and_never_accepts_global_process_names() {
-        let mut values = std::collections::BTreeMap::new();
-        values.insert("InvocationID".into(), "a".repeat(32));
-        values.insert("MainPID".into(), std::process::id().to_string());
-        assert!(!owns(&values, &"b".repeat(32), Some(&"c".repeat(32))));
-        assert!(!owns(&values, &"b".repeat(32), None));
+    fn cleanup_accepts_only_the_exact_owner_and_invocation() {
+        let state = UnitState {
+            owner: Some("b".repeat(32)),
+            invocation: Some("a".repeat(32)),
+            ..Default::default()
+        };
+        assert!(owns(&state, Some(&"b".repeat(32)), Some(&"a".repeat(32))));
+        assert!(!owns(&state, Some(&"b".repeat(32)), Some(&"c".repeat(32))));
+        assert!(!owns(&state, Some(&"c".repeat(32)), None));
+        assert!(!owns(&state, None, None));
         assert!(stop_owned("all", None).is_err());
     }
     #[test]
-    fn starting_service_without_a_pid_has_an_explicit_scoped_owner() {
-        let mut values = std::collections::BTreeMap::new();
-        values.insert("InvocationID".into(), "a".repeat(32));
-        values.insert("MainPID".into(), "0".into());
-        values.insert(OWNER.into(), "b".repeat(32));
-        values.insert("ActiveState".into(), "activating".into());
-        assert!(owns(&values, &"b".repeat(32), None));
-        assert!(!owns(&values, &"c".repeat(32), None));
-        assert!(!owns(&values, &"b".repeat(32), Some(&"d".repeat(32))));
+    fn starting_service_with_no_pid_has_a_scoped_owner() {
+        let state = UnitState {
+            owner: Some("b".repeat(32)),
+            invocation: Some("a".repeat(32)),
+            main_pid: 0,
+            active_state: "activating".into(),
+            ..Default::default()
+        };
+        assert!(owns(&state, Some(&"b".repeat(32)), None));
+        assert!(!owns(&state, Some(&"c".repeat(32)), None));
     }
 }

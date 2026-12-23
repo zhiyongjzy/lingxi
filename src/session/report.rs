@@ -1,5 +1,6 @@
 //! Read-only diagnostics for the public ScreenCast boundary, not a pixel test.
-use super::{PORTAL_UNITS, environment, output, read_profile};
+use super::{PORTAL_UNITS, read_profile, systemd::Manager};
+mod login;
 use crate::{
     control::ipc::{self, MessageOptions},
     security::ExecutablePolicy,
@@ -31,6 +32,9 @@ struct Report {
     native_notifications_enabled: bool,
     native_notifications_ready: bool,
     native_notifications_error: Option<String>,
+    desktop_service_ready: bool,
+    ready_for_desktop_session: bool,
+    login: login::Report,
     units: Vec<Unit>,
     errors: Vec<String>,
 }
@@ -52,6 +56,8 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
         ..Report::default()
     };
     let mut control_socket = std::env::var_os("LINGXI_SOCKET").map(PathBuf::from);
+    let manager = Manager::user_sync();
+    let mut manager_environment = std::collections::BTreeMap::new();
     match crate::config::LingxiConfig::load_path(&path) {
         Ok(config) => {
             report.config_valid = true;
@@ -81,9 +87,12 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
         }
         Err(error) => report.errors.push(error),
     }
-    match output("systemctl", &["--user", "show-environment"]) {
-        Ok(value) if value.status.success() => {
-            let values = environment(&String::from_utf8_lossy(&value.stdout));
+    match manager
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|manager| manager.environment_sync())
+    {
+        Ok(values) => {
             report.exported_desktop = values.get("XDG_CURRENT_DESKTOP").cloned();
             report.exported_display = values
                 .get("WAYLAND_DISPLAY")
@@ -94,6 +103,7 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
                 .filter(|v| !v.is_empty())
                 .map(PathBuf::from)
                 .or(control_socket);
+            manager_environment = values;
         }
         _ => report
             .errors
@@ -148,7 +158,7 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
                             report.native_notifications_error =
                                 value["last_error"].as_str().map(str::to_owned);
                             if value["service_ready"] == true {
-                                match notification_owner_pid() {
+                                match manager.as_ref().map_err(Clone::clone).and_then(|manager| manager.notification_owner_sync()) {
                                     Ok(pid) if Some(pid as u64)==value["compositor_pid"].as_u64()=>report.native_notifications_ready=true,
                                     Ok(_)=>report.native_notifications_error=Some("Notification D-Bus owner differs from the running Lingxi process".into()),
                                     Err(error)=>report.native_notifications_error=Some(error),
@@ -166,6 +176,7 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
             .errors
             .push("No exported LINGXI_SOCKET; use the new native session entry".into());
     }
+    let mut desktop = None;
     for name in ["lingxi.service"]
         .into_iter()
         .chain(PORTAL_UNITS.iter().copied())
@@ -177,14 +188,19 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
             "pipewire-media-session.service",
         ])
     {
-        let state = output(
-            "systemctl",
-            &["--user", "show", name, "--property=ActiveState", "--value"],
-        )
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-        .unwrap_or_else(|| "unavailable".into());
+        let snapshot = manager
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|manager| manager.unit_sync(name));
+        let state = snapshot
+            .as_ref()
+            .ok()
+            .and_then(|state| state.as_ref())
+            .map(|state| state.active_state.clone())
+            .unwrap_or_else(|| "unavailable".into());
+        if name == "lingxi.service" {
+            desktop = snapshot.ok().flatten();
+        }
         report.units.push(Unit {
             name: name.into(),
             state,
@@ -199,15 +215,46 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
         .contains(&unit.name.as_str())
             && unit.state == "active"
     });
-    // Disable D-Bus auto-start: a status query must not launch a desktop service.
-    report.available_source_types = property("AvailableSourceTypes").unwrap_or_else(|e| {
-        report.errors.push(e);
-        0
+    report.desktop_service_ready = desktop.as_ref().is_some_and(|state| {
+        state.active_state == "active"
+            && state.main_pid > 0
+            && state
+                .invocation
+                .as_deref()
+                .is_some_and(super::systemd::token)
     });
+    report.login = login::collect(desktop.as_ref(), &manager_environment, &runtime);
+    report.errors.extend(
+        report
+            .login
+            .errors
+            .iter()
+            .map(|error| format!("Login: {error}")),
+    );
+    // Disable D-Bus auto-start: a status query must not launch a desktop service.
+    report.available_source_types = manager
+        .as_ref()
+        .map_err(Clone::clone)
+        .and_then(|manager| manager.portal_property_sync("AvailableSourceTypes"))
+        .unwrap_or_else(|e| {
+            report.errors.push(e);
+            0
+        });
     if report.available_source_types > 0 {
-        report.available_cursor_modes = property("AvailableCursorModes").unwrap_or(0);
+        report.available_cursor_modes = manager
+            .as_ref()
+            .ok()
+            .and_then(|manager| manager.portal_property_sync("AvailableCursorModes").ok())
+            .unwrap_or(0);
     }
     report.ready_for_screen_share = report.is_ready();
+    report.ready_for_desktop_session = report.installed_session
+        && report.config_valid
+        && report.running_config_matches
+        && report.wayland_socket_ready
+        && report.desktop_service_ready
+        && report.login.ready
+        && (!report.native_notifications_enabled || report.native_notifications_ready);
     if !report.wayland_socket_ready {
         report
             .errors
@@ -233,6 +280,27 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
         );
     } else {
         println!("Session installed: {}", report.installed_session);
+        if let Some(state) = &report.login.service {
+            println!(
+                "System login manager: {} / {}",
+                state.active_state, state.unit_file_state
+            );
+        } else {
+            println!("System login manager: unavailable");
+        }
+        println!("Desktop service ready: {}", report.desktop_service_ready);
+        println!("Login mode: {}", report.login.mode);
+        if let Some(session) = &report.login.session {
+            println!(
+                "Logind session: {} (uid={}, {}, seat={}, tty{})",
+                session.id, session.uid, session.kind, session.seat, session.vt
+            );
+        }
+        println!("Login/session ownership valid: {}", report.login.ready);
+        println!(
+            "Ready for desktop session: {}",
+            report.ready_for_desktop_session
+        );
         println!(
             "Configuration: {} ({})",
             path.display(),
@@ -283,61 +351,13 @@ pub(super) fn run(config: Option<PathBuf>, json: bool) -> Result<(), String> {
         }
         println!("Readiness does not replace an actual Firefox/video-stream test.");
     }
+    if !report.ready_for_desktop_session {
+        return Err("The desktop/login session is not ready; see the checks above".into());
+    }
     if !report.ready_for_screen_share {
         return Err("Screen sharing is not ready; see the checks above".into());
     }
     Ok(())
-}
-fn notification_owner_pid() -> Result<u32, String> {
-    let connection = zbus::blocking::connection::Builder::session()
-        .map_err(|e| e.to_string())?
-        .method_timeout(std::time::Duration::from_secs(2))
-        .build()
-        .map_err(|e| e.to_string())?;
-    // This queries the bus broker, never auto-activates a notification daemon.
-    let proxy = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.DBus",
-        "/org/freedesktop/DBus",
-        "org.freedesktop.DBus",
-    )
-    .map_err(|e| e.to_string())?;
-    proxy
-        .call(
-            "GetConnectionUnixProcessID",
-            &(crate::notifications::bus::NAME,),
-        )
-        .map_err(|e| e.to_string())
-}
-
-fn property(name: &str) -> Result<u32, String> {
-    let result = output(
-        "busctl",
-        &[
-            "--user",
-            "--auto-start=no",
-            "get-property",
-            "org.freedesktop.portal.Desktop",
-            "/org/freedesktop/portal/desktop",
-            "org.freedesktop.portal.ScreenCast",
-            name,
-        ],
-    )?;
-    if !result.status.success() {
-        return Err(format!(
-            "ScreenCast {name}: {}",
-            String::from_utf8_lossy(&result.stderr).trim()
-        ));
-    }
-    let text = String::from_utf8_lossy(&result.stdout);
-    let mut values = text.split_whitespace();
-    if values.next() != Some("u") {
-        return Err("Unexpected ScreenCast capability type".into());
-    }
-    values
-        .next()
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| "Invalid ScreenCast capability value".into())
 }
 fn socket_exists(path: &Path) -> bool {
     std::fs::metadata(path).is_ok_and(|m| m.file_type().is_socket())

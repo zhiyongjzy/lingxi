@@ -1,5 +1,5 @@
 //! Shared file transaction for executable deployment and managed-session assets.
-use super::{InstallOptions, Profile, directory, require, valid_path};
+use super::{InstallOptions, Profile, directory, valid_path};
 use std::{
     fs::{self, OpenOptions},
     io::Write,
@@ -349,9 +349,11 @@ impl Plan {
     }
     pub(crate) fn apply_and_reload(&self) -> Result<PathBuf, String> {
         let backup = self.apply()?;
-        if let Err(error) = require("systemctl", &["--user", "daemon-reload"]) {
+        if let Err(error) =
+            super::systemd::Manager::user_sync().and_then(|manager| manager.reload_sync())
+        {
             let restored = self.restore();
-            let _ = require("systemctl", &["--user", "daemon-reload"]);
+            let _ = super::systemd::Manager::user_sync().and_then(|manager| manager.reload_sync());
             return Err(format!(
                 "User unit reload failed: {error}; rollback: {restored:?}; backups: {}",
                 backup.display()

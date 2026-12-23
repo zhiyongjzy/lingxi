@@ -1752,8 +1752,10 @@ checksum = "d4a5ff6bcca6c4867b1c4fd4ef63e4db7436ef363e0ad7531d1558856bae64f4"
 name = "lingxi"
 version = "0.1.0"
 dependencies = [
+ "async-io",
  "calloop 0.14.4",
  "cosmic-text",
+ "futures-lite",
  "html-escape",
  "image",
  "libc",

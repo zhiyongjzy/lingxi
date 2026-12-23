@@ -6,6 +6,9 @@ use std::{
     process::{Child, Command, Output},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+#[path = "support/systemd.rs"]
+mod systemd;
+use systemd::FakeSystemd;
 
 struct Fixture {
     root: PathBuf,
@@ -16,8 +19,8 @@ struct Fixture {
     config_home: PathBuf,
     data_home: PathBuf,
     state_home: PathBuf,
-    commands: PathBuf,
     calls: PathBuf,
+    manager: FakeSystemd,
 }
 
 fn write(path: &Path, contents: impl AsRef<[u8]>, mode: u32) {
@@ -34,6 +37,8 @@ impl Fixture {
             .as_nanos();
         let root =
             std::env::temp_dir().join(format!("lingxi-install-cli-{}-{nonce}", std::process::id()));
+        let calls = root.join("service-calls");
+        let manager = FakeSystemd::new(&root.join("run"), &calls);
         let fixture = Self {
             source: root.join("source"),
             prefix: root.join("prefix"),
@@ -42,8 +47,8 @@ impl Fixture {
             config_home: root.join("config"),
             data_home: root.join("data"),
             state_home: root.join("state"),
-            commands: root.join("commands"),
-            calls: root.join("service-calls"),
+            calls,
+            manager,
             root,
         };
         fs::create_dir_all(&fixture.source).unwrap();
@@ -60,23 +65,9 @@ impl Fixture {
         write(&fixture.backend, b"#!/bin/sh\nexit 0\n", 0o755);
         write(&fixture.root.join("portal/share/xdg-desktop-portal/portals/wlr.portal"),
             b"[portal]\nDBusName=org.freedesktop.impl.portal.desktop.wlr\nInterfaces=org.freedesktop.impl.portal.ScreenCast;\n", 0o644);
-        write(
-            &fixture.commands.join("systemctl"),
-            br#"#!/bin/sh
-printf '%s\n' "$*" >> "$LINGXI_INSTALL_FIXTURE_CALLS"
-case "$*" in
-  '--user show lingxi.service --property=ActiveState --value')
-    printf '%s\n' "${LINGXI_INSTALL_FIXTURE_STATE:-inactive}" ;;
-  '--user daemon-reload')
-    if [ "${LINGXI_INSTALL_FIXTURE_FAIL_RELOAD:-0}" = 1 ]; then
-      printf '%s\n' 'fixture reload failure' >&2
-      exit 1
-    fi ;;
-  *) printf '%s\n' "Unexpected service operation: $*" >&2; exit 12 ;;
-esac
-"#,
-            0o755,
-        );
+        for name in ["systemctl", "busctl", "dbus-update-activation-environment"] {
+            write(&fixture.root.join("commands").join(name), b"#!/bin/sh\necho 'External service clients are forbidden in this fixture' >&2\nexit 91\n", 0o755);
+        }
         fixture
     }
 
@@ -94,8 +85,11 @@ esac
             .env("XDG_CONFIG_HOME", &self.config_home)
             .env("XDG_DATA_HOME", &self.data_home)
             .env("XDG_STATE_HOME", &self.state_home)
-            .env("PATH", format!("{}:/usr/bin:/bin", self.commands.display()))
-            .env("LINGXI_INSTALL_FIXTURE_CALLS", &self.calls);
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", self.root.join("commands").display()),
+            )
+            .env("DBUS_SESSION_BUS_ADDRESS", self.manager.address());
         command
     }
 
@@ -224,7 +218,7 @@ fn installation_bundles_programs_and_reuses_configuration_and_backend() {
         fs::read_to_string(&f.calls)
             .unwrap()
             .lines()
-            .all(|line| line.ends_with("--value") || line == "--user daemon-reload")
+            .all(|line| line == "GetUnit lingxi.service" || line == "Reload")
     );
 }
 
@@ -232,12 +226,9 @@ fn installation_bundles_programs_and_reuses_configuration_and_backend() {
 fn active_session_is_rejected_before_installing_anything() {
     let f = Fixture::new();
     f.old_programs();
+    f.manager.set_active("active");
     let before = fs::read(&f.config).unwrap();
-    let output = f
-        .command(true)
-        .env("LINGXI_INSTALL_FIXTURE_STATE", "active")
-        .output()
-        .unwrap();
+    let output = f.command(true).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("still active"));
     f.assert_old_programs();
@@ -253,11 +244,8 @@ fn reload_failure_restores_binaries_permissions_and_all_session_files() {
     let before = fs::read(&f.config).unwrap();
     let unit = f.config_home.join("systemd/user/lingxi.service");
     write(&unit, b"old unit\n", 0o600);
-    let output = f
-        .command(true)
-        .env("LINGXI_INSTALL_FIXTURE_FAIL_RELOAD", "1")
-        .output()
-        .unwrap();
+    f.manager.fail_reload(true);
+    let output = f.command(true).output().unwrap();
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("rollback: Ok"));
     f.assert_old_programs();
@@ -353,10 +341,5 @@ fn file_write_failure_rolls_back_programs_written_before_the_failure() {
     assert!(String::from_utf8_lossy(&output.stderr).contains("rollback: Ok"));
     f.assert_old_programs();
     assert_eq!(fs::read(&f.config).unwrap(), before);
-    assert!(
-        !f.calls.exists()
-            || !fs::read_to_string(&f.calls)
-                .unwrap()
-                .contains("daemon-reload")
-    );
+    assert!(!f.calls.exists() || !fs::read_to_string(&f.calls).unwrap().contains("Reload"));
 }

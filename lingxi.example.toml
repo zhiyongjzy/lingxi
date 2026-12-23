@@ -86,7 +86,7 @@ history_limit = 20
 # Super+H/J/K/L 或方向键切焦点；加 Shift 移动/交换；Super+R 调整宽高。
 # Super+A 启动器；Super+D 显示桌面/恢复；Super+L 向右；Super+Alt+L 打开原生锁屏。
 # Super+F1 查看有效键位；Super+Shift+E 弹出退出确认。
-# 命令行 --list-keybinds 也能查询。详见 KEYBINDINGS.md。
+# 命令行 --list-keybinds 也能查询。详见 docs/guides/keybindings.md。
 # [[binds]]
 # keys = "Super+Return"
 # action = "exec"

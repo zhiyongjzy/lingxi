@@ -171,17 +171,11 @@ fn previous_profile() -> Result<Option<Profile>, String> {
 }
 
 fn ensure_stopped(source_dir: &Path, bin: &Path) -> Result<(), String> {
-    let state = session::require(
-        "systemctl",
-        &[
-            "--user",
-            "show",
-            "lingxi.service",
-            "--property=ActiveState",
-            "--value",
-        ],
-    )?;
-    if !matches!(state.trim(), "inactive" | "failed") {
+    let manager = session::systemd::Manager::user_sync()?;
+    if manager
+        .unit_sync("lingxi.service")?
+        .is_some_and(|state| !state.terminal())
+    {
         return Err("Lingxi's managed session is still active. End it before installing; use --dry-run to preview.".into());
     }
     let bin = fs::canonicalize(bin).unwrap_or_else(|_| bin.to_path_buf());

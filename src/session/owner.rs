@@ -98,33 +98,6 @@ pub(super) fn remove(runtime: &Path, owner: &str) -> Result<bool, String> {
     fs::remove_file(path(runtime)).map_err(|e| e.to_string())?;
     Ok(true)
 }
-/// Read the typed systemd property rather than parsing shell-quoted environments.
-pub(super) fn unit_owner() -> Result<Option<String>, String> {
-    let connection = zbus::blocking::Connection::session().map_err(|e| e.to_string())?;
-    let manager = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.systemd1",
-        "/org/freedesktop/systemd1",
-        "org.freedesktop.systemd1.Manager",
-    )
-    .map_err(|e| e.to_string())?;
-    let path: zbus::zvariant::OwnedObjectPath = manager
-        .call("GetUnit", &("lingxi.service",))
-        .map_err(|e| e.to_string())?;
-    let service = zbus::blocking::Proxy::new(
-        &connection,
-        "org.freedesktop.systemd1",
-        path,
-        "org.freedesktop.systemd1.Service",
-    )
-    .map_err(|e| e.to_string())?;
-    let values: Vec<String> = service
-        .get_property("Environment")
-        .map_err(|e| e.to_string())?;
-    Ok(values
-        .iter()
-        .find_map(|s| s.strip_prefix("LINGXI_LOGIN_OWNER=").map(str::to_owned)))
-}
 #[cfg(test)]
 mod tests {
     use super::*;

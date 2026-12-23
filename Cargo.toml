@@ -43,6 +43,9 @@ serde_json = "1"
 
 # Native desktop notifications: standard D-Bus and bounded multilingual text.
 zbus = "5"
+# Use the same lightweight async runtime already used by zbus.
+async-io = "2"
+futures-lite = "2"
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 html-escape = "0.2"
 

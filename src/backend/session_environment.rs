@@ -1,13 +1,13 @@
 //! Native session environment lease and systemd readiness notification.
 use std::os::linux::net::SocketAddrExt;
 use std::{
-    ffi::{OsStr, OsString},
+    collections::BTreeMap,
+    ffi::OsStr,
     os::unix::{
         ffi::OsStrExt,
         net::{SocketAddr, UnixDatagram},
     },
-    process::{Child, Command, Stdio},
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub(crate) struct SessionEnvironment {
@@ -36,40 +36,42 @@ pub(crate) fn export(socket: &OsStr, control: &OsStr) -> Result<SessionEnvironme
     };
     let guard = SessionEnvironment { id };
     export_with(
-        OsStr::new("dbus-update-activation-environment"),
+        &crate::session::systemd::Manager::user_sync()?,
         socket,
         control,
         &guard.id,
-        Duration::from_secs(2),
     )?;
     Ok(guard)
 }
 
 fn export_with(
-    program: &OsStr,
+    manager: &crate::session::systemd::Manager,
     socket: &OsStr,
     control: &OsStr,
     id: &str,
-    timeout: Duration,
 ) -> Result<(), String> {
-    let mut display = OsString::from("WAYLAND_DISPLAY=");
-    display.push(socket);
-    let mut ipc = OsString::from("LINGXI_SOCKET=");
-    ipc.push(control);
-    let child = Command::new(program)
-        .arg("--systemd")
-        .arg(display)
-        .arg(ipc)
-        .arg("DISPLAY=")
-        .arg("XDG_CURRENT_DESKTOP=Lingxi")
-        .arg("XDG_SESSION_TYPE=wayland")
-        .arg(format!("{}={id}", crate::session::OWNER))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .map_err(|error| format!("Cannot start session environment exporter: {error}"))?;
-    wait_for_export(child, timeout)
+    let values = BTreeMap::from([
+        (
+            "WAYLAND_DISPLAY".into(),
+            socket
+                .to_str()
+                .ok_or("Wayland socket name must be UTF-8")?
+                .into(),
+        ),
+        (
+            "LINGXI_SOCKET".into(),
+            control
+                .to_str()
+                .ok_or("Control socket path must be UTF-8")?
+                .into(),
+        ),
+        ("DISPLAY".into(), String::new()),
+        ("XDG_CURRENT_DESKTOP".into(), "Lingxi".into()),
+        ("XDG_SESSION_TYPE".into(), "wayland".into()),
+        (crate::session::OWNER.into(), id.into()),
+    ]);
+    manager.set_environment_sync(&values)?;
+    manager.update_activation_environment_sync(&values)
 }
 
 pub(crate) fn ready() -> Result<(), String> {
@@ -90,102 +92,58 @@ fn ready_at(socket: &OsStr) -> std::io::Result<()> {
     Ok(())
 }
 
-fn wait_for_export(mut child: Child, timeout: Duration) -> Result<(), String> {
-    let start = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(format!("Session environment exporter failed: {status}"))
-                };
-            }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!(
-                    "Cannot wait for session environment exporter: {error}"
-                ));
-            }
-        }
-        if start.elapsed() >= timeout {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("Session environment exporter timed out".into());
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::{
-        os::unix::fs::PermissionsExt,
         sync::atomic::{AtomicUsize, Ordering},
+        time::Duration,
     };
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     #[test]
-    fn exports_owned_socket_and_only_the_session_values_as_literal_arguments() {
-        let dir = std::env::temp_dir().join(format!(
-            "lingxi-session-export-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&dir).unwrap();
-        let program = dir.join("capture");
-        let output = dir.join("arguments");
-        std::fs::write(
-            &program,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
-                output.display()
-            ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    fn exports_literal_values_through_the_private_bus() {
+        let server = crate::session::test_support::FakeSystemd::isolated();
+        let manager =
+            futures_lite::future::block_on(crate::session::systemd::Manager::at(server.address()))
+                .unwrap();
         export_with(
-            program.as_os_str(),
+            &manager,
             OsStr::new("wayland name;$literal"),
             OsStr::new("/run/user/1000/lingxi path;$literal.sock"),
             "test-instance",
-            Duration::from_secs(2),
         )
         .unwrap();
+        let values = manager.environment_sync().unwrap();
         assert_eq!(
-            std::fs::read_to_string(&output).unwrap(),
-            "--systemd\nWAYLAND_DISPLAY=wayland name;$literal\nLINGXI_SOCKET=/run/user/1000/lingxi path;$literal.sock\nDISPLAY=\nXDG_CURRENT_DESKTOP=Lingxi\nXDG_SESSION_TYPE=wayland\nLINGXI_SESSION_ID=test-instance\n"
+            values.get("WAYLAND_DISPLAY").map(String::as_str),
+            Some("wayland name;$literal")
         );
-        std::fs::remove_dir_all(dir).unwrap();
+        assert_eq!(
+            values.get("LINGXI_SOCKET").map(String::as_str),
+            Some("/run/user/1000/lingxi path;$literal.sock")
+        );
+        assert_eq!(
+            values.get(crate::session::OWNER).map(String::as_str),
+            Some("test-instance")
+        );
+        assert_eq!(values.len(), 6);
     }
     #[test]
-    fn failed_helper_is_reported() {
+    fn loss_of_the_manager_is_reported_during_export() {
+        let server = crate::session::test_support::FakeSystemd::isolated();
+        let manager =
+            futures_lite::future::block_on(crate::session::systemd::Manager::at(server.address()))
+                .unwrap();
+        drop(server);
         assert!(
             export_with(
-                OsStr::new("/bin/false"),
+                &manager,
                 OsStr::new("wayland-1"),
-                OsStr::new("/run/user/1000/lingxi-test.sock"),
-                "test-instance",
-                Duration::from_secs(1)
+                OsStr::new("/tmp/control.sock"),
+                "test-instance"
             )
-            .unwrap_err()
-            .contains("failed")
+            .is_err()
         );
-    }
-    #[test]
-    fn timeout_terminates_and_reaps_the_owned_helper() {
-        let child = Command::new("/bin/sleep").arg("5").spawn().unwrap();
-        let pid = child.id();
-        let start = Instant::now();
-        assert!(
-            wait_for_export(child, Duration::from_millis(30))
-                .unwrap_err()
-                .contains("timed out")
-        );
-        assert!(start.elapsed() < Duration::from_secs(2));
-        assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists());
     }
     #[test]
     fn readiness_is_sent_by_the_compositor_to_an_owned_notification_socket() {
