@@ -1,5 +1,5 @@
-//! Short-lived wpctl processes never run or wait on the compositor thread.
-use super::{Event, Failure, Job, Operation, Volume};
+//! Audio processes and logind requests never wait on the compositor thread.
+use super::{Event, Failure, Job, Operation, Reading, Target, Volume, backlight};
 use smithay::reexports::calloop::channel::SyncSender as EventSender;
 use std::{
     io::{self, Read},
@@ -80,11 +80,20 @@ impl Worker {
         let thread = std::thread::Builder::new()
             .name("lingxi-media".into())
             .spawn(move || {
+                // No device discovery, bus connection or extra thread at startup.
+                let mut backlight = None;
                 while let Ok(Message::Run(job)) = receiver.recv() {
                     if runner.stop.load(Ordering::Acquire) {
                         break;
                     }
-                    let result = runner.apply(job);
+                    let result = if job.target == Target::Backlight {
+                        backlight
+                            .get_or_insert_with(backlight::Controller::new)
+                            .adjust(job, &runner.stop, &runner.generation, runner.timeout)
+                            .map(Reading::Brightness)
+                    } else {
+                        runner.apply(job).map(Reading::Volume)
+                    };
                     if runner.stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -131,7 +140,11 @@ impl Runner {
     fn apply(&self, job: Job) -> Result<Volume, Failure> {
         // Resolve once for this transaction. A default-device change between
         // set/get must not make the OSD describe a different device.
-        let info = self.run(job, &["inspect".into(), job.target.alias().into()])?;
+        let alias = job
+            .target
+            .alias()
+            .ok_or_else(|| Failure::Unavailable("Not an audio target".into()))?;
+        let info = self.run(job, &["inspect".into(), alias.into()])?;
         let node = node_id(&info)
             .ok_or_else(|| Failure::Unavailable("Default audio device is unavailable".into()))?
             .to_string();
@@ -158,6 +171,9 @@ impl Runner {
                 args
             }
             Operation::ToggleMute => vec!["set-mute".into(), node.clone(), "toggle".into()],
+            Operation::Brightness { .. } => {
+                return Err(Failure::Unavailable("Not an audio operation".into()));
+            }
         };
         self.run(job, &args)?;
         let value = self.run(job, &["get-volume".into(), node])?;
@@ -563,10 +579,10 @@ mod tests {
         assert_eq!(result.len(), 1);
         assert_eq!(
             result[0].result.as_ref().unwrap(),
-            &Volume {
+            &Reading::Volume(Volume {
                 percent: 60,
                 muted: true
-            }
+            })
         );
     }
     #[test]

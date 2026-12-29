@@ -37,7 +37,7 @@ pub const HELP: &str = "lingxi [--winit | --drm | --headless] [--config PATH] [-
        lingxi --check-config [--config PATH]
        lingxi --list-keybinds [--config PATH]
        lingxi msg [--socket PATH] [--json] state|windows|workspaces|outputs|focused-window|config|version|reload|lock|show-desktop|screenshot|media
-Media commands: volume-up | volume-down | volume-mute | microphone-mute
+Media commands: volume-up | volume-down | volume-mute | microphone-mute | brightness-up | brightness-down
 Screenshot options: --kind region|screen|window [--target ID] [--no-edit] [--cursor]
 --drm --session exports the Wayland session to D-Bus/systemd user services.
 Headless options: --size WIDTHxHEIGHT --render-node PATH --exit-after SECONDS --snapshot PATH.ppm
@@ -232,6 +232,8 @@ fn parse_message(args: impl IntoIterator<Item = String>) -> Result<Command, Stri
             | "volume-down"
             | "volume-mute"
             | "microphone-mute"
+            | "brightness-up"
+            | "brightness-down"
             | "dismiss-notifications"
             | "toggle-do-not-disturb" => {
                 if command.replace(arg).is_some() {
@@ -273,6 +275,8 @@ mod tests {
             "volume-down",
             "volume-mute",
             "microphone-mute",
+            "brightness-up",
+            "brightness-down",
         ] {
             let Command::Message(options) =
                 parse(args(&format!("msg --socket /tmp/lingxi-test.sock {name}"))).unwrap()

@@ -1,7 +1,7 @@
 //! Media results enter through Calloop; window and input-mode state are untouched.
 use super::LingxiState;
 use crate::{
-    media::{Action, Event, Failure, Target},
+    media::{Action, Event, Failure, Reading, Target},
     osd::{Content, Kind},
 };
 use std::time::{Duration, Instant};
@@ -22,15 +22,7 @@ impl LingxiState {
             }
             Err(error) => {
                 self.media.last_error = Some(error.clone());
-                self.show_media_osd(
-                    if action == Action::ToggleMicrophoneMute {
-                        Target::Microphone
-                    } else {
-                        Target::Output
-                    },
-                    Content::Unavailable,
-                    output,
-                );
+                self.show_media_osd(action.target(), Content::Unavailable, output);
                 Err(error)
             }
         }
@@ -38,9 +30,13 @@ impl LingxiState {
     pub(crate) fn handle_media_event(&mut self, event: Event) {
         if let Some(event) = self.media.complete(event) {
             let content = match event.result {
-                Ok(volume) => Content::Level {
+                Ok(Reading::Volume(volume)) => Content::Level {
                     percent: volume.percent,
                     muted: volume.muted,
+                },
+                Ok(Reading::Brightness(brightness)) => Content::Level {
+                    percent: brightness.percent,
+                    muted: false,
                 },
                 Err(Failure::Unavailable(error)) => {
                     tracing::warn!(%error,"Media control failed");
@@ -69,6 +65,7 @@ impl LingxiState {
             match target {
                 Target::Output => Kind::Volume,
                 Target::Microphone => Kind::Microphone,
+                Target::Backlight => Kind::Brightness,
             },
             content,
             output,

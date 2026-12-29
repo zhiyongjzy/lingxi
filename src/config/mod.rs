@@ -263,6 +263,8 @@ fn default_binds() -> Vec<KeyBind> {
     add("XF86AudioRaiseVolume", "volume", Some("up"));
     add("XF86AudioMute", "volume", Some("mute-toggle"));
     add("XF86AudioMicMute", "microphone-mute", None);
+    add("XF86MonBrightnessUp", "brightness", Some("up"));
+    add("XF86MonBrightnessDown", "brightness", Some("down"));
     binds
 }
 

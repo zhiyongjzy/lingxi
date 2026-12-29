@@ -30,6 +30,7 @@
 - [输出生命周期](design/outputs.md)
 - [屏幕与工作区](design/multi-output.md)
 - [GPU 与 DMA-BUF 反馈](design/gpu.md)
+- [内屏背光控制](design/brightness.md)
 - [截图、标注与捕获](design/capture.md)
 - [光标与弹出菜单](design/cursor-popups.md)
 - [对话框与菜单输入](design/dialogs-and-menus.md)

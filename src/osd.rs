@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 pub(crate) enum Kind {
     Volume,
     Microphone,
+    Brightness,
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]

@@ -825,6 +825,8 @@ mod tests {
             "volume-down",
             "volume-mute",
             "microphone-mute",
+            "brightness-up",
+            "brightness-down",
             "media",
         ] {
             let bytes = format!("{{\"version\":1,\"command\":\"{name}\"}}\n");

@@ -1,4 +1,5 @@
-//! A single bounded audio worker; only the compositor owns the request queue.
+//! Audio and backlight share one bounded worker and compositor-owned queue.
+mod backlight;
 #[cfg(test)]
 mod tests;
 pub(crate) mod worker;
@@ -19,10 +20,22 @@ pub enum Action {
     VolumeDown,
     ToggleMute,
     ToggleMicrophoneMute,
+    BrightnessUp,
+    BrightnessDown,
 }
 impl Action {
     pub fn repeats(self) -> bool {
-        matches!(self, Self::VolumeUp | Self::VolumeDown)
+        matches!(
+            self,
+            Self::VolumeUp | Self::VolumeDown | Self::BrightnessUp | Self::BrightnessDown
+        )
+    }
+    pub(crate) fn target(self) -> Target {
+        match self {
+            Self::ToggleMicrophoneMute => Target::Microphone,
+            Self::BrightnessUp | Self::BrightnessDown => Target::Backlight,
+            _ => Target::Output,
+        }
     }
     pub(crate) fn ipc(command: &str) -> Option<Self> {
         match command {
@@ -30,6 +43,8 @@ impl Action {
             "volume-down" => Some(Self::VolumeDown),
             "volume-mute" => Some(Self::ToggleMute),
             "microphone-mute" => Some(Self::ToggleMicrophoneMute),
+            "brightness-up" => Some(Self::BrightnessUp),
+            "brightness-down" => Some(Self::BrightnessDown),
             _ => None,
         }
     }
@@ -40,18 +55,21 @@ impl Action {
 pub(crate) enum Target {
     Output,
     Microphone,
+    Backlight,
 }
 impl Target {
-    fn index(self) -> usize {
+    fn index(self) -> Option<usize> {
         match self {
-            Self::Output => 0,
-            Self::Microphone => 1,
+            Self::Output => Some(0),
+            Self::Microphone => Some(1),
+            Self::Backlight => None,
         }
     }
-    pub(crate) fn alias(self) -> &'static str {
+    pub(crate) fn alias(self) -> Option<&'static str> {
         match self {
-            Self::Output => "@DEFAULT_AUDIO_SINK@",
-            Self::Microphone => "@DEFAULT_AUDIO_SOURCE@",
+            Self::Output => Some("@DEFAULT_AUDIO_SINK@"),
+            Self::Microphone => Some("@DEFAULT_AUDIO_SOURCE@"),
+            Self::Backlight => None,
         }
     }
 }
@@ -61,10 +79,22 @@ pub(crate) struct Volume {
     pub percent: u16,
     pub muted: bool,
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct Brightness {
+    pub percent: u16,
+    pub device: String,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Reading {
+    Volume(Volume),
+    Brightness(Brightness),
+}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Operation {
     Adjust(i32),
     ToggleMute,
+    // Count key steps separately so coalescing stays correct on coarse hardware.
+    Brightness { steps: i32, percent: u16 },
 }
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Job {
@@ -94,6 +124,17 @@ impl Job {
                 self.id = next.id;
                 true
             }
+            (
+                Operation::Brightness { steps, percent },
+                Operation::Brightness {
+                    steps: additional,
+                    percent: next_percent,
+                },
+            ) if *percent == next_percent && steps.signum() == additional.signum() => {
+                *steps = (*steps + additional).clamp(-1000, 1000);
+                self.id = next.id;
+                true
+            }
             _ => false,
         }
     }
@@ -107,7 +148,7 @@ pub(crate) enum Failure {
 #[derive(Debug)]
 pub(crate) struct Event {
     pub job: Job,
-    pub result: Result<Volume, Failure>,
+    pub result: Result<Reading, Failure>,
 }
 
 #[derive(Default)]
@@ -121,6 +162,7 @@ pub(crate) struct State {
     latest: Option<(Target, Option<OutputId>)>,
     pub last_error: Option<String>,
     volumes: [Option<Volume>; 2],
+    brightness: Option<Brightness>,
 }
 impl State {
     pub fn active(&self, config: &MediaConfig) -> bool {
@@ -141,14 +183,18 @@ impl State {
             generation: self.generation,
             output,
             limit: config.volume_limit,
-            target: if action == Action::ToggleMicrophoneMute {
-                Target::Microphone
-            } else {
-                Target::Output
-            },
+            target: action.target(),
             operation: match action {
                 Action::VolumeUp => Operation::Adjust(i32::from(config.volume_step)),
                 Action::VolumeDown => Operation::Adjust(-i32::from(config.volume_step)),
+                Action::BrightnessUp | Action::BrightnessDown => Operation::Brightness {
+                    steps: if action == Action::BrightnessUp {
+                        1
+                    } else {
+                        -1
+                    },
+                    percent: config.brightness_step,
+                },
                 _ => Operation::ToggleMute,
             },
         };
@@ -196,12 +242,22 @@ impl State {
             return None;
         }
         match &event.result {
-            Ok(volume) => {
-                self.volumes[event.job.target.index()] = Some(*volume);
+            Ok(Reading::Volume(volume)) => {
+                if let Some(index) = event.job.target.index() {
+                    self.volumes[index] = Some(*volume);
+                }
+                self.last_error = None;
+            }
+            Ok(Reading::Brightness(brightness)) => {
+                self.brightness = Some(brightness.clone());
                 self.last_error = None;
             }
             Err(Failure::Unavailable(error)) => {
-                self.volumes[event.job.target.index()] = None;
+                if let Some(index) = event.job.target.index() {
+                    self.volumes[index] = None;
+                } else {
+                    self.brightness = None;
+                }
                 self.last_error = Some(error.clone());
             }
             Err(Failure::Cancelled) => unreachable!(),
@@ -224,6 +280,7 @@ impl State {
         self.control = None;
         self.in_flight = None;
         self.volumes = [None; 2];
+        self.brightness = None;
         self.last_error = Some(error);
     }
     pub fn deadline(&self) -> Option<Instant> {
@@ -237,6 +294,7 @@ impl State {
             "pending": self.pending.len(), "in_flight": self.in_flight.is_some(),
             "last_error": self.last_error, "last_confirmed_output": self.volumes[0],
             "last_confirmed_microphone": self.volumes[1], "configuration": config,
+            "backlight_backend": "logind", "last_confirmed_brightness": self.brightness,
         })
     }
 }

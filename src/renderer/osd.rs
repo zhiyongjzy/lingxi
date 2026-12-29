@@ -121,6 +121,26 @@ fn icon(pixmap: &mut Pixmap, view: &View, transform: SkiaTransform, color: [u8; 
             path.move_to(30., 56.);
             path.line_to(44., 56.);
         }
+        Kind::Brightness => {
+            if let Some(circle) = PathBuilder::from_circle(37., 35., 8.) {
+                pixmap.stroke_path(
+                    &circle,
+                    &paint,
+                    &Stroke {
+                        width: 2.,
+                        ..Default::default()
+                    },
+                    transform,
+                    None,
+                );
+            }
+            for ray in 0..8 {
+                let angle = ray as f32 * std::f32::consts::FRAC_PI_4;
+                let (y, x) = angle.sin_cos();
+                path.move_to(37. + x * 12., 35. + y * 12.);
+                path.line_to(37. + x * 17., 35. + y * 17.);
+            }
+        }
     }
     if let Some(path) = path.finish() {
         pixmap.stroke_path(
@@ -181,6 +201,7 @@ fn paint(view: &View, key: &Key, font: Option<&Font>) -> Option<MemoryRenderBuff
     let label = match view.kind {
         Kind::Volume => "Volume",
         Kind::Microphone => "Microphone",
+        Kind::Brightness => "Brightness",
     };
     let value = match view.content {
         Content::Level {

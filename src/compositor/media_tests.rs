@@ -25,7 +25,7 @@ fn take(h: &mut Harness, receiver: &mpsc::Receiver<Message>) -> media::Job {
 fn complete(h: &mut Harness, job: media::Job, percent: u16, muted: bool) {
     h.state.handle_media_event(media::Event {
         job,
-        result: Ok(media::Volume { percent, muted }),
+        result: Ok(media::Reading::Volume(media::Volume { percent, muted })),
     });
 }
 #[test]
@@ -225,26 +225,103 @@ fn locked_custom_exec_does_not_gain_the_builtin_media_exception() {
 #[test]
 fn nested_and_disabled_media_keys_belong_to_the_client() {
     for disabled in [false, true] {
-        let mut h = Harness::new();
-        h.request(Request::Create(true));
-        let _receiver = disabled.then(|| attach(&mut h));
-        h.state.config.media.enabled = !disabled;
-        tap(&mut h, 115);
-        h.request(Request::Sync);
-        assert_eq!(
-            h.events
-                .lock()
-                .unwrap()
-                .keys
-                .iter()
-                .copied()
-                .filter(|(code, _)| *code == 115)
-                .collect::<Vec<_>>(),
-            [(115, true), (115, false)]
-        );
-        assert!(h.state.osd.view.is_none());
-        assert_eq!(h.state.media_snapshot()["pending"], 0);
+        for code in [115, 225] {
+            let mut h = Harness::new();
+            h.request(Request::Create(true));
+            let _receiver = disabled.then(|| attach(&mut h));
+            h.state.config.media.enabled = !disabled;
+            tap(&mut h, code);
+            h.request(Request::Sync);
+            assert_eq!(
+                h.events
+                    .lock()
+                    .unwrap()
+                    .keys
+                    .iter()
+                    .copied()
+                    .filter(|(key, _)| *key == code)
+                    .collect::<Vec<_>>(),
+                [(code, true), (code, false)]
+            );
+            assert!(h.state.osd.view.is_none());
+            assert_eq!(h.state.media_snapshot()["pending"], 0);
+        }
     }
+}
+
+#[test]
+fn brightness_keys_repeat_and_keep_window_focus_and_locked_password_isolated() {
+    let mut h = Harness::new();
+    h.request(Request::Create(true));
+    let receiver = attach(&mut h);
+    let before = h.state.control_snapshot(crate::control::Query::Windows);
+    // evdev KEY_BRIGHTNESSUP/DOWN, using the production XKB/input path.
+    key(&mut h, 225, true);
+    let job = take(&mut h, &receiver);
+    assert_eq!(job.target, media::Target::Backlight);
+    assert_eq!(
+        job.operation,
+        media::Operation::Brightness {
+            steps: 1,
+            percent: 5
+        }
+    );
+    h.state.controls.repeat.as_mut().unwrap().next = Instant::now();
+    h.state.input_tick();
+    key(&mut h, 225, false);
+    assert!(h.state.controls.repeat.is_none());
+    h.state.handle_media_event(media::Event {
+        job,
+        result: Ok(media::Reading::Brightness(media::Brightness {
+            percent: 55,
+            device: "panel".into(),
+        })),
+    });
+    let job = take(&mut h, &receiver);
+    h.state.handle_media_event(media::Event {
+        job,
+        result: Ok(media::Reading::Brightness(media::Brightness {
+            percent: 60,
+            device: "panel".into(),
+        })),
+    });
+    assert_eq!(h.state.osd.view.as_ref().unwrap().kind, Kind::Brightness);
+    assert_eq!(
+        h.state.control_snapshot(crate::control::Query::Windows),
+        before
+    );
+    h.state.begin_internal_lock();
+    h.confirm_lock_outputs();
+    tap(&mut h, 30);
+    let password = h.state.native_lock.password.text().to_owned();
+    tap(&mut h, 224);
+    let job = take(&mut h, &receiver);
+    assert_eq!(
+        job.operation,
+        media::Operation::Brightness {
+            steps: -1,
+            percent: 5
+        }
+    );
+    h.state.handle_media_event(media::Event {
+        job,
+        result: Ok(media::Reading::Brightness(media::Brightness {
+            percent: 55,
+            device: "panel".into(),
+        })),
+    });
+    assert_eq!(h.state.native_lock.password.text(), password);
+    assert!(h.state.locked);
+    h.request(Request::Sync);
+    assert!(
+        h.events
+            .lock()
+            .unwrap()
+            .keys
+            .iter()
+            .all(|(code, _)| ![224, 225].contains(code))
+    );
+    assert!(h.state.controls.consumed.is_empty());
 }
 #[test]
 fn pause_and_reload_cancel_pending_changes_and_reject_late_feedback() {
@@ -294,90 +371,93 @@ fn native_osd_gpu_cache_scale_fullscreen_lock_and_capture_filtering() {
     let mut h = Harness::new();
     let mut renderer = super::wallpaper_scene::renderer();
     let output = h.state.primary_output().unwrap().clone();
-    for scale in [1., 1.5, 2.] {
-        let mode = smithay::output::Mode {
-            size: (1920, 1080).into(),
-            refresh: 60000,
-        };
-        output.change_current_state(
-            Some(mode),
-            None,
-            Some(smithay::output::Scale::Fractional(scale)),
-            Some((-1280, 80).into()),
-        );
-        output.set_preferred(mode);
-        h.state
-            .reconcile_outputs(vec![("test".into(), output.clone())]);
-        let id = h.state.outputs.output_id(&output).unwrap();
-        h.state.refresh_wallpapers(false);
-        wallpaper::prepare(&mut renderer, &mut h.state);
-        h.state.osd.show(
-            Kind::Volume,
-            Content::Level {
-                percent: 45,
-                muted: false,
-            },
-            Some(id),
-            Duration::from_secs(60),
-            Instant::now(),
-        );
-        let source = super::super::capture::CaptureSource::Output(id, output.clone());
-        let image = |renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
-                     state: &LingxiState,
-                     purpose| {
-            crate::renderer::capture::image_for(
-                renderer, &None, state, &source, false, [0.; 4], purpose,
-            )
-            .unwrap()
-            .0
-        };
-        let local = image(&mut renderer, &h.state, scene::Purpose::Display);
-        let count = h.state.scene_cache.osd.borrow().rasterizations;
-        let same = image(&mut renderer, &h.state, scene::Purpose::Display);
-        assert_eq!(local.rgba, same.rgba);
-        assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count);
-        let screenshot = image(&mut renderer, &h.state, scene::Purpose::Screenshot);
-        let sharing = image(&mut renderer, &h.state, scene::Purpose::ScreenCast);
-        assert_eq!(screenshot.rgba, sharing.rgba);
-        assert_ne!(local.rgba, screenshot.rgba);
-        assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count);
-        let geometry =
-            super::super::geometry::OutputGeometry::new(&h.state.space, &output).unwrap();
-        let rect = crate::renderer::osd::rectangle(&h.state, &output).unwrap();
-        let center = geometry.global_to_physical((rect.loc.x + 100, rect.loc.y + 55).into());
-        let at = (center.y as usize * local.width as usize + center.x as usize) * 4;
-        assert!(
-            local.rgba[at + 1] > 180 && local.rgba[at] < 40,
-            "volume bar must have real scaled pixels"
-        );
-        if scale == 1.5 {
-            if let Some(path) = std::env::var_os("LINGXI_OSD_PREVIEW") {
-                image::save_buffer(
-                    path,
-                    &local.rgba,
-                    local.width,
-                    local.height,
-                    image::ColorType::Rgba8,
+    for kind in [Kind::Volume, Kind::Brightness] {
+        for scale in [1., 1.5, 2.] {
+            let mode = smithay::output::Mode {
+                size: (1920, 1080).into(),
+                refresh: 60000,
+            };
+            output.change_current_state(
+                Some(mode),
+                None,
+                Some(smithay::output::Scale::Fractional(scale)),
+                Some((-1280, 80).into()),
+            );
+            output.set_preferred(mode);
+            h.state
+                .reconcile_outputs(vec![("test".into(), output.clone())]);
+            let id = h.state.outputs.output_id(&output).unwrap();
+            h.state.refresh_wallpapers(false);
+            wallpaper::prepare(&mut renderer, &mut h.state);
+            h.state.osd.show(
+                kind,
+                Content::Level {
+                    percent: 45,
+                    muted: false,
+                },
+                Some(id),
+                Duration::from_secs(60),
+                Instant::now(),
+            );
+            let source = super::super::capture::CaptureSource::Output(id, output.clone());
+            let image = |renderer: &mut smithay::backend::renderer::gles::GlesRenderer,
+                         state: &LingxiState,
+                         purpose| {
+                crate::renderer::capture::image_for(
+                    renderer, &None, state, &source, false, [0.; 4], purpose,
                 )
-                .unwrap();
+                .unwrap()
+                .0
+            };
+            let local = image(&mut renderer, &h.state, scene::Purpose::Display);
+            let count = h.state.scene_cache.osd.borrow().rasterizations;
+            let same = image(&mut renderer, &h.state, scene::Purpose::Display);
+            assert_eq!(local.rgba, same.rgba);
+            assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count);
+            let screenshot = image(&mut renderer, &h.state, scene::Purpose::Screenshot);
+            let sharing = image(&mut renderer, &h.state, scene::Purpose::ScreenCast);
+            assert_eq!(screenshot.rgba, sharing.rgba);
+            assert_ne!(local.rgba, screenshot.rgba);
+            assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count);
+            let geometry =
+                super::super::geometry::OutputGeometry::new(&h.state.space, &output).unwrap();
+            let rect = crate::renderer::osd::rectangle(&h.state, &output).unwrap();
+            let center = geometry.global_to_physical((rect.loc.x + 100, rect.loc.y + 55).into());
+            let at = (center.y as usize * local.width as usize + center.x as usize) * 4;
+            assert!(
+                local.rgba[at + 1] > 180 && local.rgba[at] < 40,
+                "level bar must have real scaled pixels"
+            );
+            if scale == 1.5 {
+                if let Some(path) = std::env::var_os("LINGXI_OSD_PREVIEW") {
+                    image::save_buffer(
+                        path,
+                        &local.rgba,
+                        local.width,
+                        local.height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
             }
+            h.state.osd.view.as_mut().unwrap().content = Content::Level {
+                percent: 65,
+                muted: false,
+            };
+            image(&mut renderer, &h.state, scene::Purpose::Display);
+            assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count + 1);
+            h.state.pointer_location =
+                (f64::from(rect.loc.x + 100), f64::from(rect.loc.y + 55)).into();
+            let mut cursor = Vec::new();
+            crate::renderer::cursor::push_cursor(&mut renderer, &h.state, &output, &mut cursor);
+            assert!(!cursor.is_empty());
+            let with_cursor = scene::build_scene(&mut renderer, &None, &h.state, &output, true);
+            assert_eq!(
+                with_cursor[0].id(),
+                cursor[0].id(),
+                "the cursor stays above the OSD"
+            );
         }
-        h.state.osd.view.as_mut().unwrap().content = Content::Level {
-            percent: 65,
-            muted: false,
-        };
-        image(&mut renderer, &h.state, scene::Purpose::Display);
-        assert_eq!(h.state.scene_cache.osd.borrow().rasterizations, count + 1);
-        h.state.pointer_location = (f64::from(rect.loc.x + 100), f64::from(rect.loc.y + 55)).into();
-        let mut cursor = Vec::new();
-        crate::renderer::cursor::push_cursor(&mut renderer, &h.state, &output, &mut cursor);
-        assert!(!cursor.is_empty());
-        let with_cursor = scene::build_scene(&mut renderer, &None, &h.state, &output, true);
-        assert_eq!(
-            with_cursor[0].id(),
-            cursor[0].id(),
-            "the cursor stays above the OSD"
-        );
     }
     let window = h.request(Request::Create(true));
     h.state.set_fullscreen(&h.window(window), true);

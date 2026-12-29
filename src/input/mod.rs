@@ -79,6 +79,11 @@ impl Action {
                 _ => None,
             },
             "microphone-mute" => no_arg(Self::Media(crate::media::Action::ToggleMicrophoneMute)),
+            "brightness" => match arg? {
+                "up" => Some(Self::Media(crate::media::Action::BrightnessUp)),
+                "down" => Some(Self::Media(crate::media::Action::BrightnessDown)),
+                _ => None,
+            },
             "screenshot" => match arg.unwrap_or("region") {
                 kind @ ("region" | "screen" | "window") => Some(Self::Screenshot(kind.into())),
                 _ => None,

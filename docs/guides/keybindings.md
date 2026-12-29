@@ -32,6 +32,7 @@
 | 当前窗口 / 当前屏幕截图 | Alt+Print / Ctrl+Print |
 | 音量增减 | XF86AudioRaiseVolume / XF86AudioLowerVolume，支持长按 |
 | 输出静音 / 麦克风静音 | XF86AudioMute / XF86AudioMicMute，每次按下切换一次 |
+| 内屏亮度增减 | XF86MonBrightnessUp / XF86MonBrightnessDown，默认每步 5 个百分点，支持长按 |
 
 调整每步 10 个逻辑像素，Shift 加速到 50px。按住方向、移动、MRU 切换或调整键可以重复；
 关闭、启动应用和切换全屏/浮动只触发一次。

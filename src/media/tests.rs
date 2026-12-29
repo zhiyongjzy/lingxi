@@ -52,10 +52,10 @@ fn repeated_volume_merges_without_crossing_a_direction_or_mute_boundary() {
     );
     state.complete(Event {
         job: first,
-        result: Ok(Volume {
+        result: Ok(Reading::Volume(Volume {
             percent: 100,
             muted: false,
-        }),
+        })),
     });
     assert_eq!(state.deadline(), Some(now + DISPATCH_INTERVAL));
     state.dispatch(now);
@@ -109,10 +109,10 @@ fn cancellation_rejects_old_results_and_resumes_only_after_the_old_job_finishes(
         state
             .complete(Event {
                 job: old,
-                result: Ok(Volume {
+                result: Ok(Reading::Volume(Volume {
                     percent: 50,
                     muted: false
-                })
+                }))
             })
             .is_none()
     );
@@ -139,10 +139,10 @@ fn stale_speaker_result_does_not_replace_the_latest_microphone_feedback() {
         state
             .complete(Event {
                 job,
-                result: Ok(Volume {
+                result: Ok(Reading::Volume(Volume {
                     percent: 40,
                     muted: false
-                })
+                }))
             })
             .is_none()
     );
@@ -159,12 +159,105 @@ fn stale_speaker_result_does_not_replace_the_latest_microphone_feedback() {
         state
             .complete(Event {
                 job,
-                result: Ok(Volume {
+                result: Ok(Reading::Volume(Volume {
                     percent: 80,
                     muted: true
-                })
+                }))
             })
             .is_some()
     );
+    assert_eq!(state.deadline(), None);
+}
+
+#[test]
+fn brightness_steps_merge_without_crossing_audio_or_direction_boundaries() {
+    let (mut state, receiver) = state();
+    let config = MediaConfig::default();
+    let now = Instant::now();
+    state.enqueue(Action::BrightnessUp, None, &config).unwrap();
+    state.dispatch(now);
+    let first = take(&receiver);
+    for _ in 0..9 {
+        state.enqueue(Action::BrightnessUp, None, &config).unwrap();
+    }
+    state
+        .enqueue(Action::BrightnessDown, None, &config)
+        .unwrap();
+    state.enqueue(Action::VolumeUp, None, &config).unwrap();
+    assert_eq!(
+        state
+            .pending
+            .iter()
+            .map(|job| job.operation)
+            .collect::<Vec<_>>(),
+        [
+            Operation::Brightness {
+                steps: 9,
+                percent: 5
+            },
+            Operation::Brightness {
+                steps: -1,
+                percent: 5
+            },
+            Operation::Adjust(5),
+        ]
+    );
+    assert_eq!(state.deadline(), None);
+    state.complete(Event {
+        job: first,
+        result: Ok(Reading::Brightness(Brightness {
+            percent: 55,
+            device: "panel".into(),
+        })),
+    });
+    assert_eq!(state.brightness.as_ref().unwrap().percent, 55);
+    assert_eq!(state.volumes, [None; 2]);
+    state.dispatch(now + DISPATCH_INTERVAL);
+    assert_eq!(take(&receiver).target, Target::Backlight);
+}
+
+#[test]
+fn unavailable_or_cancelled_backlight_does_not_disable_audio_or_accept_stale_feedback() {
+    let (mut state, receiver) = state();
+    let config = MediaConfig::default();
+    let now = Instant::now();
+    state
+        .enqueue(Action::BrightnessDown, None, &config)
+        .unwrap();
+    state.dispatch(now);
+    let job = take(&receiver);
+    state.complete(Event {
+        job,
+        result: Err(Failure::Unavailable("No backlight".into())),
+    });
+    assert!(state.active(&config));
+    state.enqueue(Action::VolumeUp, None, &config).unwrap();
+    state.dispatch(now + DISPATCH_INTERVAL);
+    let audio = take(&receiver);
+    assert_eq!(audio.target, Target::Output);
+    state.complete(Event {
+        job: audio,
+        result: Ok(Reading::Volume(Volume {
+            percent: 40,
+            muted: false,
+        })),
+    });
+    state.enqueue(Action::BrightnessUp, None, &config).unwrap();
+    state.dispatch(now + DISPATCH_INTERVAL * 2);
+    let old = take(&receiver);
+    state.cancel();
+    assert!(
+        state
+            .complete(Event {
+                job: old,
+                result: Ok(Reading::Brightness(Brightness {
+                    percent: 70,
+                    device: "panel".into()
+                }))
+            })
+            .is_none()
+    );
+    assert!(state.brightness.is_none());
+    assert_eq!(state.volumes[0].unwrap().percent, 40);
     assert_eq!(state.deadline(), None);
 }
