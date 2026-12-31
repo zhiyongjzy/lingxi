@@ -1,13 +1,9 @@
 # Runtime configuration and control architecture
 
-当前版本核对：2026-12-16。IPC、配置热重载与完整输出规则已实现，静止窗口的装饰配置变化参与损伤跟踪；授权白名单修改需要重启。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+IPC、配置热重载与完整输出规则已实现，静止窗口的装饰配置变化参与损伤跟踪；授权白名单修改需要重启。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
-Based on `cfc85a7`, developed in `codex/runtime-config-20261204`. The compositor
-main loop remains the sole owner of window, workspace, input and display state.
-This change adds three related capabilities: queries over IPC, reliable config
-reload, and persistent display configuration. It does not start a second window
-manager, replace system graphics libraries, or restart a user's desktop.
+The main loop is the sole owner of window, workspace, input and display state. IPC and configuration reload use bounded background I/O and typed commands.
 
 ## Ownership and event flow
 
@@ -150,16 +146,14 @@ identity/layout preservation, key release pairing and scale notifications.
 Exercise actual IPC sockets (malformed/slow clients, concurrent queries,
 reload failure/success, atomic file replacement and cleanup) in an isolated
 runtime directory, plus GPU pixel/coordinate regressions and existing Feibai
-tests on N100. Physical mode changes, dual displays and NVIDIA behavior remain
-explicit later acceptance steps. Compile only in the existing N100 environment;
-do not install a compiler or compositor packages on the company laptop.
+tests in isolated environments. Physical mode changes, multiple displays and recovery require separate acceptance.
 
 ## 使用
 
 在灵犀内启动的终端会得到本实例的 `LINGXI_SOCKET`。SSH 下需要明确指定日志中
 `Lingxi control IPC ready` 所列的 socket，避免连接到别的会话。
 
-N100 使用 fish 时，也可只在当前 SSH 终端设置环境变量：
+使用 fish 时，也可只在当前 SSH 终端设置环境变量：
 
 ```fish
 set -gx LINGXI_SOCKET /run/user/1000/lingxi-PID-NONCE.sock
@@ -181,7 +175,7 @@ lingxi msg --socket /run/user/1000/lingxi-PID-NONCE.sock --json outputs
 ```
 
 支持 `state`、`windows`、`workspaces`、`outputs`、`focused-window`、`config`、
-`version`、`reload`、`lock`、`show-desktop` 和 `screenshot`。`config` 返回已应用修订号、选定配置路径和最近错误；
+`version`、`reload`、`lock`、`show-desktop`、`screenshot` 和 `media`。媒体动作包含 `volume-up`、`volume-down`、`volume-mute`、`microphone-mute`、`brightness-up` 和 `brightness-down`，参数与状态见 [媒体控制](media.md)。`config` 返回已应用修订号、选定配置路径和最近错误；
 未映射/隐藏窗口的实际屏幕几何为 null。输出列表保留已连接但未启用/未获 CRTC
 的屏幕能力。模式的 `refresh_millihz` 是毫赫兹，不把 59.94 Hz 写成整数 60 Hz。
 
@@ -232,26 +226,8 @@ scale 支持 0.25–8 的有限值；模式必须是设备实际提供的模式�
 或 seat 失权导致恢复也失败，旧配置仍保留，输出进入待恢复状态，IPC 明确报错。
 物理双屏和 NVIDIA 模式切换仍需用户最后确认后单独实测。
 
-N100 当前 main 试用（先保存工作并自行退出当前会话）：
+## 安装与验证
 
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.toml
-```
-
-启动后先查询 windows/outputs；编辑间距或绑定，确认即时生效；改坏 TOML，确认窗口
-继续使用、修订号不变、config 查询有错误；改回有效配置恢复正常。单屏可先验证
-缩放，真实双屏与 VT/拔插保持独立验收，不由自动测试代替。
-
-
-## 验证记录（2026-12-04）
-
-完整 N100 回归通过：162 个 main/protocol/GPU/IME/Firefox 测试和 15 个布局/动画算法测试，合计 **177 passed，0 failed，0 ignored**。格式与 all-target Clippy correctness/suspicious 检查通过，样式建议仍保留。优化发布版与 N100 配置检查通过。
-
-发布 SHA-256：`b91f772c93c4bfa572ef9a4dd4d0851d7a32df9bca272d46183c5a6a4d93dccf`。
-
-在隔离 headless 后端运行真实 Alacritty，通过公开 IPC 和配置文件验证：原子保存自动重载、1.25 缩放和负输出位置、窗口身份/工作区保留、坏语法与不支持模式拒绝、CLI JSON 查询、恢复原配置、正常退出 socket 清理。初版与最终 wl_compositor-v6 发布版分别通过 app-smoke-01 和 app-smoke-02。新增协议回归发现默认 wl_compositor v5 不会发送 preferred-buffer-scale/transform，现已采用 SDK new_v6 并验证晚创建对象、popup/cursor/IME 及宿主 flip 校正。
-
-验证目录：`/home/jzy/code/lingxi-runtime-config-review-20261204`，包含 full-tests-root.log、clippy-root.log、release-root.log、config-root.log 与两轮应用验收状态/画面。
-
-自动验证期间代码位于独立 `codex/runtime-config-20261204` 分支，main 保持 cfc85a7，未替换当前物理桌面，不修改飞白源码。2026-12-08 用户启动新候选并确认 IPC 查询正常（SSH 终端显式设置 socket 后），随后授权提交并合入 main。实际双屏、模式切换/设备恢复和 NVIDIA 验收仍后置；配置与协议测试不能代替物理验收。
+当前配置与启动方式由 [用户安装](install.md) 和 [会话启动](session.md) 管理。
+进入桌面后查询窗口和输出，编辑间距或绑定并确认热重载；无效 TOML 应保留原配置与修订号，恢复合法内容后应再次成功。
+物理模式切换、多屏与 VT/拔插分别验收。回归与历史结果见 [开发与验收](../development/testing.md) 和 [验证历史](../development/validation-history.md)。

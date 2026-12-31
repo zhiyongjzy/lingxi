@@ -1,7 +1,7 @@
 # GPU 设备反馈与客户端硬件加速
 
-当前版本核对：2026-12-15 main `c46c9e5`。三个后端共享实际 EGL 设备和 DMA-BUF 能力发现；具体客户端是否硬件加速仍需独立确认。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+三个后端共享实际 EGL 设备和 DMA-BUF 能力发现；具体客户端是否硬件加速仍需独立确认。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 灵犀自身使用 GPU 合成画面，并不代表它的客户端也使用 GPU。Mesa 的 Wayland EGL
 需要从合成器获知渲染设备及缓冲区格式；缺少设备发现路径时，Alacritty 等应用会
@@ -79,7 +79,7 @@ python3 scripts/gpu-smoke.py --baseline /path/to/old/lingxi \
 这些脚本需要已有的 Mesa EGL/GLES、Alacritty，以及可访问的 DRM render node。
 固定图形 API 的探针与受控工作负载不能替代所有应用和驱动的日常兼容性验证。
 
-2026-12-02 的 N100 验证：完整 **83 项测试**、Clippy correctness/suspicious 检查和
+2026-12-02 的隔离验证：完整 **83 项测试**、Clippy correctness/suspicious 检查和
 release 编译通过。相同 1280×720 离屏输出下，最终脚本显式禁止个人服务自启动，
 一次 8 秒的 30 Hz 输出对比如下。
 CPU 100% 表示一个逻辑核；这些是受控样本，不是通用 benchmark。
@@ -87,27 +87,12 @@ CPU 100% 表示一个逻辑核；这些是受控样本，不是通用 benchmark�
 | 版本/后端 | Alacritty 渲染器 | 输出负载 CPU | 静态 CPU |
 |---|---|---:|---:|
 | 修复前 / headless | llvmpipe | 73.87% | 0.00% |
-| 修复后 / headless | Intel ADL-N | 2.62% | 0.00% |
-| 修复后 / 嵌套 Winit | Intel ADL-N | 2.87% | 0.00% |
+| 修复后 / headless | Intel GPU | 2.62% | 0.00% |
+| 修复后 / 嵌套 Winit | Intel GPU | 2.87% | 0.00% |
 
 两个新后端的 feedback 都对应实际 Intel render node，Alacritty 日志确认硬件
-渲染；三个隔离会话都保持客户端映射并完成截图。其他厂商硬件尚未实测。
-持久记录：`/home/jzy/code/lingxi-gpu-validation-20261202/comparison-final`。
+渲染；三个隔离会话都保持客户端映射并完成截图。驱动的完整兼容范围仍需独立验收。
 
-## N100 试用
+## 实机验证
 
-GPU 修复与后续运行时/桌面功能均已合入主仓库 main。旧
-`/home/jzy/code/lingxi-dmabuf-feedback-20261202` 是开发时的历史 worktree。
-
-保存工作后退出旧灵犀：Super+Shift+E，松开修饰键，再按 Enter。然后从可用 TTY
-启动新版本：
-
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.toml
-```
-
-在新会话打开新的 Alacritty；已有自启动脚本会启动飞白。已有 Alacritty/EGL 实例不会
-因为另一个目录中编译了新版本而自动改变渲染设备。实际 DRM 会话下的终端输出、
-窗口操作、Firefox 菜单和中文输入已有用户正常反馈；实际双屏、恢复和长期运行仍需验收。
-GPU 合成/客户端渲染与视频解码是不同路径，视频硬解还取决于 VA-API 驱动、应用和编码格式。
+按 [用户安装](../guides/install.md) 与 [会话启动](../guides/session.md) 进入桌面。物理显示、输入、TTY、拔插和锁屏恢复分别验收；历史结果见 [验证历史](../development/validation-history.md)。

@@ -1,12 +1,10 @@
 # 截图、标注与屏幕共享
 
 2026-12-15：截图/标注与公共 ScreenCast 已实现，服务部署改用标准 systemd 用户会话和 D-Bus 激活；区域交互以 CAPTURE-UX 为准。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 区域截图的后续交互已优化为“松手显示小工具栏，Ctrl+C 复制退出，标注按需进入”，
-当前交互和验证见 [CAPTURE-UX.md](../guides/screenshots.md)。本页保留共享架构与首版历史验收记录。
-
-本轮基线为 main cc31175；开发 worktree 为 codex/capture-20261210。用户已授权本轮一起实现截图、基础标注和屏幕共享。自动锁屏、灭屏与挂起协调保持后置；公司笔记本部署仍需用户最后明确确认。
+当前交互和验证见 [截图与标注](../guides/screenshots.md)。本页保留共享架构与首版历史验收记录。
 
 ## 架构决定
 
@@ -31,7 +29,7 @@ CaptureTarget 使用稳定 OutputId / WindowId；每次捕获记录实际来源�
 
 ## 验证与实施顺序
 
-先建立捕获核心及编辑器 IME/GPU 验证，再完成选区和标注输出，随后接 ext 协议及 Portal/PipeWire。每一阶段补足真实行为回归与像素测试；优先复用现有 N100 离屏 harness。
+先建立捕获核心及编辑器 IME/GPU 验证，再完成选区和标注输出，随后接 ext 协议及 Portal/PipeWire。每一阶段补足真实行为回归与像素测试；复用隔离的离屏 harness。
 
 验收覆盖：实际像素与尺寸、负屏幕原点、分数缩放/旋转、窗口遮挡/菜单、中文 preedit/commit、复制后退出、IO 失败、取消/锁屏/拔屏、缓冲尺寸与格式、重复共享与较长共享结束后的释放。自动测试不替代真实双屏或物理交互；新版本不自动替换当前 DRM 会话。
 
@@ -77,8 +75,7 @@ flowchart LR
 `lingxi-screenshot` 放在同一目录。普通截图继续直接使用正式配置，不依赖 Portal。
 
 共享使用 [标准会话服务](session-services.md)：安装发行版 Portal/PipeWire 依赖，
-执行 `lingxi session install --config PATH --apply`，结束旧会话后从本地 TTY 执行
-`lingxi session start`。原来的飞白自启动保留。用 `lingxi session check` 查看当前实例
+按 [用户安装](../guides/install.md) 登记用户资源，再按 [会话启动](../guides/session.md) 进入标准服务会话。原来的飞白自启动保留。用 `lingxi session check` 查看当前实例
 授权、公共 ScreenCast 来源、Wayland/PipeWire socket 和会话管理器状态。
 
 会话服务取代旧的 `capture-services.py` 和 `prepare-capture-config.py`，这两个脚本已经删除。
@@ -103,45 +100,7 @@ IPC 回复表示请求已接收；`state.capture.clipboard_image` 表示当前�
 日常部署优先使用发行版软件包。历史捕获运行前缀使用未修改的 wlr 0.9.0、Portal 1.22.1
 和 WirePlumber 0.5.19。主程序继续依赖 crates.io Smithay 0.7.0。
 
-## 历史验证记录（2026-12-10）
-
-在 N100 运行完整普通、GPU、真实 Firefox/飞白回归，共 **200 passed，0 failed**。
-此前明确保留的三个 Smithay 0.7 锁屏问题仍被排除，没有计入通过项：
-`rejected_lock_object_cannot_unlock_a_locked_session`、
-`destroyed_surface_releases_the_canonical_output_for_replacement`、
-`duplicate_output_alias_is_rejected_without_exposing_the_session`。
-这些是旧外部锁屏路径的历史排除项；当前源码已删除该路径及对应测试，不能把它们当作当前忽略项。
-
-新增验证覆盖来源身份失效、Print/Alt+Print/Ctrl+Print、按下/释放配对、取消与焦点恢复、
-上下像素顺序、窗口遮挡与 popup、旋转/1.5 缩放的冻结选区、格式与缓冲大小校验、
-静止画面等待及锁屏停止。真实编辑器使用 Mesa Intel(R) Graphics (ADL-N)，飞白中文
-preedit/commit、标注导出和退出后的剪贴板都已验证；新独立客户端收到完整 PNG。
-
-公共 Portal 请求与真实 PipeWire 消费者通过：
-
-| 场景 | 实际结果 |
-| --- | --- |
-| 整屏 / 单窗口，SHM | 各收到 10 帧，9 次内容变化 |
-| 整屏 / 单窗口，DMA-BUF | 各收到 10 帧 GPU 缓冲，9 次内容变化 |
-| 取消与重复共享 | 正确取消，并能再次建立会话 |
-| 共享中改成 1.25 缩放、90° 旋转 | 收到新约束及格式变化；40 帧，最终 720×1280 |
-| 持续共享 | 300 帧，299 次内容变化，随后正常销毁 |
-| 共享中锁屏 | 普通桌面来源停止，消费者确认停止 |
-
-这些是功能回归，不能作为性能基准或全天稳定性的证明。主要产物在 N100
-`/tmp/lingxi-capture-portal-test-20261210g/`；完整回归日志为
-`/tmp/lingxi-capture-full-test-20261210.log`。`scripts/capture-smoke.py` 可在独立 D-Bus、
-私有 runtime 与 GPU 离屏后端复现上述测试，不接管物理 seat。
-
-实际试用服务脚本也在独立会话验证：公共 ScreenCast 同时发布屏幕/窗口来源，
-GTK FileChooser v4 保持可用；退出后自行启动的 PipeWire socket 和服务均已回收。
-验证目录为 `/tmp/lingxi-capture-services-20261210-1ic34sh1/`。
-
-release 构建、配置检查及格式检查通过；Clippy correctness/suspicious 检查通过，
-现有及新增风格建议未宣称全部清零。发布文件 SHA-256：
-
-- lingxi：`a9bc97741ec1c59f90425704df72f917c9a8e598797057dc173b1f998c781b02`
-- lingxi-screenshot：`671cdfcede3fc4f6119243990d89a17cd75d0ffaf3d05184373953f20a599f52`
+历史结果见 [验证历史](../development/validation-history.md)。
 
 ## 当前边界
 
@@ -152,4 +111,4 @@ PNG 编码和标注栅格化使用 CPU 后台任务；编辑器显示与捕获�
 
 独立光标元数据流尚未实现；支持隐藏或嵌入光标，wlr 0.9 也仅发布这两种模式。
 应用调用 Screenshot Portal 的兼容接口仍后置，首版自研截图与公共 ScreenCast 已实现。
-自动锁屏、灭屏、挂起协调和公司笔记本部署继续保持此前确定的优先级。
+自动锁屏、灭屏和挂起协调尚未接入。

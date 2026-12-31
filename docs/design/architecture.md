@@ -73,7 +73,7 @@ owner 和就绪后的 InvocationID，正常退出和异常恢复只清理所属�
 额外 Wayland 客户端。通知状态由主循环独占；D-Bus 线程通过有界请求和回复接入 Calloop，
 图片解码单独异步执行。图片结果核对通知 ID 与代次，不能覆盖已经替换或关闭的消息。
 逻辑布局同时提供绘制和鼠标命中；按下/释放成对消费，锁屏和 TTY 暂停不会留下点击状态。
-场景明确区分显示、本地截图和外部共享，共享始终排除原生通知。详见 [NOTIFICATIONS.md](../guides/notifications.md)。
+场景明确区分显示、本地截图和外部共享，共享始终排除原生通知。详见 [通知](../guides/notifications.md)。
 
 标准会话适配位于 `src/session/`，负责安装用户资源、启动 systemd 服务和只读诊断。
 原生后端在 Wayland/IPC 就绪后导出环境并发送通知；合成器状态不直接管理 Portal 或
@@ -105,7 +105,7 @@ owner 和就绪后的 InvocationID，正常退出和异常恢复只清理所属�
 
 `validate_model()` 检查登记与所属工作区/输出一致、窗口唯一、每屏树叶等于已显示的
 平铺窗口、浮动/全屏/焦点引用有效。多屏协议、真实 GPU 像素及飞白候选框验证覆盖
-负输出原点、模拟缩放、跨屏交互、隐藏工作区迁移及独立帧回调。详见 [MULTI-OUTPUT.md](multi-output.md)。
+负输出原点、模拟缩放、跨屏交互、隐藏工作区迁移及独立帧回调。详见 [多屏策略](multi-output.md)。
 
 ## 焦点、输入与锁屏
 
@@ -125,7 +125,7 @@ Wayland 事件线程运行；私有 Unix socket 与进程退出事件返回结�
 作废旧保护帧并取消认证；输出增减或几何变化也取消认证、擦除未提交密码。认证完成时
 再次核对当前覆盖，丢弃旧结果并结束匹配的任务状态。锁屏只有原生实现，不发布外部锁屏管理接口。
 input-method-v2 与虚拟键盘只向明确授权的程序连接提供，模态界面和锁屏期间不转发虚拟按键。
-实际多屏、VT 切换和挂起的完整锁屏安全性仍需要实机验证。详见 [NATIVE-LOCK.md](../guides/lock-screen.md)。
+实际多屏、VT 切换和挂起的完整锁屏安全性仍需要实机验证。详见 [原生锁屏](../guides/lock-screen.md)。
 
 ## 原生窗口行为与激活
 
@@ -148,12 +148,11 @@ SDK 完成隐式 grab，取消时只补一次释放并消费迟到的物理释�
 不变布局使用 send_pending_configure，显式状态请求仍发送响应；已确认最大化的
 内容提交仅在目标几何改变时触发重排，避免 configure/ack/commit 自反馈。
 
-
 `activation.rs` 处理 xdg-activation，区别于已有 Activated 外观同步。客户端 token
 需实际输入来源、seat 和当前客户端焦点，五秒有效期、最多 64 个，并在请求时一次
 消费；合成器启动程序提供受控外部 token。锁屏、暂停、帮助/退出控制失效旧凭证。
 合法激活切换同步工作区并聚焦目标输出，尚未映射时记录待兑现时间；无有效来源
-或过期请求不抢焦点。它不构成 portal 或完整桌面会话管理。详见 WINDOW-BEHAVIOR.md。
+或过期请求不抢焦点。它不构成 portal 或完整桌面会话管理。详见 [窗口行为](../guides/windows.md)。
 
 ## 渲染和后端
 
@@ -166,7 +165,7 @@ SDK 完成隐式 grab，取消时只补一次释放并消费迟到的物理释�
 确认真实提交；Winit 与离屏完成各自的提交。没有像素变化的回调仍能按刷新节奏推进，
 动态光标的视觉计时也受输出节奏约束。暂停时释放显示资源，恢复时清理旧事件并重建
 队列。逻辑输出在资源成功创建后才发布，避免无实际显示能力的输出成为回调归属。
-所有循环检查退出标记，渲染失败限速重试。设计及验收范围见 [RUNTIME.md](runtime.md)。
+所有循环检查退出标记，渲染失败限速重试。设计及验收范围见 [运行时](runtime.md)。
 
 `OutputRegistry` 保存后端输出键、稳定 OutputId、当前协议输出和 global 句柄；
 逻辑几何直接查询 Output/Space。三个后端统一发布输出，移除时先撤下 Space
@@ -176,7 +175,7 @@ SDK 完成隐式 grab，取消时只补一次释放并消费迟到的物理释�
 DRM 的 `DeviceLifecycle` 分别记录 seat 授权、GPU 存在、资源代际可用性和重试
 期限。连接器快照与兼容 CRTC 分配不依赖窗口策略；资源重建以同步 KMS reset
 和清理旧事件为边界。热插拔与 VT 恢复使用同一条路径，暂停期间的变化在恢复
-时重新探测；失败按 250 ms 至 2 s 退避，已知无输出状态不轮询。详见 [OUTPUTS.md](outputs.md)。
+时重新探测；失败按 250 ms 至 2 s 退避，已知无输出状态不轮询。详见 [输出生命周期](outputs.md)。
 
 输出的启停、模式/刷新率、位置、缩放和旋转由共同的配置解析器生成完整计划；资源准备
 成功后才发布。模式失败尝试恢复旧计划，设备不可恢复时保留旧配置并进入明确恢复状态。
@@ -216,7 +215,7 @@ Layer-shell 的 exclusive zone 决定平铺区域，普通
 `backend::dmabuf::DmabufCapabilities` 统一从当前 EGL 渲染器取得设备与可导入格式，
 为三个后端发布 default/surface feedback。设备查询优先于后端绑定的 GBM 回退；
 软件渲染器和未知嵌套设备不会被填入任意硬件节点。客户端采样能力与 DRM 输出
-缓冲分配能力分开，没有直接扫描输出时不宣称 scanout。详见 [GPU.md](gpu.md)。
+缓冲分配能力分开，没有直接扫描输出时不宣称 scanout。详见 [GPU 反馈](gpu.md)。
 
 `--headless` 使用 render node、GBM、EGL 和离屏 framebuffer，提供真正的 Wayland socket，
 可运行原生客户端、限时退出并导出画面。它不打开 DRM master、seat 或物理输入设备，
@@ -227,7 +226,7 @@ Layer-shell 的 exclusive zone 决定平铺区域，普通
 `control::ipc` 的有界 I/O 工作线程处理私有 socket、配置目录监听、文件读取与解析；
 通过 Calloop 命令通道进入唯一修改状态的主循环。完整候选先校验，再准备输出资源、
 应用配置并递增修订号；错误保留旧状态。授权白名单修改需重启，锁屏时不能修改锁屏设置。
-详见 [RUNTIME-CONFIG.md](../guides/configuration.md)。
+详见 [运行时配置](../guides/configuration.md)。
 
 `capture` 管理稳定窗口/输出来源、冻结选区和复制状态；实际像素工作由共享 GPU 捕获
 渲染器完成。区域松手进入 Review，Ctrl+C 发布 PNG，按需启动独立 `lingxi-screenshot`
@@ -279,7 +278,7 @@ IPC、配置热重载、输出排列/缩放和公共 ScreenCast 已有实现；�
 `InputMethodPolicy` 从配置的绝对路径读取实际可执行文件身份。三个后端共享
 `accept_client`，用内核连接凭据和 `/proc/PID/exe` 判断连接的输入法权限，再把结果
 放入 `ClientState`。两个 manager 的过滤器检查这项权限；空白名单仍拒绝所有客户端。
-授权与启动方式分离，不强制由灵犀拉起输入法。详见 INPUT-METHOD.md。
+授权与启动方式分离，不强制由灵犀拉起输入法。详见 [输入法](../guides/input-method.md)。
 
 文本焦点切换对旧实例发送 leave 并清理 active 状态。共享帧循环和输入路由会释放
 没有活跃文本输入时的输入法 grab；通过具体 grab 类型识别，不影响应用 grab。

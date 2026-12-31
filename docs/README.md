@@ -2,11 +2,12 @@
 
 [项目首页](../README.md) · [当前状态](development/status.md)
 
-文档按用途组织。使用指南回答如何操作；架构设计说明职责与接口；开发与验收区分当前结论和历史记录。
+文档按功能与会话模式组织，命令使用通用路径。使用指南回答如何操作；架构设计说明职责与接口；开发与验收按方法、结果和日期记录。
 
 ## 使用指南
 
 - [用户安装与升级](guides/install.md)
+- [会话启动](guides/session.md)
 - [系统登录与外观](guides/login.md)
 - [默认键位](guides/keybindings.md)
 - [配置与 IPC](guides/configuration.md)

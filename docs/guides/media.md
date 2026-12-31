@@ -65,23 +65,9 @@ SSH 终端须通过 `--socket PATH` 指定实际运行实例的 IPC socket。
 需要运行中的 PipeWire、WirePlumber，以及它们发现音频设备所需的组件。
 `wpctl` 由 WirePlumber 提供；只安装 PipeWire 的视频/共享组件不能保证音频可用。
 
-2026-12-19 在 N100 只读核对：内核已识别 HDA 声卡和模拟/HDMI PCM，但没有安装
-Arch 的 `pipewire-audio`；WirePlumber 日志明确报告 ALSA SPA 插件缺失，默认音频
-输出/输入都无法解析。`pipewire-pulse` 也未安装，PulseAudio 客户端连接失败。
-这与 Wayland 绘制和媒体键实现分别处理。完成工作并退出通话后，可安装：
+确认发行版提供了 ALSA 音频插件与所需的 PulseAudio 兼容组件。安装音频服务后，在不影响进行中的通话或共享时重启相应用户服务。
 
-```sh
-sudo pacman -S --needed pipewire-audio pipewire-pulse
-```
-
-安装后可以重启电脑，也可以结束共享/通话后重启用户音频服务：
-
-```sh
-systemctl --user restart pipewire.service wireplumber.service
-systemctl --user start pipewire-pulse.socket
-```
-
-再核对设备和音量：
+核对设备和音量：
 
 ```sh
 wpctl status
@@ -115,11 +101,4 @@ wpctl get-volume @DEFAULT_AUDIO_SOURCE@
 专门的 GPU 回归验证物理缩放、负输出原点、缓存、全屏/锁屏及 Screenshot/ScreenCast
 过滤，只打开 render node，不接管物理屏幕。
 
-2026-12-19 在 N100 验证：新增 26 项默认回归，完整 workspace **318 passed / 0 failed /
-21 ignored**；另行执行原生 OSD GPU 回归通过，覆盖 100%/150%/200% 缩放、负输出原点、
-缓存、全屏/锁屏、光标层级与选区光标开关和截图/共享过滤。现有用户音频设置和桌面会话未用于模拟测试。
-发布版 workspace 构建通过，无编译警告；示例配置、N100 现有配置检查及发布程序的安装预览通过。
-
-安装并重启新版后，先在普通窗口测试音量与静音，再在 Firefox 菜单、全屏视频和锁屏
-中重复；检查卡片只在活动屏显示，并在截图/会议共享画面中消失。真实扬声器、耳机、
-HDMI/Bluetooth 默认设备切换和麦克风需人工验收。
+历史验证结果见 [验证历史](../development/validation-history.md)。安装后分别验证普通窗口、全屏、菜单和锁屏中的媒体动作，及截图/共享中的 OSD 过滤。实际扬声器、耳机、默认设备切换与麦克风需操作验收。

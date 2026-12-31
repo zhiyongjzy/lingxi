@@ -1,7 +1,7 @@
 # Show desktop
 
-当前版本核对：2026-12-15 main `c46c9e5`。Super+A 是启动器，Super+D 按一次显示桌面、再按恢复。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+Super+A 是启动器，Super+D 按一次显示桌面、再按恢复。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 `Super+D` toggles the current workspace's ordinary windows on all outputs.
 `Super+A` opens the application launcher. Press D once to show the desktop and

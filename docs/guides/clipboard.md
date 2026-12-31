@@ -1,7 +1,7 @@
 # 剪贴板
 
-当前版本核对：2026-12-15 main `c46c9e5`。最后一项内容保留、后台工具授权与锁屏隔离已实现；最近清理版本的剪贴板回归通过。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+最后一项内容保留、后台工具授权与锁屏隔离已实现；最近清理版本的剪贴板回归通过。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 灵犀提供标准 Wayland 剪贴板和中键粘贴（primary selection）。普通应用的复制、
 粘贴需要窗口焦点，无需额外授权；文字和图片均可传递。
@@ -50,10 +50,7 @@ Alacritty 通常使用 Ctrl+Shift+C / Ctrl+Shift+V。截图的复制入口保持
 trusted_executables = ["/usr/bin/wl-copy", "/usr/bin/wl-paste"]
 ```
 
-N100 的 [正式配置 lingxi.toml](../../lingxi.toml) 已填写这两个路径，可直接指定
-`--config lingxi.toml` 使用。
-
-每个路径必须是已存在的可执行文件。授权使用内核提供的连接凭据、同用户 UID
+以实际安装位置和当前加载的配置为准。每个路径必须是已存在的可执行文件。授权使用内核提供的连接凭据、同用户 UID
 和可执行文件的设备号/inode；不依赖进程名称、窗口标题或 app_id。其他剪贴板
 工具可按同样方式添加自己的可执行文件。
 

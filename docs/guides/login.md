@@ -4,8 +4,7 @@
 认证、会话登记和设备访问分别使用 Linux-PAM、pam_systemd/logind 和 libseat。
 不依赖 greetd、tuigreet 或 Hyprlock。第一版固定一个允许登录的账户、seat0 和一个灵犀桌面。
 
-系统安装与开机启用分开。N100 已在 2026-12-21 完成安装、正确密码和冷启动验收。
-新机器按本指南显式安装、验收和启用；公司笔记本最后由用户仔细确认，Arch 二进制不能直接当作 Ubuntu 发布包。
+系统安装与开机启用分开。使用现有显示管理器或 TTY 时，按 [会话启动](session.md) 选择外层入口。程序构建产物需与运行系统的 libc 和动态库兼容。
 
 ## 进程与权限
 
@@ -37,7 +36,7 @@ session 和 credentials。子程序在 exec 前永久降权，附加组在父进
 可见/隐藏 PAM 提示分别处理，取消、失联、超时和过期回复不会建立登录会话。
 密码修改等首版未支持的账户流程会被拒绝，继续由系统账户工具处理。
 
-用户服务在 PAM session cgroup 之外，且 N100 已启用 linger。启动桥通过 D-Bus 启动、确认就绪并等待用户服务最终退出；具体机制见 [会话控制](../design/user-systemd.md)。启动器在服务启动前
+用户服务由 systemd 用户管理器运行，位于 PAM session cgroup 之外。启动桥通过 D-Bus 启动、确认就绪并等待用户服务最终退出；具体机制见 [会话控制](../design/user-systemd.md)。启动器在服务启动前
 创建该单元的临时 owner drop-in，管理器保存 UID、logind session ID、owner 和
 就绪后的 InvocationID；服务尚无 PID 时也能确认归属。清理只停止匹配的
 `lingxi.service`，保留已有 ExecStopPost 的 Portal/环境收尾，移除自己的临时 drop-in。
@@ -112,11 +111,11 @@ cargo build --workspace --release --locked -j 2
 
 ## 首次系统安装
 
-以 N100 的 `jzy` 为例，结束旧灵犀、在本地 TTY 安装用户程序和系统组件：
+结束旧灵犀，在本地 TTY 安装当前用户的程序和系统组件：
 
 ```sh
-./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
-sudo ./target/release/lingxi-login install --user jzy --apply
+./target/release/lingxi install --config "$HOME/.config/lingxi/lingxi.toml"
+sudo ./target/release/lingxi-login install --user "$(id -un)" --apply
 sudo /usr/local/sbin/lingxi-login --check
 ```
 
@@ -136,23 +135,22 @@ sudo systemctl start lingxi-login.service
 sudo systemctl enable lingxi-login.service
 ```
 
-这个命令建立 `graphical.target` 的依赖和 `display-manager.service` 别名。遇到已有显示管理器冲突先核对并选择切换方案，避免直接 `--force` 覆盖。N100 现在的别名已经指向灵犀；COSMIC 的旧链接、状态和迁移备份均已清理。
+这个命令建立 `graphical.target` 的依赖和 `display-manager.service` 别名。遇到已有显示管理器冲突先核对并选择切换方案，避免直接 `--force` 覆盖。
 
-## N100 升级已启用的登录系统
+## 升级已启用的登录系统
 
-本轮修改包含系统安装副本中的启动桥，因此更新用户程序后也要更新系统登录副本。
+更新登录管理器、启动桥或系统前端时，同步更新用户程序和系统安装副本。
 先保存工作、退出桌面，在另一个已登录的 TTY 或 SSH 中执行：
 
 ```sh
-cd /home/jzy/code/lingxi
 cargo build --workspace --release --locked -j 2
 sudo systemctl stop lingxi-login.service
-./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
-sudo ./target/release/lingxi-login install --user jzy --apply
+./target/release/lingxi install --config "$HOME/.config/lingxi/lingxi.toml"
+sudo ./target/release/lingxi-login install --user "$(id -un)" --apply
 sudo systemctl start lingxi-login.service
 ```
 
-停止登录管理器会结束它管理的登录界面或桌面会话。用户安装保留现有配置和后端选择；系统安装保留已有登录配置。N100 已启用开机启动，普通升级不需要再次 `enable`。
+停止登录管理器会结束它管理的登录界面或桌面会话。用户安装保留现有配置和后端选择；系统安装保留已有登录配置。已启用的服务在普通升级后不需要再次 `enable`。
 
 ## 诊断与验收
 
@@ -170,9 +168,9 @@ pstree -apuT
 
 密码认证成功后仍提示无法建立桌面会话时，补看 `_COMM=lingxi` 的启动桥日志。启动桥处于 PAM/logind 的会话 cgroup，其日志不一定归在 `lingxi-login.service` 下；仅看管理器日志可能只显示 `User desktop session failed`。
 
-N100 已有用户确认：用户/系统安装、正确密码登录和重启后自动进入登录界面。2026-12-23 只读观测到旧安装版本连续运行约 44 小时，登录与桌面重启计数为 0；本轮新代码的私有 D-Bus 验证见 [开发与验收](../development/testing.md)。
+历史结果见 [验证历史](../development/validation-history.md)。
 
-升级后继续验收：注销/重登、登录界面和锁屏中的 TTY 切换、拔插、多屏、管理器恢复和关机/重启。不要使用真实账户的故意错误密码触发系统锁定策略。
+升级后分别验收：注销/重登、登录界面和锁屏中的 TTY 切换、拔插、多屏、管理器恢复和关机/重启。不要使用真实账户的故意错误密码触发系统锁定策略。
 
 需要恢复为 TTY 登录时，在其他 TTY/SSH 保存工作后执行：
 

@@ -1,11 +1,8 @@
 # 事件驱动运行时与按输出帧调度
 
-当前版本核对：2026-12-15 main `c46c9e5`。事件驱动调度、输出生命周期、多屏/缩放和原生锁屏已在 main 组合实现。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+事件驱动调度、输出生命周期、多屏/缩放和原生锁屏已在 main 组合实现。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
-本轮基于 main `6c1fb3e`，开发分支 `codex/runtime-scheduling-20261203`。
-用户在 N100 初步试用后授权将本轮源码合入主仓库 main。
-N100 独立目录：`/home/jzy/code/lingxi-runtime-scheduling-20261203`。
 实现使用已缓存的 Smithay 0.7 / Calloop 0.14 / Wayland Server 0.31 公共 API。
 没有修改 SDK、飞白、系统配置或正在运行的桌面。
 
@@ -92,7 +89,7 @@ pidfd 无法使用的子进程才采用一秒的兼容检查，进程退出后�
 
 离屏运行提供 `client_wakeups`、`no_damage` 和 `callback_batches` 统计，
 结合固定场景比较空闲唤醒与回调推进。图形资源与真实应用仍须做隔离 GPU 验证。
-物理 DRM 首帧、VT 切换、实际输入和长时间运行需要 N100 人工验收。
+物理 DRM 首帧、VT 切换、实际输入和长时间运行需要独立实机验收。
 
 当前 main 已接入输出热插拔、多屏拓扑、分数缩放和原生锁屏；这些能力在本页
 2026-12-03 的初次运行时验证之后陆续合入。presentation-time 协议仍未接入。
@@ -114,32 +111,11 @@ Winit 暂时保留保守的全缓冲损伤处理；细化宿主 buffer-age 与�
 
 新运行时的回调按模拟输出约 60 Hz 推进；等待次数是事件循环统计，不能等同于
 CPU 总占用降幅。实际应用场景也可能因消息即时处理而产生更多事件返回。
-本轮证明减少了空闲轮询，没有把没有像素变化的请求变成重复重绘。
+该次回归证明减少了空闲轮询，未增加静止像素场景的重复重绘。
 
 Alacritty 的离屏和嵌套 Winit 试用均确认 Intel 硬件 EGL，静态客户端和合成器
 采样 CPU 为 0.00%。Firefox/Alacritty 的隔离启动和映射验证也通过。
-日志及 JSON：`/home/jzy/code/lingxi-runtime-validation-20261203`。
 
-用户随后重启了物理 DRM 版本，并反馈暂未发现问题。只读核对确认正在运行的
-可执行文件与已验证产物一致，灵犀和 Alacritty 的 Intel GPU 渲染引擎有实际活动，
-飞白成功绑定原生输入法与虚拟键盘接口。当时终端的 SSH 会话持续输出，因此
-这次采样不能证明物理桌面空闲占用的降幅；VT 恢复和长时间使用仍待验收。
+## 实机验证
 
-## N100 试用
-
-日常使用主仓库 main，包含运行时、输出规则、输入法、光标/菜单、GPU 反馈和
-后续桌面功能。历史目录保留旧 release；合并源码不会自动重启正在使用的程序。
-
-保存工作后退出旧灵犀：Super+Shift+E，松开修饰键，再按 Enter。然后从可用 TTY：
-
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.toml
-```
-
-已有最小自启动脚本会启动飞白。检查首帧、终端输入、窗口切换/调整、Firefox 菜单、中文输入、
-视频播放，以及静态窗口停止操作后的表现。保存工作后再验收切到另一 TTY 并切回，
-确认画面、输入与应用帧回调都能恢复。挂起/热插拔的完整场景仍属于后续阶段。
-
-历史 worktree 可用于复现当时版本，但旧二进制应使用当时的配置；当前主配置可能
-包含旧程序不认识的字段。当前日常入口为 main，不部署公司笔记本。
+按 [用户安装](../guides/install.md) 与 [会话启动](../guides/session.md) 进入桌面。物理显示、输入、TTY、拔插和锁屏恢复分别验收；历史结果见 [验证历史](../development/validation-history.md)。

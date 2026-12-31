@@ -1,7 +1,6 @@
-# 默认键位与试用
+# 默认键位
 
-当前版本核对：2026-12-19。以下默认键位对应当前代码；个人绑定可覆盖普通默认项。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+以下默认键位对应当前代码；配置可覆盖普通默认项。
 
 `Super` 通常是键盘上的 Windows 键。新版键位可以用
 `lingxi --list-keybinds --config lingxi.example.toml` 查询，图形会话中用 Super+F1 查看。
@@ -41,7 +40,7 @@ Ctrl+Alt+F1–F12 是原生 DRM 会话的系统快捷键，锁屏、菜单抓取
 由输入层识别后交给 libseat 切换。它不属于 TOML 可配置动作，清空默认绑定仍保留；
 Winit/headless 不执行系统切换。这里的 F1 等是功能键，不是键盘上的 Fn 修饰键。
 先用 `cat /sys/class/tty/tty0/active` 记录当前 TTY，切走后用对应组合键返回。
-切换失败会写日志并保持当前设备状态；锁屏中切换不解锁。实机试用见 [OUTPUTS.md](../design/outputs.md)。
+切换失败会写日志并保持当前设备状态；锁屏中切换不解锁。实机试用见 [输出生命周期](../design/outputs.md)。
 
 宽高调整只改变当前窗口路径上最近的同轴分割。布局没有上下分割时，高度调整
 会提示没有匹配分割；达到尺寸限制也会显示提示。不会因此修改左右比例。
@@ -74,7 +73,7 @@ action = "unbind"
 音量使用 `action="volume"`，参数为 `up/down/mute-toggle`；麦克风静音使用
 `action="microphone-mute"`，不带参数。内置媒体动作不关闭应用菜单，不退出调整、截图
 或显示桌面模式，锁屏中也可用；通用 `exec` 不获得锁屏例外。Winit/headless 保留客户端的媒体键。
-音频服务、原生 OSD、IPC 和亮度范围见 [MEDIA.md](media.md)。
+音频服务、原生 OSD、IPC 和亮度范围见 [媒体控制](media.md)。
 `focus` 和 `move` 接受 `left/right/up/down`；`mru` 接受 `next/prev`；
 工作区参数是字符串 `"1"` 至 `"5"`。鼠标动作用 `MouseLeft/MouseRight` 键位。
 
@@ -87,7 +86,7 @@ repeat_rate = 25
 ```
 
 Super+Alt+L 打开灵犀内置锁屏，按 Enter 提交密码时才启动认证进程；
-状态查询和异常处理见 [NATIVE-LOCK.md](lock-screen.md)。认证失败或超时后保持锁定，可重新输入密码。
+状态查询和异常处理见 [原生锁屏](lock-screen.md)。认证失败或超时后保持锁定，可重新输入密码。
 Super+L 用于向右切焦点。用户已反馈原生锁屏可用；多屏、TTY 和挂起恢复仍需分别确认。
 
 Super+Alt+L 保留 L 的 Lock 含义，同时给高频的 HJKL 导航保留短组合键。
@@ -105,22 +104,10 @@ Super+Ctrl+H/L 全局比例调整改为 Super+R 模式。
 旧 `focus next/prev` 配置仍接受，但行为采用 MRU；旧 `swap next/prev` 仍可配置，
 默认移动方案使用空间方向。
 
-N100 日常程序位于主仓库 `/home/jzy/code/lingxi`；旧测试目录只用于复现历史版本。
-请自行结束旧会话，再从本地可用 TTY 启动当前 main：
-
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.toml
-```
-
-建议先打开三个终端，检查上下/左右焦点、交换位置、宽高调整及 Alt+Tab，
-再测试普通复制粘贴和右键菜单，最后检查退出确认。
-最早的稳定版通过 Super+Shift+Q 退出；上一输入法版与本版均使用 Super+Shift+E 确认退出。
-笔记本部署仍留待最终确认。
+安装与启动见 [用户安装](install.md) 和 [会话启动](session.md)。
 
 桌面 Super 组合键期间会结束尚未提交的预编辑，并暂时解除输入法抓取；全部修饰键松开后
 重新激活文本输入，避免组合键的 Shift 被输入法误作中英切换。已提交文字不受影响。
-
 
 ## 配置重载
 
@@ -134,9 +121,9 @@ cd /home/jzy/code/lingxi
 
 区域截图在松开鼠标后确定范围，显示 Copy / Annotate / Cancel 小工具栏；可以重新拖选。
 Ctrl+C 或 Copy 复制图片并退出，E 或 Annotate 才打开同仓库的 Rust 标注编辑器。
-选区阶段不会改剪贴板；Esc / 右键取消。当前 N100 的键盘需要 Fn+Print 才会发送 Print。
+选区阶段不会改剪贴板；Esc / 右键取消。若键盘的 Print 位于副功能层，需要同时按 Fn。
 编辑器中 Ctrl+C 复制标注图片、等待合成器确认后关闭；文本框有焦点时继续复制文字。
 “完成并复制”按钮始终复制图片并关闭，“复制图片”保留窗口以便继续编辑。关闭后图片仍可粘贴。
 编辑器中 V/A/R/T 选择对象、箭头、矩形、文字，输入文字时这些按键按文字处理。
 Ctrl+Z / Ctrl+Shift+Z 撤销/重做；按钮或画布焦点不会阻止复制图片。
-图形按钮提供颜色、线宽、字号、删除、缩放与 PNG 保存。区域交互与试用见 [CAPTURE-UX.md](screenshots.md)，首版捕获和共享见 [CAPTURE.md](../design/capture.md)。
+图形按钮提供颜色、线宽、字号、删除、缩放与 PNG 保存。区域交互与试用见 [截图与标注](screenshots.md)，首版捕获和共享见 [捕获架构](../design/capture.md)。

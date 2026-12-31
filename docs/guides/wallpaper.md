@@ -1,7 +1,7 @@
 # Native static wallpapers
 
-当前版本核对：2026-12-15 main `c46c9e5`。静态壁纸、每屏覆盖与原生锁屏复用已实现，个人图片不进入 Git。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+静态壁纸、每屏覆盖与原生锁屏复用已实现，个人图片不进入 Git。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 Wallpapers are output background content, independent of workspaces, window
 management and input. Output rules use the existing connector/backend-key match.

@@ -1,7 +1,7 @@
 # Dialog relationships and menu input
 
-当前版本核对：2026-12-15 main `c46c9e5`。xdg-foreign-v2 与菜单焦点修复已合入 main；历史候选目录不再是日常启动入口。
-完整功能和验收范围见 [实现状态](../development/status.md)；本页标明旧日期的测试数量、hash 与 worktree 路径为历史记录。
+xdg-foreign-v2 与菜单焦点修复已合入 main；历史候选目录不再是日常启动入口。
+当前功能与限制见 [实现状态](../development/status.md)，历次测试结果见 [验证历史](../development/validation-history.md)。
 
 The compositor owns placement, visibility, stacking and input routing. Clients
 own menu actions; the desktop portal owns cross-process file chooser windows.
@@ -58,58 +58,8 @@ An explicit PopupKeyboardGrab still chooses keyboard focus. The protocol
 regression fails before this change; after it, the real Firefox trial opens
 `Settings — Mozilla Firefox`.
 
-## Historical validation (2026-12-04) and current manual check
+## Validation
 
-The user confirmed the floating Ctrl+O chooser and Firefox menu actions work on
-N100 and requested committing the complete candidate to main. This includes the
-earlier pointer-subsurface fix and native session environment export. Physical
-dual-display acceptance remains deferred.
+Protocol and isolated application tests cover cross-process parenting, stacking, valid/invalid handles, actual popup input and focus restoration. Historical results are recorded in [validation history](../development/validation-history.md).
 
-N100 verification: all 150 cases pass (135 main/protocol/application/GPU/IME and
-15 algorithms), including environment tests. Fmt and all-target Clippy
-correctness/suspicious checks pass; advisory style warnings remain. Logs are in
-`/home/jzy/code/lingxi-dialog-menu-validation-20261204`. The real browser test
-checks Settings; cross-client protocol cases and the user's real portal trial
-confirm Ctrl+O dialog stacking.
-
-Optimized release/configuration checks pass. Release SHA-256:
-`07348618e22f5f1bf610bbff4559dc88b923d622136e9319332fb2c2a22e7061`.
-During automated validation, the live ac1 process, its preserved copy, the main
-binary and Feibai binary were checked by hash and left unchanged.
-
-Based on main `861db2b`, branch `codex/dialog-menu-20261204`. Includes the earlier
-pointer-subsurface fix and explicit `--drm --session` environment export. No
-commit/main integration or desktop restart was performed during that validation;
-the accepted implementation was later integrated and pushed to main.
-
-After saving work and ending the current session (Super+Shift+E, release all
-modifiers, Enter), start from a local N100 TTY:
-
-```sh
-cd /home/jzy/code/lingxi
-./target/release/lingxi --drm --session --config lingxi.toml
-```
-
-Start Firefox anew so GTK can discover the foreign globals. In both floating
-and tiled mode, Ctrl+O should show a chooser above its browser parent. Clicking
-the browser should not place it over the attached chooser. Cancel the chooser,
-then test the hamburger Settings/Downloads entries, right-click submenus and
-Esc; confirm ordinary titlebar dragging/edge resizing and Chinese input.
-Physical dual-display acceptance remains deferred until a second monitor is
-available; protocol tests use independent virtual outputs.
-
-The following is a historical rollback example, using its matching old configuration:
-
-```sh
-/home/jzy/code/lingxi-pointer-session-validation-20261204/baseline-ac1/lingxi \
-  --drm --session \
-  --config /home/jzy/code/lingxi-pointer-session-20261204/lingxi.feibai-n100.toml \
-  --no-autostart
-```
-
-Its SHA-256 is `ac1e63ed25b02210ecd945c193a9b911fe8c5ea8c5c614892795b5c225c3bfc2`.
-Full baseline source (including untracked files) is archived locally as
-`/mnt/data/code/misc/lingxi-pointer-session-baseline-ac1.tar.gz`.
-“Candidate” means a separately testable source/binary based on main; it does not
-modify the operating system. Rollback selects the preserved binary rather than
-resetting repository history or discarding source.
+For manual checks, enter the desktop using [session startup](../guides/session.md). In floating and tiled modes, test a client's file chooser and menu actions, then ordinary titlebar movement, resizing and input-method behavior.

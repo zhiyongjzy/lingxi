@@ -61,7 +61,7 @@ PipeWire/WirePlumber 属于通用用户服务，灵犀退出时保留；不按�
 
 ## 一次性安装
 
-先安装发行版的依赖。N100/Arch 的命令：
+先安装发行版依赖。以下为 Arch Linux 的软件包示例：
 
 ```sh
 sudo pacman -S --needed xdg-desktop-portal xdg-desktop-portal-gtk \
@@ -75,15 +75,14 @@ wlr 后端从 0.8 起支持灵犀使用的 ext 捕获协议，建议使用 0.8.4
 在已有编译环境构建，两个二进制保存在同一目录：
 
 ```sh
-cd /home/jzy/code/lingxi
 cargo build --workspace --release --locked
-./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml --dry-run
-./target/release/lingxi install --config /home/jzy/code/lingxi/lingxi.toml
+./target/release/lingxi install --config "$HOME/.config/lingxi/lingxi.toml" --dry-run
+./target/release/lingxi install --config "$HOME/.config/lingxi/lingxi.toml"
 ```
 
 `--dry-run` 预览全部安装目标；应用前先结束灵犀。新入口一次安装两个程序到
 `~/.local/bin` 并登记以下会话资源，后续可省略 `--config` 沿用原选择。
-它不启动或结束桌面；安装与失败恢复见 [INSTALL.md](../guides/install.md)。安装会：
+它不启动或结束桌面；安装与失败恢复见 [用户安装](../guides/install.md)。安装会：
 
 - 把所选后端的绝对路径加入指定 TOML 的 `capture.trusted_executables`，保留其他配置。
 - 安装 `lingxi.service`、标准名称的 `xdg-desktop-portal-wlr.service` 及其 D-Bus 激活定义。
@@ -114,17 +113,15 @@ cargo build --workspace --release --locked
 用户服务管理现在由 [D-Bus 客户端](user-systemd.md)统一完成，包含就绪确认、退出等待、环境和实例清理；系统登录部署见 [登录指南](../guides/login.md)。
 `lingxi session check` 同时核对登录管理器、logind 用户/seat/VT、桌面实例和临时 owner。后台 API 查询禁止自动激活 Portal 或通知服务。
 
-
 保存工作、结束现有图形会话，再从本地 TTY 启动：
 
 ```sh
-cd /home/jzy/code/lingxi
 ~/.local/bin/lingxi session start
 ```
 
 入口拒绝已经运行的图形 target 或灵犀实例，仅处理旧会话留下的指定 Portal 用户服务。
 它等待灵犀退出；日志在用户 journal 中。原来的飞白最小自启动脚本继续工作。
-此版本没有注册显示管理器会话，公司的笔记本最终部署仍需用户确认。
+该安装入口登记用户服务；独立登录管理器和现有显示管理器的入口分别按 [系统登录](../guides/login.md) 与 [会话启动](../guides/session.md) 准备。
 
 在新会话终端或 SSH 中检查：
 

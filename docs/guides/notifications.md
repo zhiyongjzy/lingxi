@@ -66,22 +66,7 @@ rendering and screenshot versus sharing scenes. A private session bus smoke
 test exercises the real interface without owning the user's notification name.
 Real Feishu and browser notifications remain an interactive acceptance test.
 
-## 本轮验证
-
-2026-12-18 在 N100 上通过完整 workspace 回归：292 passed / 0 failed / 20 ignored。
-本轮新增 23 项默认回归，覆盖通知状态、图像/文本、真实 Wayland 输入、跨工作区激活、
-私有 D-Bus 协议、退出释放和已有通知服务冲突。
-
-另行运行的真实 GPU 测试通过：负输出原点与 150% 缩放、静态图标像素、重复画面不重新
-栅格化、原生截图包含通知、共享画面排除通知，以及锁屏隐藏。预览仅使用生成的测试消息，
-没有读取或提交个人图片。具体飞书/浏览器消息与物理多屏仍需用户交互式验收。
-
-发布版 workspace 构建通过，无编译警告。使用新版发布程序的私有会话验证通过 18 个场景：
-正常退出/崩溃/重启 3、启动 CLI 5、清理 CLI 8、排队 Portal 退出冲突 2。
-测试保留实际用户会话环境与正在运行的桌面，产物位于 N100
-`/tmp/lingxi-native-notifications-session-20261218-final/`。
-示例 TOML 与 N100 的现有个人配置均通过发布程序检查；安装预览确认配置及会话文件
-无需改动。Rust 格式检查通过。
+历史测试结果见 [验证历史](../development/validation-history.md)。
 
 ## 使用与配置
 
